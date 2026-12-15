@@ -1,0 +1,408 @@
+/**
+ * 右侧 340px 伴读栏（CompanionPanel）与 Markdown 样式。
+ */
+
+.dd-companion {
+  width: var(--companion-w, 340px);
+  min-width: var(--companion-w, 340px);
+  max-width: var(--companion-w, 340px);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  color: var(--ink);
+  border-left: 1px solid var(--border);
+  font-family: var(--font-sans);
+  flex-shrink: 0;
+}
+
+.dd-companion-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--list);
+  border: 1px solid var(--border);
+  flex: 1;
+  min-width: 0;
+}
+
+.dd-companion-tab {
+  flex: 1;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.dd-companion-tab:hover {
+  color: var(--ink);
+}
+
+.dd-companion-tab.is-active {
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent);
+}
+
+.dd-companion-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dd-section-card {
+  padding: 12px 13px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dd-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dd-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dd-elite-item {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--list);
+  font-family: var(--font-serif);
+  font-size: 13.5px;
+  line-height: 1.68;
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dd-elite-item-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  font-family: var(--font-sans);
+}
+
+/* AI 对话 */
+.dd-chat-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dd-chat-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dd-chat-msg {
+  padding: 10px 12px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 1.62;
+  word-break: break-word;
+}
+
+.dd-chat-msg.is-user {
+  background: var(--list);
+  align-self: flex-end;
+  max-width: 90%;
+}
+
+.dd-chat-msg.is-assistant {
+  background: var(--paper);
+  align-self: stretch;
+}
+
+.dd-chat-quote {
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--paper);
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dd-chat-quote-text {
+  font-family: var(--font-serif);
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.dd-chat-compose {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dd-chat-input-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.dd-chat-textarea {
+  flex: 1;
+  min-height: 36px;
+  max-height: 112px;
+  resize: none;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.5;
+  outline: none;
+}
+
+.dd-chat-textarea:focus {
+  border-color: var(--accent-dot);
+}
+
+.dd-quick-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dd-prompt-chip {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.dd-prompt-chip:hover {
+  color: var(--ink);
+  border-color: var(--accent-dot);
+}
+
+/* 笔记与热门留言列表 */
+.dd-note-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dd-note-quote {
+  font-family: var(--font-serif);
+  font-size: 13px;
+  line-height: 1.62;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.dd-note-quote:hover {
+  color: var(--accent);
+}
+
+.dd-note-thought {
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--list);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.dd-note-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.dd-note-color-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+}
+
+.dd-comment-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.dd-comment-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.dd-comment-author {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.dd-comment-body {
+  font-size: 12.5px;
+  line-height: 1.62;
+  color: var(--ink);
+}
+
+.dd-comment-reply {
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--list);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+/* Markdown */
+.dd-md {
+  font-size: 13px;
+  line-height: 1.68;
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dd-md-p {
+  margin: 0;
+}
+
+.dd-md-h {
+  font-weight: 700;
+  color: var(--ink);
+  margin-top: 4px;
+}
+
+.dd-md-h1,
+.dd-md-h2 {
+  font-size: 14px;
+}
+
+.dd-md-h3,
+.dd-md-h4 {
+  font-size: 13px;
+}
+
+.dd-md-ul,
+.dd-md-ol {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dd-md-quote {
+  margin: 2px 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--muted);
+}
+
+.dd-md-inline-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--list);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
+.dd-md-pre {
+  margin: 2px 0;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--list);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow-x: auto;
+}
+
+.dd-md-hr {
+  border: none;
+  height: 1px;
+  background: var(--border);
+  margin: 6px 0;
+}
+
+.dd-md-caret {
+  display: inline-block;
+  width: 6px;
+  height: 13px;
+  margin-left: 3px;
+  vertical-align: middle;
+  border-radius: 2px;
+  background: var(--accent-dot);
+  animation: dd-blink 0.9s infinite ease-in-out;
+}
+
+@keyframes dd-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.2;
+  }
+}

@@ -1,0 +1,355 @@
+/**
+ * 伴听播放器（CompanionPlayer）、视频播放区与全局底部迷你播放条（MiniPlayer）样式。
+ */
+
+.dd-player-card {
+  margin: 0 0 22px;
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--list);
+  font-family: var(--font-sans);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dd-player-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.dd-play-toggle {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.dd-play-toggle:hover {
+  opacity: 0.9;
+}
+
+.dd-play-toggle:active {
+  transform: scale(0.96);
+}
+
+.dd-player-center {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dd-player-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dd-player-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dd-player-time {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+/* 可拖拽进度条 */
+.dd-seek {
+  position: relative;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+}
+
+.dd-seek-track {
+  position: relative;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.dd-seek-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-dot);
+  transition: width 60ms linear;
+}
+
+.dd-seek-thumb {
+  position: absolute;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: var(--accent-dot);
+  border: 2px solid var(--paper);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--ink) 25%, transparent);
+  opacity: 0;
+  transition: opacity 120ms ease;
+  pointer-events: none;
+}
+
+.dd-seek:hover .dd-seek-thumb,
+.dd-seek.is-dragging .dd-seek-thumb {
+  opacity: 1;
+}
+
+.dd-player-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.dd-rate-btn {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  min-width: 44px;
+}
+
+/* 弹出的倍速 / 睡眠 / 待播面板 */
+.dd-player-menu-wrap {
+  position: relative;
+}
+
+.dd-player-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 55;
+  min-width: 132px;
+  padding: 5px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--ink) 16%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dd-player-menu.is-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.dd-player-menu-item {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.dd-player-menu-item:hover {
+  background: var(--list);
+}
+
+.dd-player-menu-item.is-active {
+  color: var(--accent);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--accent-dot) 10%, var(--list));
+}
+
+/* 待播队列展开区 */
+.dd-queue-panel {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.dd-queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 0 4px 2px;
+}
+
+.dd-queue-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.dd-queue-item:hover {
+  background: var(--card);
+}
+
+.dd-queue-item.is-current {
+  background: color-mix(in srgb, var(--accent-dot) 10%, var(--card));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* 视频 + VTT 字幕跟随卡 */
+.dd-video-card {
+  margin: 0 0 22px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--list);
+  overflow: hidden;
+  font-family: var(--font-sans);
+}
+
+.dd-video-stage {
+  position: relative;
+  width: 100%;
+  background: var(--ink);
+  aspect-ratio: 16 / 9;
+  max-height: 400px;
+}
+
+.dd-video-el {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+}
+
+.dd-vtt-overlay {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 42px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.dd-vtt-pill {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--ink) 78%, transparent);
+  color: var(--paper);
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.dd-vtt-list {
+  max-height: 160px;
+  overflow-y: auto;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dd-vtt-cue {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  text-align: left;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.dd-vtt-cue:hover {
+  background: var(--card);
+  color: var(--ink);
+}
+
+.dd-vtt-cue.is-active {
+  background: color-mix(in srgb, var(--accent-dot) 12%, var(--card));
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.dd-vtt-time {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+/* 底部全局迷你播放条（切讲不断播） */
+.dd-mini-player {
+  height: 52px;
+  min-height: 52px;
+  padding: 0 16px;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-family: var(--font-sans);
+  flex-shrink: 0;
+  z-index: 35;
+}
+
+.dd-mini-info {
+  min-width: 0;
+  width: 240px;
+  max-width: 32%;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  text-align: left;
+}
+
+.dd-mini-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dd-mini-sub {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dd-mini-progress {
+  flex: 1;
+  min-width: 120px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
