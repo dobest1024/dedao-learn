@@ -1,0 +1,392 @@
+/**
+ * 细品得到 · 全局应用状态（CONTRACT §5）。
+ * 维护路由、认证用户、外观与阅读排版设置、三栏开关、海报/AI 伴读跨栏联动与全局 Toast。
+ */
+import { create } from "zustand";
+import {
+  api,
+  type Account,
+  type AppInfo,
+  type Category,
+  type ColorMode,
+  type LessonKind,
+  type LibraryCount,
+  type Settings,
+  type ThemeId,
+  type User,
+} from "../api/client";
+import { applyTheme, DEFAULT_COLOR_MODE, DEFAULT_THEME_ID, SIP_LAYOUT } from "../theme/tokens";
+
+export type RouteView =
+  | "home"
+  | "library"
+  | "course"
+  | "lesson"
+  | "walk"
+  | "knowledge"
+  | "stats"
+  | "ebook"
+  | "ebookReader"
+  | "settings";
+
+export interface AppRoute {
+  view: RouteView;
+  /** library 分类：bauhinia | odob | ebook */
+  category?: Category;
+  /** course / lesson / ebook / ebookReader 的目标 enid */
+  enid?: string;
+  /** lesson 视图单讲类型 */
+  kind?: LessonKind;
+  /** lesson 所属课程 enid（便于中栏保持展开对应课程目录） */
+  productEnid?: string;
+  /** 跳转到单讲时定位的块下标或划线 ID */
+  blockIndex?: number;
+  highlightId?: string;
+  /** 是否从随机漫步跳入原讲（顶栏可提供返回漫步按钮） */
+  fromWalk?: boolean;
+  /** 子面板标签（如 settings / knowledge） */
+  tab?: string;
+}
+
+export type ToastKind = "info" | "success" | "error";
+
+export interface ToastItem {
+  id: string;
+  message: string;
+  kind: ToastKind;
+}
+
+export interface PosterDraft {
+  quote: string;
+  text: string;
+  productTitle?: string;
+  lessonTitle?: string;
+  author?: string;
+  note?: string;
+}
+
+export type PosterDraftInput = {
+  quote?: string;
+  text?: string;
+  productTitle?: string;
+  lessonTitle?: string;
+  author?: string;
+  note?: string;
+};
+
+export type CompanionTab = "guide" | "ai" | "notes";
+
+export interface AiSelectionDraft {
+  selection: string;
+  question?: string;
+  nonce: number;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  theme: DEFAULT_THEME_ID,
+  colorMode: DEFAULT_COLOR_MODE,
+  readerFont: "serif",
+  readerFontSize: 18,
+  readerLineHeight: 1.85,
+  readerWidth: 680,
+  ai: {
+    baseUrl: "https://api.deepseek.com/v1",
+    model: "deepseek-chat",
+    hasKey: false,
+  },
+};
+
+function readInitialTheme(): { theme: ThemeId; colorMode: ColorMode } {
+  try {
+    const raw = window.localStorage?.getItem("dedao-appearance");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        theme: parsed.theme || DEFAULT_THEME_ID,
+        colorMode: parsed.colorMode || DEFAULT_COLOR_MODE,
+      };
+    }
+  } catch {}
+  return { theme: DEFAULT_THEME_ID, colorMode: DEFAULT_COLOR_MODE };
+}
+
+function persistLocalAppearance(theme: ThemeId, colorMode: ColorMode) {
+  try {
+    window.localStorage?.setItem("dedao-appearance", JSON.stringify({ theme, colorMode }));
+  } catch {}
+}
+
+export function detectWailsHost(): boolean {
+  if (typeof window === "undefined") return false;
+  if (window.go?.main?.App) return true;
+  if (/wails/i.test(window.location.origin)) return true;
+  if (new URLSearchParams(window.location.search).get("wails") === "1") return true;
+  return false;
+}
+
+export interface AppState {
+  booting: boolean;
+  appInfo: AppInfo | null;
+  loggedIn: boolean;
+  user: User | null;
+  accounts: Account[];
+  libraryCounts: LibraryCount[];
+
+  route: AppRoute;
+  prevRoute: AppRoute | null;
+  /** 当前中栏驻留的课程 enid（进入单讲后仍保留中栏章节流） */
+  activeCourseEnid: string | null;
+
+  settings: Settings;
+  sidebarCollapsed: boolean;
+  middleWidth: number;
+  companionOpen: boolean;
+  companionTab: CompanionTab;
+
+  commandOpen: boolean;
+  posterDraft: PosterDraft | null;
+  aiSelectionDraft: AiSelectionDraft | null;
+
+  highlightVersion: number;
+  libraryVersion: number;
+  toasts: ToastItem[];
+
+  // Actions
+  bootstrap: () => Promise<void>;
+  refreshAuth: () => Promise<void>;
+  refreshLibraryCounts: () => Promise<void>;
+  navigate: (next: AppRoute) => void;
+  goBack: () => void;
+
+  setSidebarCollapsed: (collapsed: boolean) => void;
+  toggleSidebar: () => void;
+  setMiddleWidth: (w: number) => void;
+  setCompanionOpen: (open: boolean) => void;
+  toggleCompanion: () => void;
+  setCompanionTab: (tab: CompanionTab) => void;
+
+  setCommandOpen: (open: boolean) => void;
+  openPoster: (draft: PosterDraftInput) => void;
+  closePoster: () => void;
+  askAiWithSelection: (selection: string, question?: string) => void;
+  clearAiSelectionDraft: () => void;
+
+  updateSettings: (patch: Partial<Settings>) => Promise<Settings>;
+  setTheme: (theme: ThemeId) => Promise<void>;
+  setColorMode: (colorMode: ColorMode) => Promise<void>;
+
+  bumpHighlights: () => void;
+  bumpLibrary: () => void;
+  toast: (message: string, kind?: ToastKind) => void;
+  dismissToast: (id: string) => void;
+}
+
+let toastSeq = 0;
+const initialAppearance = typeof window !== "undefined" ? readInitialTheme() : { theme: DEFAULT_THEME_ID, colorMode: DEFAULT_COLOR_MODE };
+
+export const useAppStore = create<AppState>((set, get) => ({
+  booting: true,
+  appInfo: null,
+  loggedIn: false,
+  user: null,
+  accounts: [],
+  libraryCounts: [],
+
+  route: { view: "home" },
+  prevRoute: null,
+  activeCourseEnid: null,
+
+  settings: {
+    ...DEFAULT_SETTINGS,
+    theme: initialAppearance.theme,
+    colorMode: initialAppearance.colorMode,
+  },
+  sidebarCollapsed: false,
+  middleWidth: SIP_LAYOUT.MIDDLE_DEFAULT_W,
+  companionOpen: false,
+  companionTab: "guide",
+
+  commandOpen: false,
+  posterDraft: null,
+  aiSelectionDraft: null,
+
+  highlightVersion: 0,
+  libraryVersion: 0,
+  toasts: [],
+
+  bootstrap: async () => {
+    const cur = get().settings;
+    applyTheme(cur.theme, cur.colorMode);
+    try {
+      const [info, meRes] = await Promise.all([
+        api.appInfo().catch(() => null),
+        api.me().catch(() => ({ loggedIn: false } as { loggedIn: boolean; user?: User })),
+      ]);
+      const loggedIn = Boolean(meRes?.loggedIn);
+      set({
+        appInfo: info,
+        loggedIn,
+        user: meRes?.user ?? null,
+      });
+
+      const remoteSettings = await api.settings().catch(() => null);
+      if (remoteSettings) {
+        const merged: Settings = {
+          ...DEFAULT_SETTINGS,
+          ...remoteSettings,
+          ai: { ...DEFAULT_SETTINGS.ai, ...(remoteSettings.ai || {}) },
+        };
+        applyTheme(merged.theme, merged.colorMode);
+        persistLocalAppearance(merged.theme, merged.colorMode);
+        set({ settings: merged });
+      }
+
+      if (loggedIn) {
+        const [accounts, counts] = await Promise.all([
+          api.accounts().catch(() => []),
+          api.libraryCounts().catch(() => []),
+        ]);
+        set({ accounts, libraryCounts: counts });
+      }
+    } finally {
+      set({ booting: false });
+    }
+  },
+
+  refreshAuth: async () => {
+    const [info, meRes] = await Promise.all([
+      api.appInfo().catch(() => get().appInfo),
+      api.me().catch(() => ({ loggedIn: false } as { loggedIn: boolean; user?: User })),
+    ]);
+    const loggedIn = Boolean(meRes?.loggedIn);
+    if (loggedIn) {
+      const [accounts, counts] = await Promise.all([
+        api.accounts().catch(() => []),
+        api.libraryCounts().catch(() => []),
+      ]);
+      set({
+        appInfo: info,
+        loggedIn: true,
+        user: meRes?.user ?? null,
+        accounts,
+        libraryCounts: counts,
+      });
+    } else {
+      set({
+        appInfo: info,
+        loggedIn: false,
+        user: null,
+        accounts: [],
+        libraryCounts: [],
+      });
+    }
+  },
+
+  refreshLibraryCounts: async () => {
+    try {
+      const counts = await api.libraryCounts();
+      set({ libraryCounts: counts });
+    } catch {}
+  },
+
+  navigate: (next) => {
+    const prev = get().route;
+    let nextActiveCourse = get().activeCourseEnid;
+    if (next.view === "course" && next.enid) {
+      nextActiveCourse = next.enid;
+    } else if (next.view === "lesson" && next.productEnid) {
+      nextActiveCourse = next.productEnid;
+    }
+    set({
+      prevRoute: prev,
+      route: next,
+      activeCourseEnid: nextActiveCourse,
+    });
+  },
+
+  goBack: () => {
+    const prev = get().prevRoute;
+    if (prev) {
+      set({ route: prev, prevRoute: null });
+    } else {
+      set({ route: { view: "home" } });
+    }
+  },
+
+  setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
+  toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+  setMiddleWidth: (w) => set({ middleWidth: w }),
+  setCompanionOpen: (open) => set({ companionOpen: open }),
+  toggleCompanion: () => set((s) => ({ companionOpen: !s.companionOpen })),
+  setCompanionTab: (tab) => set({ companionTab: tab }),
+
+  setCommandOpen: (open) => set({ commandOpen: open }),
+  openPoster: (draft) => {
+    const q = draft.quote ?? draft.text ?? "";
+    set({
+      posterDraft: {
+        ...draft,
+        quote: q,
+        text: q,
+      },
+    });
+  },
+  closePoster: () => set({ posterDraft: null }),
+
+  askAiWithSelection: (selection, question) =>
+    set({
+      companionOpen: true,
+      companionTab: "ai",
+      aiSelectionDraft: { selection, question, nonce: Date.now() },
+    }),
+  clearAiSelectionDraft: () => set({ aiSelectionDraft: null }),
+
+  updateSettings: async (patch) => {
+    const prev = get().settings;
+    const optimistic: Settings = {
+      ...prev,
+      ...patch,
+      ai: patch.ai ? { ...prev.ai, ...patch.ai } : prev.ai,
+    };
+    applyTheme(optimistic.theme, optimistic.colorMode);
+    persistLocalAppearance(optimistic.theme, optimistic.colorMode);
+    set({ settings: optimistic });
+    try {
+      const saved = await api.saveSettings(optimistic);
+      const clean: Settings = {
+        ...optimistic,
+        ...saved,
+        ai: { ...optimistic.ai, ...(saved.ai || {}), apiKey: undefined },
+      };
+      set({ settings: clean });
+      if (patch.ai?.apiKey) {
+        const info = await api.appInfo().catch(() => null);
+        if (info) set({ appInfo: info });
+      }
+      return clean;
+    } catch (e) {
+      return optimistic;
+    }
+  },
+
+  setTheme: async (theme) => {
+    await get().updateSettings({ theme });
+  },
+
+  setColorMode: async (colorMode) => {
+    await get().updateSettings({ colorMode });
+  },
+
+  bumpHighlights: () => set((s) => ({ highlightVersion: s.highlightVersion + 1 })),
+  bumpLibrary: () => set((s) => ({ libraryVersion: s.libraryVersion + 1 })),
+
+  toast: (message, kind = "info") => {
+    const id = `t_${++toastSeq}_${Date.now()}`;
+    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, message, kind }] }));
+    setTimeout(() => {
+      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    }, 3200);
+  },
+
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+}));
