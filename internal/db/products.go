@@ -1,0 +1,207 @@
+package db
+
+import (
+	"database/sql"
+	"errors"
+	"strings"
+)
+
+// Product 已购内容（课程 / 听书 / 电子书），字段与 CONTRACT §4 一致。
+type Product struct {
+	Enid          string `json:"enid"`
+	Category      string `json:"category"`
+	Title         string `json:"title"`
+	Author        string `json:"author"`
+	Intro         string `json:"intro"`
+	Cover         string `json:"cover"`
+	Progress      int    `json:"progress"`
+	TotalCount    int    `json:"totalCount"`
+	PublishCount  int    `json:"publishCount"`
+	IsFinished    bool   `json:"isFinished"`
+	RemoteGroup   string `json:"remoteGroup"`
+	CustomGroup   string `json:"customGroup"`
+	Pinned        bool   `json:"pinned"`
+	LastStudiedAt int64  `json:"lastStudiedAt"`
+	Kind          string `json:"kind"`
+	AliasID       string `json:"aliasId,omitempty"`
+	ClassID       int64  `json:"-"`
+}
+
+const productCols = `enid,category,title,author,intro,cover_url,progress,total_count,publish_count,is_finished,remote_group,custom_group,is_pinned,last_studied_at,kind,alias_id,class_id`
+
+func scanProduct(sc interface{ Scan(...any) error }) (Product, error) {
+	var p Product
+	var fin, pin int
+	err := sc.Scan(&p.Enid, &p.Category, &p.Title, &p.Author, &p.Intro, &p.Cover, &p.Progress, &p.TotalCount, &p.PublishCount, &fin, &p.RemoteGroup, &p.CustomGroup, &pin, &p.LastStudiedAt, &p.Kind, &p.AliasID, &p.ClassID)
+	p.IsFinished, p.Pinned = fin == 1, pin == 1
+	return p, err
+}
+
+func queryProducts(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, query string, args ...any) ([]Product, error) {
+	rows, err := q.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Product{}
+	for rows.Next() {
+		p, err := scanProduct(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// SyncProducts 用远程列表同步某分类：更新远程字段、保留本地字段（自定义分组/置顶/最近学习），并删除远程已不存在的条目。
+func (d *DB) SyncProducts(category string, list []Product) error {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := d.now().Unix()
+	keep := map[string]bool{}
+	for i, p := range list {
+		if p.Enid == "" {
+			continue
+		}
+		keep[p.Enid] = true
+		_, err := tx.Exec(`INSERT INTO products(enid,category,kind,alias_id,class_id,title,author,intro,cover_url,total_count,publish_count,progress,is_finished,remote_group,sort_order,last_studied_at,updated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(enid) DO UPDATE SET category=excluded.category, kind=excluded.kind, alias_id=excluded.alias_id, class_id=excluded.class_id,
+ title=excluded.title, author=excluded.author, intro=excluded.intro, cover_url=excluded.cover_url, total_count=excluded.total_count,
+ publish_count=excluded.publish_count, progress=excluded.progress, is_finished=excluded.is_finished, remote_group=excluded.remote_group,
+ sort_order=excluded.sort_order, last_studied_at=MAX(products.last_studied_at, excluded.last_studied_at), updated_at=excluded.updated_at`,
+			p.Enid, category, nz(p.Kind, "course"), p.AliasID, p.ClassID, p.Title, p.Author, p.Intro, p.Cover, p.TotalCount, p.PublishCount, p.Progress, b2i(p.IsFinished), p.RemoteGroup, i, p.LastStudiedAt, now)
+		if err != nil {
+			return err
+		}
+		if err := indexDoc(tx, "product", p.Enid, p.Enid, p.Title, p.Author+" "+p.Intro); err != nil {
+			return err
+		}
+	}
+	rows, err := tx.Query(`SELECT enid FROM products WHERE category=?`, category)
+	if err != nil {
+		return err
+	}
+	var stale []string
+	for rows.Next() {
+		var e string
+		if err := rows.Scan(&e); err != nil {
+			rows.Close()
+			return err
+		}
+		if !keep[e] {
+			stale = append(stale, e)
+		}
+	}
+	rows.Close()
+	for _, e := range stale {
+		if _, err := tx.Exec(`DELETE FROM products WHERE enid=?`, e); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM search_index WHERE doc_type='product' AND doc_id=?`, e); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// UpsertProduct 插入或更新单个产品的远程字段（课程详情页刷新时用）。
+func (d *DB) UpsertProduct(p Product) error {
+	_, err := d.sql.Exec(`INSERT INTO products(enid,category,kind,alias_id,class_id,title,author,intro,cover_url,total_count,publish_count,progress,is_finished,remote_group,updated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(enid) DO UPDATE SET
+ title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE products.title END,
+ author=CASE WHEN excluded.author<>'' THEN excluded.author ELSE products.author END,
+ intro=CASE WHEN excluded.intro<>'' THEN excluded.intro ELSE products.intro END,
+ cover_url=CASE WHEN excluded.cover_url<>'' THEN excluded.cover_url ELSE products.cover_url END,
+ class_id=CASE WHEN excluded.class_id<>0 THEN excluded.class_id ELSE products.class_id END,
+ total_count=CASE WHEN excluded.total_count<>0 THEN excluded.total_count ELSE products.total_count END,
+ publish_count=CASE WHEN excluded.publish_count<>0 THEN excluded.publish_count ELSE products.publish_count END,
+ updated_at=excluded.updated_at`,
+		p.Enid, nz(p.Category, "bauhinia"), nz(p.Kind, "course"), p.AliasID, p.ClassID, p.Title, p.Author, p.Intro, p.Cover, p.TotalCount, p.PublishCount, p.Progress, b2i(p.IsFinished), p.RemoteGroup, d.now().Unix())
+	return err
+}
+
+// ListProducts 列出某分类（空为全部）的产品：置顶优先，再按远程顺序。
+func (d *DB) ListProducts(category string) ([]Product, error) {
+	if category == "" {
+		return queryProducts(d.sql, `SELECT `+productCols+` FROM products ORDER BY is_pinned DESC, sort_order`)
+	}
+	return queryProducts(d.sql, `SELECT `+productCols+` FROM products WHERE category=? ORDER BY is_pinned DESC, sort_order`, category)
+}
+
+// GetProduct 读取单个产品。
+func (d *DB) GetProduct(enid string) (Product, error) {
+	p, err := scanProduct(d.sql.QueryRow(`SELECT `+productCols+` FROM products WHERE enid=?`, enid))
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	return p, err
+}
+
+// PatchProduct 修改本地字段。
+func (d *DB) PatchProduct(enid string, customGroup *string, pinned *bool) (Product, error) {
+	if customGroup != nil {
+		if _, err := d.sql.Exec(`UPDATE products SET custom_group=? WHERE enid=?`, strings.TrimSpace(*customGroup), enid); err != nil {
+			return Product{}, err
+		}
+	}
+	if pinned != nil {
+		if _, err := d.sql.Exec(`UPDATE products SET is_pinned=? WHERE enid=?`, b2i(*pinned), enid); err != nil {
+			return Product{}, err
+		}
+	}
+	return d.GetProduct(enid)
+}
+
+// SetCourseJSON 缓存课程详情 JSON。
+func (d *DB) SetCourseJSON(enid, js string) error {
+	_, err := d.sql.Exec(`UPDATE products SET course_json=? WHERE enid=?`, js, enid)
+	return err
+}
+
+// CourseJSON 读取课程详情缓存。
+func (d *DB) CourseJSON(enid string) (string, error) {
+	var s string
+	err := d.sql.QueryRow(`SELECT course_json FROM products WHERE enid=?`, enid).Scan(&s)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return s, err
+}
+
+// RecentProducts 本地最近学习。
+func (d *DB) RecentProducts(limit int) ([]Product, error) {
+	return queryProducts(d.sql, `SELECT `+productCols+` FROM products WHERE last_studied_at>0 ORDER BY last_studied_at DESC LIMIT ?`, limit)
+}
+
+// TouchProduct 更新最近学习时间。
+func (d *DB) TouchProduct(enid string, ts int64) error {
+	_, err := d.sql.Exec(`UPDATE products SET last_studied_at=MAX(last_studied_at,?) WHERE enid=?`, ts, enid)
+	return err
+}
+
+func nz(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+type execer interface {
+	Exec(string, ...any) (sql.Result, error)
+}
+
+func indexDoc(x execer, docType, docID, productEnid, title, body string) error {
+	if _, err := x.Exec(`DELETE FROM search_index WHERE doc_type=? AND doc_id=?`, docType, docID); err != nil {
+		return err
+	}
+	_, err := x.Exec(`INSERT INTO search_index(doc_type,doc_id,product_enid,title,body) VALUES(?,?,?,?,?)`, docType, docID, productEnid, title, body)
+	return err
+}

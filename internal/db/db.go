@@ -1,0 +1,196 @@
+// Package db 是细品得到的本地知识库：SQLite（WAL + FTS5 trigram）。
+package db
+
+import (
+	"context"
+	"database/sql"
+	_ "embed"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+//go:embed schema.sql
+var schemaSQL string
+
+// ErrNotFound 表示记录不存在。
+var ErrNotFound = errors.New("not found")
+
+// DB 封装 *sql.DB。
+type DB struct {
+	sql *sql.DB
+	now func() time.Time
+}
+
+// Open 打开（或创建）dir/learn.db 并执行迁移。
+func Open(dir string) (*DB, error) {
+	return OpenFile(filepath.Join(dir, "learn.db"))
+}
+
+// OpenFile 打开指定路径的数据库文件。
+func OpenFile(path string) (*DB, error) {
+	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)"
+	s, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	s.SetMaxOpenConns(8)
+	d := &DB{sql: s, now: time.Now}
+	if err := d.migrate(); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	return d, nil
+}
+
+// Close 关闭数据库。
+func (d *DB) Close() error { return d.sql.Close() }
+
+// SetClock 仅供测试注入时间。
+func (d *DB) SetClock(f func() time.Time) { d.now = f }
+
+func (d *DB) migrate() error {
+	ctx := context.Background()
+	for _, stmt := range splitSQL(schemaSQL) {
+		if _, err := d.sql.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("%w: %s", err, firstLine(stmt))
+		}
+	}
+	return nil
+}
+
+func splitSQL(s string) []string {
+	var out []string
+	var lines []string
+	for _, l := range strings.Split(s, "\n") {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "--") {
+			continue
+		}
+		lines = append(lines, l)
+	}
+	for _, part := range strings.Split(strings.Join(lines, "\n"), ";") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i > 0 {
+		return s[:i]
+	}
+	return s
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// ---------- settings ----------
+
+// GetSetting 读取设置，不存在返回 ""。
+func (d *DB) GetSetting(key string) (string, error) {
+	var v string
+	err := d.sql.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return v, err
+}
+
+// SetSetting 写入设置。
+func (d *DB) SetSetting(key, value string) error {
+	_, err := d.sql.Exec(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}
+
+// ---------- ai cache ----------
+
+// GetAICache 读取 AI 缓存。
+func (d *DB) GetAICache(key string) (string, bool, error) {
+	var v string
+	err := d.sql.QueryRow(`SELECT content FROM ai_cache WHERE key=?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return v, err == nil, err
+}
+
+// SetAICache 写入 AI 缓存。
+func (d *DB) SetAICache(key, content string) error {
+	_, err := d.sql.Exec(`INSERT INTO ai_cache(key,content,created_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET content=excluded.content, created_at=excluded.created_at`, key, content, d.now().Unix())
+	return err
+}
+
+// ---------- ebook chunks ----------
+
+// GetEbookChunk 读取电子书分片缓存（JSON）。
+func (d *DB) GetEbookChunk(enid, chapterID string, idx int, layout string) (string, bool, error) {
+	var v string
+	err := d.sql.QueryRow(`SELECT data FROM ebook_chunks WHERE enid=? AND chapter_id=? AND idx=? AND layout=?`, enid, chapterID, idx, layout).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return v, err == nil, err
+}
+
+// PutEbookChunk 写入电子书分片缓存。
+func (d *DB) PutEbookChunk(enid, chapterID string, idx int, layout, data string) error {
+	_, err := d.sql.Exec(`INSERT INTO ebook_chunks(enid,chapter_id,idx,layout,data,created_at) VALUES(?,?,?,?,?,?)
+ON CONFLICT(enid,chapter_id,idx,layout) DO UPDATE SET data=excluded.data, created_at=excluded.created_at`, enid, chapterID, idx, layout, data, d.now().Unix())
+	return err
+}
+
+// ---------- downloads ----------
+
+// Download 离线下载任务。
+type Download struct {
+	Kind      string `json:"kind"`
+	Enid      string `json:"enid"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+	Error     string `json:"error,omitempty"`
+	Path      string `json:"-"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+// PutDownload 插入或更新下载任务。
+func (d *DB) PutDownload(t Download) error {
+	_, err := d.sql.Exec(`INSERT INTO downloads(kind,enid,title,status,error,path,updated_at) VALUES(?,?,?,?,?,?,?)
+ON CONFLICT(kind,enid) DO UPDATE SET title=excluded.title, status=excluded.status, error=excluded.error, path=excluded.path, updated_at=excluded.updated_at`,
+		t.Kind, t.Enid, t.Title, t.Status, t.Error, t.Path, d.now().Unix())
+	return err
+}
+
+// ListDownloads 列出下载任务（新到旧）。
+func (d *DB) ListDownloads() ([]Download, error) {
+	rows, err := d.sql.Query(`SELECT kind,enid,title,status,error,path,updated_at FROM downloads ORDER BY updated_at DESC LIMIT 500`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Download{}
+	for rows.Next() {
+		var t Download
+		if err := rows.Scan(&t.Kind, &t.Enid, &t.Title, &t.Status, &t.Error, &t.Path, &t.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// ResetRunningDownloads 把上次进程遗留的 queued/running 标记为 error。
+func (d *DB) ResetRunningDownloads() error {
+	_, err := d.sql.Exec(`UPDATE downloads SET status='error', error='应用重启，任务中断' WHERE status IN ('queued','running')`)
+	return err
+}

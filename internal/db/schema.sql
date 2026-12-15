@@ -1,0 +1,133 @@
+-- 细品得到本地知识库 schema（幂等，可重复执行）
+
+CREATE TABLE IF NOT EXISTS products (
+    enid TEXT PRIMARY KEY,
+    category TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'course',
+    alias_id TEXT NOT NULL DEFAULT '',
+    class_id INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL DEFAULT '',
+    intro TEXT NOT NULL DEFAULT '',
+    cover_url TEXT NOT NULL DEFAULT '',
+    total_count INTEGER NOT NULL DEFAULT 0,
+    publish_count INTEGER NOT NULL DEFAULT 0,
+    progress INTEGER NOT NULL DEFAULT 0,
+    is_finished INTEGER NOT NULL DEFAULT 0,
+    remote_group TEXT NOT NULL DEFAULT '',
+    custom_group TEXT NOT NULL DEFAULT '',
+    is_pinned INTEGER NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    last_studied_at INTEGER NOT NULL DEFAULT 0,
+    course_json TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_products_category ON products(category, sort_order);
+
+CREATE TABLE IF NOT EXISTS articles (
+    kind TEXT NOT NULL,
+    enid TEXT NOT NULL,
+    product_enid TEXT NOT NULL DEFAULT '',
+    chapter_id TEXT NOT NULL DEFAULT '',
+    order_num INTEGER NOT NULL DEFAULT 0,
+    seq INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    publish_time INTEGER NOT NULL DEFAULT 0,
+    duration INTEGER NOT NULL DEFAULT 0,
+    has_video INTEGER NOT NULL DEFAULT 0,
+    is_read INTEGER NOT NULL DEFAULT 0,
+    audio_alias_id TEXT NOT NULL DEFAULT '',
+    local_audio_path TEXT NOT NULL DEFAULT '',
+    listen_position REAL NOT NULL DEFAULT 0,
+    blocks_json TEXT NOT NULL DEFAULT '',
+    plain_text TEXT NOT NULL DEFAULT '',
+    detail_json TEXT NOT NULL DEFAULT '',
+    last_studied_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (kind, enid)
+);
+CREATE INDEX IF NOT EXISTS idx_articles_product ON articles(product_enid, seq);
+
+CREATE TABLE IF NOT EXISTS elites (
+    kind TEXT NOT NULL,
+    enid TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY (kind, enid, idx)
+);
+
+CREATE TABLE IF NOT EXISTS highlights (
+    id TEXT PRIMARY KEY,
+    product_enid TEXT NOT NULL DEFAULT '',
+    product_title TEXT NOT NULL DEFAULT '',
+    lesson_kind TEXT NOT NULL DEFAULT 'course',
+    lesson_enid TEXT NOT NULL,
+    lesson_title TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL DEFAULT '',
+    block_index INTEGER NOT NULL DEFAULT 0,
+    start_offset INTEGER NOT NULL DEFAULT 0,
+    end_offset INTEGER NOT NULL DEFAULT 0,
+    text TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    audio_time REAL NOT NULL DEFAULT -1,
+    color TEXT NOT NULL DEFAULT 'amber',
+    is_quote INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_highlights_lesson ON highlights(lesson_kind, lesson_enid);
+CREATE INDEX IF NOT EXISTS idx_highlights_product ON highlights(product_enid, created_at);
+
+CREATE TABLE IF NOT EXISTS study_pulses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_enid TEXT NOT NULL DEFAULT '',
+    lesson_enid TEXT NOT NULL DEFAULT '',
+    modality TEXT NOT NULL,
+    seconds INTEGER NOT NULL,
+    day_date TEXT NOT NULL,
+    hour_of_day INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pulses_day ON study_pulses(day_date);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_cache (
+    key TEXT PRIMARY KEY,
+    content TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ebook_chunks (
+    enid TEXT NOT NULL,
+    chapter_id TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    layout TEXT NOT NULL,
+    data TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (enid, chapter_id, idx, layout)
+);
+
+CREATE TABLE IF NOT EXISTS downloads (
+    kind TEXT NOT NULL,
+    enid TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    error TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, enid)
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
+    doc_type UNINDEXED,
+    doc_id UNINDEXED,
+    product_enid UNINDEXED,
+    title,
+    body,
+    tokenize = 'trigram'
+);
