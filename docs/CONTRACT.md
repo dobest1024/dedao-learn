@@ -1,0 +1,167 @@
+# 细品得到（DedaoSip）· 团队开发契约
+
+> 所有 worker 开工前必读。完整产品方案见 `docs/PLAN.md`（必读其中 Sip 视觉规范与功能清单）。
+> 参考代码（只读，勿修改）：`example/sip`（Sip 交互与视觉）、`example/dedao-gui/backend/services`、`example/dedao-dl/services`、`example/dedao-dl/web/api`（得到接口）。
+
+## 0. 红线（最高优先级）
+
+- **严禁输出明文凭据**：任何 Cookie / GAT / ISID / token / csrf / API Key 的值，不得出现在日志、终端输出、测试快照、board 帖子、git 提交中。调试只打印键名或 `len=N`。
+- 真实账号测试：本机 `/Users/gundy/tools/dedao-dl/config.json` 有用户已登录的 3 个账号。只能通过本软件的「导入本机会话」逻辑读取，且必须用临时数据目录：`DEDAO_LEARN_DATA_DIR="$(mktemp -d)"`。**绝不修改该文件。**
+- **对得到账号零写操作**：禁止调用加书架、移出书架、学习时长上报、发评论/点赞等任何写接口。只读。
+- 电子书 `get_pages` 必须走全局令牌桶（≤0.2 req/s，参考 `example/dedao-gui/backend/services/ebook.go`），测试时最多请求 1~2 批。其他接口测试也要克制（串行、少量）。
+- 不要 `kill` 不属于自己的进程；起本地服务用自己的端口（见 §6）。
+
+## 1. 技术栈与目录所有权
+
+Go 1.27 · module `dedao-learn` · Wails v2.12.0 · SQLite 用 `modernc.org/sqlite`（纯 Go，FTS5 trigram）· HTTP 用标准库 `net/http`（Go 1.22 路由模式）· 得到 HTTP 客户端用 `resty/v2`。
+前端：React 19 + TypeScript + Vite + `zustand` + `hls.js`，纯 CSS 变量（不用 Tailwind / UI 框架）。图标用 `lucide-react`。
+
+| 路径 | 所有者 |
+| --- | --- |
+| `internal/dedao/**`、`internal/config/**` | **dedao** |
+| `internal/db/**`、`internal/server/**`、`internal/ai/**`、`internal/cache/**`、`cmd/server/**`、`main.go`、`app.go`、`wails.json`、`frontend/embed.go`、`go.mod/go.sum` | **core** |
+| `frontend/**`（除 embed.go）中的：`package.json`、`vite.config.ts`、`index.html`、`src/main.tsx`、`src/App.tsx`、`src/api/**`、`src/stores/**`、`src/theme/**`、`src/styles/**`、`src/components/layout/**`、`src/components/auth/**`、`src/components/library/**`、`src/components/hub/**`（漫步/知识本/统计/搜索）、`src/components/settings/**`、`src/components/common/**` | **shell** |
+| `src/components/reader/**`、`src/components/player/**`、`src/components/companion/**`、`src/components/poster/**`、`src/components/ebook/**` | **reader** |
+
+需要改别人的文件时：在 board 上 @所有者 提需求，不要自己改。`go.mod` 由 core 统一维护（dedao 需要新依赖时 @core）。
+
+## 2. 数据目录
+
+`DEDAO_LEARN_DATA_DIR` 环境变量，默认 `~/.dedao-learn/`（目录 0700）。
+- `session.json`（0600）：账号列表与 cookie
+- `learn.db`：SQLite（WAL）
+- `cache/images/`、`cache/audio/`、`posters/`、`exports/`
+
+## 3. Go 包接口（dedao 实现，core 调用）
+
+```go
+package config
+func DataDir() string                     // 读 env，自动 MkdirAll 0700
+type Account struct { UIDHazy, Name, Avatar string; Cookies dedao.CookieOptions } // json 序列化
+type SessionStore struct{...}
+func OpenSession(dir string) (*SessionStore, error)
+func (s *SessionStore) Active() *Account          // 可能为 nil
+func (s *SessionStore) Accounts() []Account
+func (s *SessionStore) Upsert(a Account, makeActive bool) error   // 写 0600
+func (s *SessionStore) Switch(uidHazy string) error
+func (s *SessionStore) Logout(uidHazy string) error
+type LocalSession struct { UIDHazy, Name, Avatar, Source string } // 不含 cookie
+func FindLocalSessions() []LocalSession            // 扫描 /Users/<me>/tools/dedao-dl/config.json、./example/dedao-dl/config.json、~/.config/dedao/config.json 等
+func LoadLocalSessionCookies(uidHazy string) (dedao.CookieOptions, error)
+
+package dedao
+type CookieOptions struct { GAT, ISID, Iget, Token, CsrfToken, GuardDeviceID, SID, AcwTc, AliyungfTc, CookieStr string } // json tag 同 dedao-gui
+type Client struct{...}
+func New(c CookieOptions) *Client
+// 错误：*APIError{Kind: "unauthorized"|"rate_limited"|"captcha"|"forbidden"|"business"|"network", Code int, Msg string}
+// 登录
+func NewLoginFlow() (*QRSession, error)          // 内部取 csrf + access token + 二维码；QRSession{Token, QRCodeString, QRImage(string, 可直接做 <img src> 的 data URI 或 URL), ExpiresAt}
+func (q *QRSession) Check() (status int, cookie string, err error) // 0 等待 1 成功 2 过期
+func ParseCookieString(s string) CookieOptions
+func (c *Client) User() (*User, error)          // User{UIDHazy, Nickname, Avatar, TodayStudyTime, StudySerialDays}
+// 已购
+func (c *Client) Categories() ([]Category, error)                          // Category{Name, Category, Count}
+func (c *Client) ProductsAll(category string) ([]Product, error)           // 展开分组（is_group → group/list），Product 带 GroupTitle；category: "bauhinia"|"odob"|"ebook"
+// 课程
+func (c *Client) CourseInfo(enid string) (*CourseInfo, error)               // 含 ClassInfo、ChapterList
+func (c *Client) ArticlesAll(enid string, count int) ([]ArticleIntro, error) // 分页拉全（max_id 游标）
+func (c *Client) OutsideDetail(enid string) (*OutsideDetail, error)         // 名家讲书合集
+// 单讲
+func (c *Client) Lesson(aType int, enid string) (*LessonContent, error)   // aType 1=课程文章(enid)，2=听书(audio alias id)
+//   LessonContent{Info *ArticleInfo; Blocks []Block; Markdown string; PlainText string; Audio *Audio; Video *VideoSource}
+//   Block{Type: "header"|"paragraph"|"blockquote"|"list"|"elite"|"image"|"audio"|"hr"|"label"; Level int; Text string;
+//         Runs []Run{Text string; Bold, Highlight bool; Link string}; Items [][]Run; URL, Legend string; Width, Height int}
+//   Text 为该块纯文本（划线偏移基于 Text 的 rune 下标，前端按 Runs 拼接后必须与 Text 完全一致）
+func (c *Client) AudioByAlias(ids ...string) ([]Audio, error)               // Audio{AliasID, Title, MP3PlayURL(通常为 m3u8), Duration, Icon}
+func (c *Client) ArticleComments(enid string, page, limit int) (*CommentPage, error) // Comment{ID, Author, Avatar, Content, Likes, Reply, ReplyAuthor, CreateTime}
+// 视频（尽力而为）：优先 ArticleIntro.Video[0].Bitrate720/480 + VttCaption，失败再走 Volc GetPlayInfo
+//   VideoSource{URL string; Caption string(vtt url 可空); Cover string; Duration int}
+// 电子书（必须限流）
+func (c *Client) EbookDetail(enid string) (*EbookDetail, error)
+func (c *Client) EbookChapters(enid string) ([]EbookChapter, error)        // {ChapterID, Title, Index}
+func (c *Client) EbookPages(enid, chapterID string, index int, layout PageLayout) (*EbookChunk, error) // 已 AES 解密：Pages []EbookPage{SVG string; Width, Height float64}; IsEnd bool
+func (c *Client) EbookNotes(enid string) ([]EbookNote, error)
+// 最近学习
+func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, error)
+```
+
+## 4. HTTP API（core 实现，前端调用）
+
+统一 JSON 包：成功 `{"ok":true,"data":...}`，失败 `{"ok":false,"error":{"code":"unauthorized|rate_limited|captcha|not_found|bad_request|upstream|internal","message":"中文提示"}}`。
+所有字段 camelCase。时间戳为 Unix 秒。安全：只监听 127.0.0.1；校验 Host 为 127.0.0.1/localhost；带 Origin 的请求只允许同源与 `wails://wails`、`http://wails.localhost`。
+
+**应用与认证**
+- `GET /api/app/info` → `{version, dataDir, loggedIn, ffmpeg:bool, aiConfigured:bool}`
+- `GET /api/auth/me` → `{loggedIn, user?: {uidHazy, nickname, avatar, todayStudyTime, studySerialDays}}`
+- `GET /api/auth/accounts` → `[{uidHazy, name, avatar, active}]`
+- `POST /api/auth/qrcode` → `{sessionId, qrImage, expiresAt}`；`GET /api/auth/qrcode/{id}` → `{status: "waiting"|"success"|"expired", user?}`
+- `POST /api/auth/cookie` `{cookie}` → me
+- `GET /api/auth/local-sessions` → `[{uidHazy, name, avatar, source}]`；`POST /api/auth/import` `{uidHazy}` → me
+- `POST /api/auth/switch` `{uidHazy}` → me；`POST /api/auth/logout` → me
+
+**书房**
+- `GET /api/library/counts` → `[{category, name, count}]`
+- `GET /api/library?category=bauhinia|odob|ebook&refresh=0|1` → `[Product]`（先读本地缓存，空或 refresh=1 时远程同步）
+  `Product = {enid, category, title, author, intro, cover, progress(0-100), totalCount, publishCount, isFinished, remoteGroup, customGroup, pinned, lastStudiedAt, kind: "course"|"odob"|"odobGroup"|"ebook", aliasId?}`
+- `PATCH /api/products/{enid}` `{customGroup?, pinned?}` → Product
+- `GET /api/recent` → 最近学习（本地 + 远程合并）`[{enid, category, title, cover, lastStudiedAt, lastLesson?: {enid, title}, progress}]`
+
+**课程与单讲**
+- `GET /api/course/{enid}?refresh=0|1` → `{product: Product, intro, lecturer:{name,title,avatar}, chapters:[{id, title, lessons:[Lesson]}]}`（无章节时一个 id="" 的章节）
+  `Lesson = {enid, kind:"course"|"odob", title, summary, orderNum, duration, publishTime, isRead, hasVideo, highlightCount, audioCached, listenPosition}`
+  听书单本：chapters 只有一个 lesson（enid = audio alias id，kind=odob）；名家讲书合集：每个 item 一个 lesson。
+- `GET /api/lesson/{kind}/{enid}?refresh=0|1` → `{lesson: Lesson, productEnid, productTitle, author, blocks:[Block], audio?:{src, duration, title}, video?:{src, caption?, cover}, prevEnid?, nextEnid?}`
+  `audio.src` / `video.src` 一律是本地代理地址（见媒体）。Block JSON 字段：`{type, level, text, runs:[{text,bold,highlight,link}], items:[[Run]], url, legend, width, height}`，图片 url 已改写为 `/api/img?u=...`。
+- `GET /api/lesson/{kind}/{enid}/comments?page=1` → `{list:[{id, author, avatar, content, likes, reply, replyAuthor, createTime}], hasMore}`
+- `POST /api/lesson/{kind}/{enid}/progress` `{position, duration, read?:bool}` → `{}`
+
+**媒体代理**
+- `GET /api/img?u=<url>`：补 Referer `https://www.dedao.cn/`，磁盘缓存
+- `GET /api/media?u=<url>`：m3u8 会把分片/子清单 URI 重写为 `/api/media?u=...`；其他透传并支持 Range
+- `GET /api/media/lesson/{kind}/{enid}`：已离线则 `http.ServeContent` 本地 mp3，否则 302 到代理流
+- `POST /api/media/lesson/{kind}/{enid}/download` → `{status}`；`GET /api/media/downloads` → `[{enid, title, status:"queued"|"running"|"done"|"error", error?}]`（ffmpeg 转 mp3，无 ffmpeg 返回 bad_request）
+
+**划线与笔记**
+- `Highlight = {id, productEnid, productTitle, lessonEnid, lessonKind, lessonTitle, author, blockIndex, startOffset, endOffset, text, note, audioTime(-1 表示无), color:"amber"|"celadon"|"indigo"|"crimson", isQuote, createdAt, updatedAt}`
+- `GET /api/highlights?product=&lesson=&color=&q=&limit=&offset=` → `{list, total}`
+- `POST /api/highlights` → Highlight；`PATCH /api/highlights/{id}` `{note?, color?, isQuote?}`；`DELETE /api/highlights/{id}`
+- `GET /api/export/markdown?product=<enid可空>` → `text/markdown` 附件（Obsidian 友好，含 YAML frontmatter）
+
+**知识内化**
+- `GET /api/walk?filter=all|highlight|note|elite` → `{kind:"highlight"|"elite", highlight?: Highlight, elite?: {text, lessonEnid, lessonKind, lessonTitle, productEnid, productTitle, author}}` 或 data=null（无内容）
+- `GET /api/search?q=` → `{products:[Product], lessons:[{enid, kind, title, productEnid, productTitle, snippet}], highlights:[Highlight]}`；snippet 用 `<mark>` 标记命中
+- `POST /api/study/pulse` `{productEnid, lessonEnid, modality:"read"|"listen"|"ebook", seconds}` → `{}`
+- `GET /api/stats` → `{totalSeconds, todaySeconds, streakDays, activeDays, lessonsRead, highlightCount, days:[{date:"YYYY-MM-DD", seconds}](近 364 天), hours:[24 个 seconds], modalities:{read, listen, ebook}, topProducts:[{enid, title, cover, seconds}]}`
+
+**设置与 AI**
+- `GET /api/settings` → `{theme, colorMode, readerFont, readerFontSize, readerLineHeight, readerWidth, ai:{baseUrl, model, hasKey}}`；`PUT /api/settings` 同结构，`ai.apiKey` 可写（读时永不返回）
+- `POST /api/ai/chat` `{lessonKind, lessonEnid, question, selection?, history:[{role, content}]}` → SSE：`data: {"delta":"..."}` …… `data: {"done":true}` / `data: {"error":"..."}`（OpenAI 兼容 `/chat/completions` stream）
+- `POST /api/ai/guide` `{lessonKind, lessonEnid, refresh?}` → SSE 同上（结果缓存，缓存命中一次性返回）
+
+**海报**
+- `POST /api/posters` `{dataUri, name?}` → `{path}`；`POST /api/posters/clipboard` `{dataUri}` → `{}`（macOS `osascript` 写剪贴板，前端 Clipboard API 失败时兜底）；`POST /api/reveal` `{path}`（只允许数据目录内路径，`open -R`）
+
+**电子书**
+- `GET /api/ebook/{enid}/info` → `{title, author, cover, chapters:[{chapterId, title, index}]}`
+- `GET /api/ebook/{enid}/pages?chapterId=&index=0&w=&h=&fs=16&fl=2&ff=pingfang` → `{pages:[{svg, width, height}], isEnd, nextIndex, cached}`（结果按版式缓存进 SQLite）
+- `GET /api/ebook/{enid}/notes` → `[{text, note, chapterTitle, createTime}]`
+
+## 5. 前端约定（shell 与 reader 共用）
+
+- `src/api/client.ts`（shell 维护）：导出全部类型（与 §4 同名：`Product, Lesson, LessonDetail, Block, Run, Highlight, Comment, Stats, Settings, EbookPage ...`）和 `api` 对象，方法名：
+  `api.appInfo, me, accounts, createQr, pollQr, loginCookie, localSessions, importSession, switchAccount, logout, libraryCounts, library, patchProduct, recent, course, lesson, comments, saveProgress, downloadLesson, downloads, highlights, createHighlight, updateHighlight, deleteHighlight, exportMarkdownUrl, walk, search, pulse, stats, settings, saveSettings, savePoster, posterToClipboard, reveal, ebookInfo, ebookPages, ebookNotes`，以及 `streamSSE(path, body, onDelta, signal)`、`imgUrl(u)`。
+- `src/stores/app.ts`（shell 维护，zustand）：`route`（`{view:"home"|"library"|"course"|"lesson"|"walk"|"knowledge"|"stats"|"ebook"|"ebookReader"|"settings", ...params}`）、`navigate(route)`、`settings`、`user`、`sidebarCollapsed`、`companionOpen`、`toast(msg, kind)`。
+- `src/stores/player.ts`（reader 维护）：全局播放器状态（当前 lesson、queue、rate、currentTime），供 shell 底栏显示迷你播放条。
+- 主题：`src/theme/tokens.ts`（shell）照搬 `example/sip/src/utils/tokens.ts` 五套四字主题，注入 CSS 变量 `--paper --list --card --border --ink --muted --accent --accent-dot --btn-bg --btn-fg`，`<html data-theme data-mode>`。组件只用变量，不写死颜色（海报除外）。
+- 视觉规范（Sip DESIGN.md）：三阶表面（正文 paper / 中栏 list / 侧栏 card），**禁用左竖线装饰与杂色徽章**，顶栏统一 48px，按钮 28px，正文中文衬线（`"Noto Serif SC","Source Han Serif SC","Songti SC",serif`），侧栏系统字体。
+- 各视图组件对外接口：shell 在 `App.tsx` 里按 `route.view` 渲染 reader 的 `<LessonView kind enid />`、`<EbookReader enid />`，以及在右栏渲染 `<CompanionPanel />`、底部 `<MiniPlayer />`（reader 导出）。
+
+## 6. 运行与端口
+
+- 后端独立 web 模式：`go run ./cmd/server -addr 127.0.0.1:<port>`（内嵌 `frontend/dist`，`-dev` 时不嵌入只提供 API）。
+- 端口分配：core 自测 `5281`，shell/reader 前端开发 vite 用 `5173/5174`（vite 代理 `/api` → `127.0.0.1:5280`），集成验证 `5280`，verifier 用 `5290+`。
+- 桌面：`wails build -platform darwin/arm64`（core 负责）。Wails 模式下 `main.go` 同时在 127.0.0.1 随机端口启动同一个 HTTP 服务，前端通过 `window.go.main.App.APIBase()`（Wails 绑定）拿到 base；浏览器模式 base 为 ''。
+
+## 7. 提交规范
+
+每完成一块就 `git add <自己的路径>` + `git commit -m "<gitmoji> 中文说明"`，只提交自己拥有的文件；遇到 `index.lock` 稍等重试。不 push。
