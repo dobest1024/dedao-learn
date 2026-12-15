@@ -1,0 +1,1049 @@
+package dedao
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// Audio 表示课程单讲或每天听本书的音频资源（见 CONTRACT §3）。
+type Audio struct {
+	AliasID        string  `json:"aliasId"`
+	Title          string  `json:"title"`
+	MP3PlayURL     string  `json:"mp3PlayUrl"`
+	Duration       int     `json:"duration"`
+	Icon           string  `json:"icon"`
+	Size           int     `json:"size,omitempty"`
+	Summary        string  `json:"summary,omitempty"`
+	ReaderName     string  `json:"readerName,omitempty"`
+	ListenProgress float64 `json:"listenProgress,omitempty"`
+	ListenFinished bool    `json:"listenFinished,omitempty"`
+	OdobGroupEnid  string  `json:"odobGroupEnid,omitempty"`
+}
+
+type rawAudio struct {
+	AliasID        string  `json:"alias_id"`
+	AliasIDCamel   string  `json:"aliasId"`
+	AudioID        string  `json:"audio_id"`
+	Title          string  `json:"title"`
+	MP3PlayURL     string  `json:"mp3_play_url"`
+	MP3PlayCamel   string  `json:"mp3PlayUrl"`
+	Duration       int     `json:"duration"`
+	Icon           string  `json:"icon"`
+	IndexImg       string  `json:"index_img"`
+	AudioListIcon  string  `json:"audio_list_icon"`
+	Size           int     `json:"size"`
+	Summary        string  `json:"summary"`
+	ReaderName     string  `json:"reader_name"`
+	ListenProgress float64 `json:"listen_progress"`
+	ListenFinished bool    `json:"listen_finished"`
+	OdobGroupEnid  string  `json:"odob_group_enid"`
+}
+
+func (r rawAudio) toAudio() Audio {
+	return Audio{
+		AliasID:        firstNonEmpty(r.AliasID, r.AliasIDCamel, r.AudioID),
+		Title:          r.Title,
+		MP3PlayURL:     firstNonEmpty(r.MP3PlayURL, r.MP3PlayCamel),
+		Duration:       r.Duration,
+		Icon:           firstNonEmpty(r.Icon, r.IndexImg, r.AudioListIcon),
+		Size:           r.Size,
+		Summary:        r.Summary,
+		ReaderName:     r.ReaderName,
+		ListenProgress: r.ListenProgress,
+		ListenFinished: r.ListenFinished,
+		OdobGroupEnid:  r.OdobGroupEnid,
+	}
+}
+
+func (a *Audio) UnmarshalJSON(data []byte) error {
+	var r rawAudio
+	if err := json.Unmarshal(data, &r); err != nil {
+		return err
+	}
+	*a = r.toAudio()
+	return nil
+}
+
+// VideoSource 表示单讲视频播放源（见 CONTRACT §3）。
+type VideoSource struct {
+	URL      string `json:"url"`
+	Caption  string `json:"caption,omitempty"`
+	Cover    string `json:"cover,omitempty"`
+	Duration int    `json:"duration,omitempty"`
+}
+
+// ArticleInfo 表示单讲元信息响应（/pc/bauhinia/pc/article/info）。
+type ArticleInfo struct {
+	ClassID         int          `json:"class_id"`
+	ClassEnid       string       `json:"class_enid"`
+	Ptype           int          `json:"ptype"`
+	Pid             int          `json:"pid"`
+	ArticleID       int          `json:"article_id"`
+	OriginArticleID int          `json:"origin_article_id"`
+	DdArticleID     int64        `json:"dd_article_id"`
+	DdArticleToken  string       `json:"dd_article_token"`
+	LikeNum         int          `json:"like_num"`
+	IsLike          bool         `json:"is_like"`
+	IsBuy           flexibleBool `json:"is_buy"`
+	IsFreeTry       bool         `json:"is_free_try"`
+	IsUserFreeTry   bool         `json:"is_user_free_try"`
+	PrevArticleID   int          `json:"prev_article_id"`
+	PrevArticleEnid string       `json:"prev_article_enid"`
+	NextArticleID   int          `json:"next_article_id"`
+	NextArticleEnid string       `json:"next_article_enid"`
+	ArticleInfo     ArticleIntro `json:"article_info"`
+	ClassInfo       ClassInfo    `json:"class_info"`
+	ShareImage      string       `json:"share_image"`
+	ShareURL        string       `json:"share_url"`
+	ArticleTitle    string       `json:"article_title"`
+	ClassTitle      string       `json:"class_title"`
+	Audio           Audio        `json:"audio"`
+}
+
+type rawArticleInfo struct {
+	ClassID         int             `json:"class_id"`
+	ClassEnid       string          `json:"class_enid"`
+	Ptype           int             `json:"ptype"`
+	Pid             int             `json:"pid"`
+	ArticleID       int             `json:"article_id"`
+	OriginArticleID int             `json:"origin_article_id"`
+	DdArticleID     int64           `json:"dd_article_id"`
+	DdArticleToken  string          `json:"dd_article_token"`
+	LikeNum         int             `json:"like_num"`
+	IsLike          bool            `json:"is_like"`
+	IsBuy           flexibleBool    `json:"is_buy"`
+	IsFreeTry       bool            `json:"is_free_try"`
+	IsUserFreeTry   bool            `json:"is_user_free_try"`
+	PrevArticleID   int             `json:"prev_article_id"`
+	PrevArticleEnid string          `json:"prev_article_enid"`
+	NextArticleID   int             `json:"next_article_id"`
+	NextArticleEnid string          `json:"next_article_enid"`
+	ArticleInfo     rawArticleIntro `json:"article_info"`
+	ClassInfo       ClassInfo       `json:"class_info"`
+	ShareImage      string          `json:"share_image"`
+	ShareURL        string          `json:"share_url"`
+	ArticleTitle    string          `json:"article_title"`
+	ClassTitle      string          `json:"class_title"`
+	Audio           rawAudio        `json:"audio"`
+}
+
+func (r rawArticleInfo) toArticleInfo() *ArticleInfo {
+	return &ArticleInfo{
+		ClassID:         r.ClassID,
+		ClassEnid:       r.ClassEnid,
+		Ptype:           r.Ptype,
+		Pid:             r.Pid,
+		ArticleID:       r.ArticleID,
+		OriginArticleID: r.OriginArticleID,
+		DdArticleID:     r.DdArticleID,
+		DdArticleToken:  r.DdArticleToken,
+		LikeNum:         r.LikeNum,
+		IsLike:          r.IsLike,
+		IsBuy:           r.IsBuy,
+		IsFreeTry:       r.IsFreeTry,
+		IsUserFreeTry:   r.IsUserFreeTry,
+		PrevArticleID:   r.PrevArticleID,
+		PrevArticleEnid: r.PrevArticleEnid,
+		NextArticleID:   r.NextArticleID,
+		NextArticleEnid: r.NextArticleEnid,
+		ArticleInfo:     r.ArticleInfo.toArticleIntro(),
+		ClassInfo:       r.ClassInfo,
+		ShareImage:      r.ShareImage,
+		ShareURL:        r.ShareURL,
+		ArticleTitle:    r.ArticleTitle,
+		ClassTitle:      r.ClassTitle,
+		Audio:           r.Audio.toAudio(),
+	}
+}
+
+// Run 表示段落或列表项中的富文本片段（与 CONTRACT §3/§4 及 db.Run 完全一致）。
+type Run struct {
+	Text      string `json:"text"`
+	Bold      bool   `json:"bold,omitempty"`
+	Highlight bool   `json:"highlight,omitempty"`
+	Link      string `json:"link,omitempty"`
+}
+
+// Block 表示结构化 AST 文稿块（与 CONTRACT §3/§4 及 db.Block 完全一致）。
+// 不变量：Block.Text 恒等于 Block.Runs 中各 Run.Text 的顺序拼接。
+type Block struct {
+	Type   string  `json:"type"`
+	Level  int     `json:"level,omitempty"`
+	Text   string  `json:"text"`
+	Runs   []Run   `json:"runs,omitempty"`
+	Items  [][]Run `json:"items,omitempty"`
+	URL    string  `json:"url,omitempty"`
+	Legend string  `json:"legend,omitempty"`
+	Width  int     `json:"width,omitempty"`
+	Height int     `json:"height,omitempty"`
+}
+
+// LessonContent 表示单讲完整内容（元信息、结构化 AST、Markdown、纯文本、音视频）。
+type LessonContent struct {
+	Info      *ArticleInfo `json:"info"`
+	Blocks    []Block      `json:"blocks"`
+	Markdown  string       `json:"markdown"`
+	PlainText string       `json:"plainText"`
+	Audio     *Audio       `json:"audio,omitempty"`
+	Video     *VideoSource `json:"video,omitempty"`
+}
+
+type rawArticleDetail struct {
+	Content string `json:"content"`
+}
+
+type rawContentNode struct {
+	Type     string          `json:"type"`
+	Text     string          `json:"text"`
+	Title    string          `json:"title"`
+	AliasID  string          `json:"aliasId"`
+	Level    int             `json:"level"`
+	URL      string          `json:"url"`
+	Legend   string          `json:"legend"`
+	Desc     string          `json:"desc"`
+	Width    int             `json:"width"`
+	Height   int             `json:"height"`
+	Ordered  bool            `json:"ordered"`
+	Labels   []string        `json:"labels"`
+	Contents json.RawMessage `json:"contents"`
+}
+
+type rawRichSpan struct {
+	Type string `json:"type"`
+	Text struct {
+		Bold      bool   `json:"bold"`
+		Content   string `json:"content"`
+		Highlight bool   `json:"highlight"`
+		Link      string `json:"link"`
+	} `json:"text"`
+}
+
+// Lesson 拉取单讲完整内容：aType 1=课程文章(detail_id=enid)，2=听书(audio_alias_id=enid)。
+func (c *Client) Lesson(aType int, enid string) (*LessonContent, error) {
+	enid = strings.TrimSpace(enid)
+	if enid == "" {
+		return nil, &APIError{Kind: ErrKindBusiness, Msg: "lesson enid is required"}
+	}
+
+	param := make(map[string]string, 1)
+	if aType == 2 {
+		param["audio_alias_id"] = enid
+	} else {
+		param["detail_id"] = enid
+	}
+
+	var rawInfo rawArticleInfo
+	if err := c.postJSON("/pc/bauhinia/pc/article/info", param, &rawInfo); err != nil {
+		return nil, err
+	}
+	info := rawInfo.toArticleInfo()
+
+	token := firstNonEmpty(info.DdArticleToken, info.ArticleInfo.DdArticleToken)
+	var blocks []Block
+	var markdown, plainText, blockAudioAlias string
+
+	if token != "" {
+		var detail rawArticleDetail
+		err := c.getJSON("/pc/ddarticle/v1/article/get/v2", map[string]string{
+			"token":  token,
+			"appid":  articleAppID,
+			"is_new": "1",
+		}, &detail)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(detail.Content) != "" {
+			var parseErr error
+			blocks, markdown, plainText, parseErr = ParseArticleContent(detail.Content)
+			if parseErr != nil {
+				return nil, &APIError{Kind: ErrKindBusiness, Msg: "解析文章 AST 失败", Err: parseErr}
+			}
+			for _, b := range blocks {
+				if b.Type == "audio" && b.URL != "" {
+					blockAudioAlias = b.URL
+					break
+				}
+			}
+		}
+	}
+	if blocks == nil {
+		blocks = []Block{}
+	}
+
+	audio := c.resolveLessonAudio(aType, enid, info, blockAudioAlias)
+	video := c.resolveLessonVideo(info)
+
+	return &LessonContent{
+		Info:      info,
+		Blocks:    blocks,
+		Markdown:  markdown,
+		PlainText: plainText,
+		Audio:     audio,
+		Video:     video,
+	}, nil
+}
+
+func (c *Client) resolveLessonAudio(aType int, enid string, info *ArticleInfo, blockAlias string) *Audio {
+	var candidate Audio
+	if info.Audio.MP3PlayURL != "" || info.Audio.AliasID != "" || info.Audio.Duration > 0 {
+		candidate = info.Audio
+	} else if info.ArticleInfo.Audio != nil {
+		candidate = *info.ArticleInfo.Audio
+	}
+
+	aliasID := candidate.AliasID
+	if aliasID == "" && len(info.ArticleInfo.AudioAliasIds) > 0 {
+		aliasID = info.ArticleInfo.AudioAliasIds[0]
+	}
+	if aliasID == "" && blockAlias != "" {
+		aliasID = blockAlias
+	}
+	if aliasID == "" && aType == 2 {
+		aliasID = enid
+	}
+
+	if candidate.MP3PlayURL == "" && aliasID != "" {
+		if list, err := c.AudioByAlias(aliasID); err == nil && len(list) > 0 && list[0].MP3PlayURL != "" {
+			fetched := list[0]
+			if fetched.Duration == 0 {
+				fetched.Duration = candidate.Duration
+			}
+			if fetched.Title == "" {
+				fetched.Title = firstNonEmpty(candidate.Title, info.ArticleTitle, info.ArticleInfo.Title)
+			}
+			candidate = fetched
+		} else if aType == 2 {
+			if odobAud, err := c.odobAudioByAlias(aliasID); err == nil && odobAud != nil && odobAud.MP3PlayURL != "" {
+				if odobAud.Duration == 0 {
+					odobAud.Duration = candidate.Duration
+				}
+				if odobAud.Title == "" {
+					odobAud.Title = firstNonEmpty(candidate.Title, info.ArticleTitle, info.ArticleInfo.Title)
+				}
+				candidate = *odobAud
+			}
+		}
+	}
+
+	if candidate.AliasID == "" {
+		candidate.AliasID = aliasID
+	}
+	if candidate.Title == "" && (candidate.MP3PlayURL != "" || candidate.AliasID != "") {
+		candidate.Title = firstNonEmpty(info.ArticleTitle, info.ArticleInfo.Title)
+	}
+	if candidate.MP3PlayURL == "" && candidate.AliasID == "" {
+		return nil
+	}
+	return &candidate
+}
+
+func (c *Client) odobAudioByAlias(aliasID string) (*Audio, error) {
+	var resp struct {
+		Detail rawAudio `json:"audio_detail"`
+	}
+	err := c.postJSON("/pc/odob/pc/audio/detail/alias", map[string]any{
+		"alias_id": aliasID,
+	}, &resp)
+	if err != nil {
+		return nil, err
+	}
+	aud := resp.Detail.toAudio()
+	return &aud, nil
+}
+
+func (c *Client) resolveLessonVideo(info *ArticleInfo) *VideoSource {
+	intro := info.ArticleInfo
+	coverFallback := firstNonEmpty(info.ClassInfo.VideoCover, intro.Logo, info.ClassInfo.IndexImg)
+
+	if len(intro.Video) > 0 {
+		v := intro.Video[0]
+		playURL := firstNonEmpty(v.Bitrate720, v.Bitrate1080, v.Bitrate480)
+		caption := firstNonEmpty(v.VttCaption, v.Caption)
+		cover := firstNonEmpty(v.CoverImg, coverFallback)
+		if playURL != "" {
+			return &VideoSource{
+				URL:      playURL,
+				Caption:  caption,
+				Cover:    cover,
+				Duration: v.Duration,
+			}
+		}
+	}
+
+	// 失败或无直链时尽力走火山引擎 VOD GetPlayInfo
+	for _, m := range intro.MediaBaseInfo {
+		if m.MediaType == 2 && m.SourceID != "" && m.SecurityToken != "" {
+			if vs, err := c.resolveVolcVideo(m.SourceID, m.SecurityToken, coverFallback); err == nil && vs != nil && vs.URL != "" {
+				return vs
+			}
+		}
+	}
+	return nil
+}
+
+type rawMediaVolc struct {
+	Tracks []struct {
+		Duration int `json:"duration"`
+		Formats  []struct {
+			VolcPlayAuthToken string `json:"volc_play_auth_token"`
+		} `json:"formats"`
+	} `json:"tracks"`
+}
+
+type rawVolcPlayAuthPayload struct {
+	GetPlayInfoToken string `json:"GetPlayInfoToken"`
+}
+
+type rawVodPlayInfoResp struct {
+	Result struct {
+		PosterURL    string  `json:"PosterUrl"`
+		Duration     float64 `json:"Duration"`
+		AdaptiveInfo struct {
+			MainPlayURL   string `json:"MainPlayUrl"`
+			BackupPlayURL string `json:"BackupPlayUrl"`
+		} `json:"AdaptiveInfo"`
+		PlayInfoList []struct {
+			Definition    string  `json:"Definition"`
+			MainPlayURL   string  `json:"MainPlayUrl"`
+			BackupPlayURL string  `json:"BackupPlayUrl"`
+			Duration      float64 `json:"Duration"`
+		} `json:"PlayInfoList"`
+	} `json:"Result"`
+}
+
+func (c *Client) resolveVolcVideo(mediaID, securityToken, coverFallback string) (*VideoSource, error) {
+	var volc rawMediaVolc
+	err := c.postJSON("/media_gate/gate/api/v1/volc", map[string]any{
+		"media_id_str":   mediaID,
+		"security_token": securityToken,
+	}, &volc)
+	if err != nil {
+		return nil, err
+	}
+
+	var authToken string
+	var trackDuration int
+	for _, t := range volc.Tracks {
+		if trackDuration == 0 && t.Duration > 0 {
+			trackDuration = t.Duration
+		}
+		for _, f := range t.Formats {
+			if strings.TrimSpace(f.VolcPlayAuthToken) != "" {
+				authToken = strings.TrimSpace(f.VolcPlayAuthToken)
+				break
+			}
+		}
+		if authToken != "" {
+			break
+		}
+	}
+	if authToken == "" {
+		return nil, nil
+	}
+
+	query := extractVolcPlayInfoQuery(authToken)
+	if query == "" {
+		return nil, nil
+	}
+
+	volcClient := newRestyClient(c.volcBaseURL, c.cookies)
+	resp, reqErr := volcClient.R().
+		SetQueryString("Action=GetPlayInfo&Version=2020-08-01&" + query).
+		Get("/")
+	if reqErr != nil || resp.StatusCode() >= 400 {
+		return nil, reqErr
+	}
+
+	var vod rawVodPlayInfoResp
+	if err := json.Unmarshal(resp.Body(), &vod); err != nil {
+		return nil, err
+	}
+
+	var bestURL string
+	var bestRank int
+	for _, pi := range vod.Result.PlayInfoList {
+		u := firstNonEmpty(pi.MainPlayURL, pi.BackupPlayURL)
+		if u == "" {
+			continue
+		}
+		rank := volcDefinitionRank(pi.Definition)
+		if bestURL == "" || rank > bestRank {
+			bestURL = u
+			bestRank = rank
+		}
+	}
+	if bestURL == "" {
+		bestURL = firstNonEmpty(vod.Result.AdaptiveInfo.MainPlayURL, vod.Result.AdaptiveInfo.BackupPlayURL)
+	}
+	if bestURL == "" {
+		return nil, nil
+	}
+
+	dur := int(vod.Result.Duration)
+	if dur <= 0 {
+		dur = trackDuration
+	}
+	return &VideoSource{
+		URL:      bestURL,
+		Cover:    firstNonEmpty(vod.Result.PosterURL, coverFallback),
+		Duration: dur,
+	}, nil
+}
+
+func extractVolcPlayInfoQuery(authToken string) string {
+	if strings.Contains(authToken, "=") && strings.Contains(authToken, "&") {
+		return authToken
+	}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		decoded, err := enc.DecodeString(authToken)
+		if err != nil || len(decoded) == 0 {
+			continue
+		}
+		var payload rawVolcPlayAuthPayload
+		if json.Unmarshal(decoded, &payload) == nil && payload.GetPlayInfoToken != "" {
+			return payload.GetPlayInfoToken
+		}
+		s := strings.TrimSpace(string(decoded))
+		if strings.Contains(s, "=") && strings.Contains(s, "&") {
+			return s
+		}
+	}
+	return ""
+}
+
+func volcDefinitionRank(def string) int {
+	switch strings.ToLower(strings.TrimSpace(def)) {
+	case "720p", "hd":
+		return 4
+	case "1080p", "fhd":
+		return 3
+	case "480p", "sd":
+		return 2
+	default:
+		return 1
+	}
+}
+
+// ParseArticleContent 将得到 ddarticle content JSON 解析为结构化 Block 数组、Markdown 与纯文本。
+// 严格保证每个 Block 的 Text 字段与 Runs 拼接完全一致（rune 下标对齐）。
+func ParseArticleContent(rawJSON string) (blocks []Block, markdown string, plainText string, err error) {
+	rawJSON = strings.TrimSpace(rawJSON)
+	if rawJSON == "" {
+		return []Block{}, "", "", nil
+	}
+
+	var nodes []rawContentNode
+	if err := json.Unmarshal([]byte(rawJSON), &nodes); err != nil {
+		return nil, "", "", err
+	}
+
+	blocks = make([]Block, 0, len(nodes))
+	var mdParts []string
+	var plainParts []string
+
+	for _, n := range nodes {
+		nt := strings.ToLower(strings.TrimSpace(n.Type))
+		switch nt {
+		case "header":
+			lvl := n.Level
+			if lvl < 1 {
+				lvl = 2
+			} else if lvl > 6 {
+				lvl = 6
+			}
+			runs := parseInlineRuns(n.Contents, strings.TrimSpace(cleanNewlines(n.Text)))
+			text := concatRuns(runs)
+			if text == "" {
+				continue
+			}
+			blocks = append(blocks, Block{
+				Type:  "header",
+				Level: lvl,
+				Text:  text,
+				Runs:  runs,
+			})
+			mdParts = append(mdParts, strings.Repeat("#", lvl)+" "+runsToMarkdown(runs))
+			plainParts = append(plainParts, text)
+
+		case "paragraph":
+			runs := parseInlineRuns(n.Contents, cleanNewlines(n.Text))
+			text := concatRuns(runs)
+			if text == "" {
+				continue
+			}
+			blocks = append(blocks, Block{
+				Type: "paragraph",
+				Text: text,
+				Runs: runs,
+			})
+			mdParts = append(mdParts, runsToMarkdown(runs))
+			plainParts = append(plainParts, text)
+
+		case "blockquote":
+			runs := parseInlineRuns(n.Contents, cleanNewlines(n.Text))
+			text := concatRuns(runs)
+			if text == "" {
+				continue
+			}
+			blocks = append(blocks, Block{
+				Type: "blockquote",
+				Text: text,
+				Runs: runs,
+			})
+			lines := strings.Split(runsToMarkdown(runs), "\n")
+			quoted := make([]string, 0, len(lines))
+			for _, ln := range lines {
+				quoted = append(quoted, "> "+ln)
+			}
+			mdParts = append(mdParts, strings.Join(quoted, "\n"))
+			plainParts = append(plainParts, text)
+
+		case "elite":
+			runs := parseInlineRuns(n.Contents, cleanNewlines(n.Text))
+			text := concatRuns(runs)
+			if text == "" {
+				continue
+			}
+			blocks = append(blocks, Block{
+				Type: "elite",
+				Text: text,
+				Runs: runs,
+			})
+			mdParts = append(mdParts, "## 划重点\n\n"+runsToMarkdown(runs))
+			plainParts = append(plainParts, text)
+
+		case "list":
+			items := parseListItems(n.Contents, cleanNewlines(n.Text))
+			if len(items) == 0 {
+				continue
+			}
+			var flatRuns []Run
+			var mdLines []string
+			var plainLines []string
+			for i, item := range items {
+				if i > 0 {
+					flatRuns = append(flatRuns, Run{Text: "\n"})
+				}
+				flatRuns = append(flatRuns, item...)
+				prefix := "- "
+				if n.Ordered {
+					prefix = fmt.Sprintf("%d. ", i+1)
+				}
+				mdLines = append(mdLines, prefix+runsToMarkdown(item))
+				plainLines = append(plainLines, concatRuns(item))
+			}
+			text := concatRuns(flatRuns)
+			blocks = append(blocks, Block{
+				Type:  "list",
+				Text:  text,
+				Runs:  flatRuns,
+				Items: items,
+			})
+			mdParts = append(mdParts, strings.Join(mdLines, "\n"))
+			plainParts = append(plainParts, strings.Join(plainLines, "\n"))
+
+		case "image":
+			imgURL := strings.TrimSpace(n.URL)
+			if imgURL == "" {
+				continue
+			}
+			legend := strings.TrimSpace(firstNonEmpty(n.Legend, n.Desc))
+			blocks = append(blocks, Block{
+				Type:   "image",
+				Text:   "",
+				URL:    imgURL,
+				Legend: legend,
+				Width:  n.Width,
+				Height: n.Height,
+			})
+			alt := legend
+			if alt == "" {
+				alt = "图片"
+			}
+			mdParts = append(mdParts, fmt.Sprintf("![%s](%s)", alt, imgURL))
+			if legend != "" {
+				plainParts = append(plainParts, legend)
+			}
+
+		case "audio":
+			title := strings.TrimSuffix(strings.TrimSpace(n.Title), ".mp3")
+			blocks = append(blocks, Block{
+				Type:   "audio",
+				Text:   "",
+				URL:    strings.TrimSpace(n.AliasID),
+				Legend: title,
+			})
+
+		case "hr", "divider", "line", "split":
+			blocks = append(blocks, Block{
+				Type: "hr",
+				Text: "",
+			})
+			mdParts = append(mdParts, "---")
+
+		case "label-group", "label":
+			labelText := strings.TrimSpace(cleanNewlines(n.Text))
+			if labelText == "" && len(n.Labels) > 0 {
+				var nonEmpty []string
+				for _, lb := range n.Labels {
+					if s := strings.TrimSpace(lb); s != "" {
+						nonEmpty = append(nonEmpty, s)
+					}
+				}
+				labelText = strings.Join(nonEmpty, " · ")
+			}
+			if labelText == "" {
+				continue
+			}
+			runs := []Run{{Text: labelText}}
+			blocks = append(blocks, Block{
+				Type: "label",
+				Text: labelText,
+				Runs: runs,
+			})
+			mdParts = append(mdParts, "## `"+labelText+"`")
+			plainParts = append(plainParts, labelText)
+
+		default:
+			runs := parseInlineRuns(n.Contents, cleanNewlines(n.Text))
+			text := concatRuns(runs)
+			if text == "" {
+				continue
+			}
+			blocks = append(blocks, Block{
+				Type: "paragraph",
+				Text: text,
+				Runs: runs,
+			})
+			mdParts = append(mdParts, runsToMarkdown(runs))
+			plainParts = append(plainParts, text)
+		}
+	}
+
+	markdown = strings.Join(mdParts, "\n\n")
+	plainText = strings.Join(plainParts, "\n\n")
+	return blocks, markdown, plainText, nil
+}
+
+func cleanNewlines(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	return s
+}
+
+func parseInlineRuns(raw json.RawMessage, fallbackText string) []Run {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed != "" && trimmed != "null" {
+		var spans []rawRichSpan
+		if err := json.Unmarshal(raw, &spans); err == nil && len(spans) > 0 {
+			runs := spansToRuns(spans)
+			if len(runs) > 0 {
+				return runs
+			}
+		}
+	}
+	if fallbackText != "" {
+		return []Run{{Text: fallbackText}}
+	}
+	return nil
+}
+
+func parseListItems(raw json.RawMessage, fallbackText string) [][]Run {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed != "" && trimmed != "null" {
+		var groups [][]rawRichSpan
+		if err := json.Unmarshal(raw, &groups); err == nil && len(groups) > 0 {
+			var items [][]Run
+			for _, g := range groups {
+				if r := spansToRuns(g); len(r) > 0 {
+					items = append(items, r)
+				}
+			}
+			if len(items) > 0 {
+				return items
+			}
+		}
+
+		var flat []rawRichSpan
+		if err := json.Unmarshal(raw, &flat); err == nil && len(flat) > 0 {
+			var items [][]Run
+			for _, sp := range flat {
+				if r := spansToRuns([]rawRichSpan{sp}); len(r) > 0 {
+					items = append(items, r)
+				}
+			}
+			if len(items) > 0 {
+				return items
+			}
+		}
+
+		var strs []string
+		if err := json.Unmarshal(raw, &strs); err == nil && len(strs) > 0 {
+			var items [][]Run
+			for _, s := range strs {
+				s = cleanNewlines(s)
+				if s != "" {
+					items = append(items, []Run{{Text: s}})
+				}
+			}
+			if len(items) > 0 {
+				return items
+			}
+		}
+	}
+
+	if fallbackText != "" {
+		var items [][]Run
+		for _, line := range strings.Split(fallbackText, "\n") {
+			if line != "" {
+				items = append(items, []Run{{Text: line}})
+			}
+		}
+		return items
+	}
+	return nil
+}
+
+func spansToRuns(spans []rawRichSpan) []Run {
+	var out []Run
+	for _, sp := range spans {
+		if sp.Type != "" && sp.Type != "text" {
+			continue
+		}
+		txt := cleanNewlines(sp.Text.Content)
+		if txt == "" {
+			continue
+		}
+		link := normalizeMarkdownLink(sp.Text.Link)
+		// 合并相邻且样式完全一致的 Run，减少碎片同时保持拼接文本完全不变
+		if n := len(out); n > 0 &&
+			out[n-1].Bold == sp.Text.Bold &&
+			out[n-1].Highlight == sp.Text.Highlight &&
+			out[n-1].Link == link {
+			out[n-1].Text += txt
+			continue
+		}
+		out = append(out, Run{
+			Text:      txt,
+			Bold:      sp.Text.Bold,
+			Highlight: sp.Text.Highlight,
+			Link:      link,
+		})
+	}
+	return out
+}
+
+func concatRuns(runs []Run) string {
+	if len(runs) == 0 {
+		return ""
+	}
+	if len(runs) == 1 {
+		return runs[0].Text
+	}
+	var sb strings.Builder
+	for _, r := range runs {
+		sb.WriteString(r.Text)
+	}
+	return sb.String()
+}
+
+func runsToMarkdown(runs []Run) string {
+	var sb strings.Builder
+	for _, r := range runs {
+		txt := r.Text
+		if txt == "" {
+			continue
+		}
+		switch {
+		case r.Link != "":
+			label := txt
+			if r.Bold {
+				label = "**" + strings.TrimSpace(label) + "**"
+			}
+			sb.WriteString("[" + label + "](" + r.Link + ")")
+		case r.Bold:
+			sb.WriteString(wrapMarkdownInline(txt, "**"))
+		case r.Highlight:
+			sb.WriteString(wrapMarkdownInline(txt, "*"))
+		default:
+			sb.WriteString(txt)
+		}
+	}
+	return sb.String()
+}
+
+func wrapMarkdownInline(txt, marker string) string {
+	trimmed := strings.TrimSpace(txt)
+	if trimmed == "" {
+		return txt
+	}
+	leadLen := len(txt) - len(strings.TrimLeft(txt, " \t"))
+	trailLen := len(txt) - len(strings.TrimRight(txt, " \t"))
+	lead := txt[:leadLen]
+	trail := ""
+	if trailLen > 0 {
+		trail = txt[len(txt)-trailLen:]
+	}
+	return lead + marker + trimmed + marker + trail
+}
+
+func normalizeMarkdownLink(rawLink string) string {
+	rawLink = strings.TrimSpace(rawLink)
+	if rawLink == "" {
+		return ""
+	}
+	if strings.HasPrefix(rawLink, "http://") || strings.HasPrefix(rawLink, "https://") {
+		return rawLink
+	}
+	parsed, err := url.Parse(rawLink)
+	if err != nil {
+		return rawLink
+	}
+	decoded := strings.TrimSpace(parsed.Query().Get("url"))
+	if decoded == "" {
+		return rawLink
+	}
+	if unescaped, err := url.QueryUnescape(decoded); err == nil && strings.TrimSpace(unescaped) != "" {
+		return strings.TrimSpace(unescaped)
+	}
+	return decoded
+}
+
+// AudioByAlias 批量查询音频播放详情（POST /pc/bauhinia/v1/audio/mutiget_by_alias）。
+func (c *Client) AudioByAlias(ids ...string) ([]Audio, error) {
+	cleaned := make([]string, 0, len(ids))
+	for _, id := range ids {
+		for _, part := range strings.Split(id, ",") {
+			if s := strings.TrimSpace(part); s != "" {
+				cleaned = append(cleaned, s)
+			}
+		}
+	}
+	if len(cleaned) == 0 {
+		return []Audio{}, nil
+	}
+
+	var raw struct {
+		List []rawAudio `json:"list"`
+	}
+	err := c.postJSON("/pc/bauhinia/v1/audio/mutiget_by_alias", map[string]any{
+		"ids":            strings.Join(cleaned, ","),
+		"get_extra_data": 1,
+	}, &raw)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]Audio, 0, len(raw.List))
+	for _, item := range raw.List {
+		out = append(out, item.toAudio())
+	}
+	return out, nil
+}
+
+// Comment 表示课程单讲留言（见 CONTRACT §3/§4）。
+type Comment struct {
+	ID          string `json:"id"`
+	Author      string `json:"author"`
+	Avatar      string `json:"avatar"`
+	Content     string `json:"content"`
+	Likes       int    `json:"likes"`
+	Reply       string `json:"reply"`
+	ReplyAuthor string `json:"replyAuthor"`
+	CreateTime  int64  `json:"createTime"`
+}
+
+// CommentPage 表示单讲留言分页结果。
+type CommentPage struct {
+	List    []Comment `json:"list"`
+	Total   int       `json:"total"`
+	HasMore bool      `json:"hasMore"`
+}
+
+type rawCommentListResp struct {
+	List   []rawComment `json:"list"`
+	Total  int          `json:"total"`
+	IsMore int          `json:"is_more"`
+}
+
+type rawComment struct {
+	NoteID           int64  `json:"note_id"`
+	NoteIDHazy       string `json:"note_id_hazy"`
+	NoteIDStr        string `json:"note_id_str"`
+	CommentIDStr     string `json:"comment_id_str"`
+	Note             string `json:"note"`
+	Content          string `json:"content"`
+	CommentReply     string `json:"comment_reply"`
+	CreateTime       int64  `json:"create_time"`
+	NotesOwner       struct {
+		Name   string `json:"name"`
+		Avatar string `json:"avatar"`
+	} `json:"notes_owner"`
+	NotesCount struct {
+		LikeCount int `json:"like_count"`
+	} `json:"notes_count"`
+	CommentReplyUser struct {
+		Name string `json:"name"`
+		Role string `json:"role"`
+	} `json:"comment_reply_user"`
+}
+
+// ArticleComments 获取文章热门留言列表（POST /pc/ledgers/notes/article_comment_list）。
+func (c *Client) ArticleComments(enid string, page, limit int) (*CommentPage, error) {
+	if page <= 0 {
+		page = 1
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+
+	var raw rawCommentListResp
+	err := c.postJSON("/pc/ledgers/notes/article_comment_list", map[string]any{
+		"detail_enid":  enid,
+		"note_type":    2,
+		"only_replied": false,
+		"page":         page,
+		"page_count":   limit,
+		"sort_by":      "like",
+		"source_type":  65,
+	}, &raw)
+	if err != nil {
+		return nil, err
+	}
+
+	list := make([]Comment, 0, len(raw.List))
+	for _, rc := range raw.List {
+		id := firstNonEmpty(rc.NoteIDHazy, rc.NoteIDStr, rc.CommentIDStr)
+		if id == "" && rc.NoteID != 0 {
+			id = strconv.FormatInt(rc.NoteID, 10)
+		}
+		ct := rc.CreateTime
+		if ct > 1_000_000_000_000 {
+			ct /= 1000
+		}
+		replyAuthor := strings.TrimSpace(rc.CommentReplyUser.Name)
+		if replyAuthor == "" {
+			replyAuthor = strings.TrimSpace(rc.CommentReplyUser.Role)
+		}
+		list = append(list, Comment{
+			ID:          id,
+			Author:      rc.NotesOwner.Name,
+			Avatar:      rc.NotesOwner.Avatar,
+			Content:     firstNonEmpty(rc.Note, rc.Content),
+			Likes:       rc.NotesCount.LikeCount,
+			Reply:       rc.CommentReply,
+			ReplyAuthor: replyAuthor,
+			CreateTime:  ct,
+		})
+	}
+
+	return &CommentPage{
+		List:    list,
+		Total:   raw.Total,
+		HasMore: raw.IsMore != 0,
+	}, nil
+}
