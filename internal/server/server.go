@@ -744,7 +744,7 @@ func (s *Server) handleCourse(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if needFetch {
-		if s.backend == nil || !s.backend.LoggedIn() {
+		if s.backend == nil {
 			s.writeBackendErr(w, ErrNotLoggedIn)
 			return
 		}
@@ -859,7 +859,7 @@ func rewriteBlocksImages(blocks []db.Block) []db.Block {
 }
 
 func (s *Server) fetchAndSaveLesson(kind, enid string) (db.ArticleRow, []db.Block, cachedLessonDetail, error) {
-	if s.backend == nil || !s.backend.LoggedIn() {
+	if s.backend == nil {
 		return db.ArticleRow{}, nil, cachedLessonDetail{}, ErrNotLoggedIn
 	}
 	lb, err := s.backend.Lesson(kind, enid)
@@ -1058,7 +1058,7 @@ func (s *Server) handleComments(w http.ResponseWriter, r *http.Request) {
 	if page <= 0 {
 		page = 1
 	}
-	if s.backend == nil || !s.backend.LoggedIn() {
+	if s.backend == nil {
 		writeOK(w, CommentPage{List: []Comment{}, HasMore: false})
 		return
 	}

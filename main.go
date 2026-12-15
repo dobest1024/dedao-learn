@@ -12,12 +12,9 @@ import (
 )
 
 func main() {
-	app, err := NewApp()
-	if err != nil {
-		log.Fatalf("初始化细品得到桌面应用失败: %v", err)
-	}
+	app := NewApp()
 
-	err = wails.Run(&options.App{
+	err := wails.Run(&options.App{
 		Title:            "细品得到",
 		Width:            1360,
 		Height:           860,

@@ -47,6 +47,14 @@ func (b *DedaoBackend) activeClient() (*dedao.Client, *config.Account, error) {
 	return dedao.New(acc.Cookies), acc, nil
 }
 
+// clientOrAnon 已登录时携带账号 Cookie，未登录时使用匿名客户端（支持公开免费课程试读）。
+func (b *DedaoBackend) clientOrAnon() *dedao.Client {
+	if acc := b.sessions.Active(); acc != nil {
+		return dedao.New(acc.Cookies)
+	}
+	return dedao.New(dedao.CookieOptions{})
+}
+
 // LoggedIn 当前是否存在激活账号。
 func (b *DedaoBackend) LoggedIn() bool {
 	return b.sessions != nil && b.sessions.Active() != nil
@@ -342,10 +350,7 @@ func formatChapterTitle(orderName, name string) string {
 
 // Course 拉取课程 / 听书单本 / 名家讲书合集目录结构。
 func (b *DedaoBackend) Course(enid string, cached *db.Product) (*CourseBundle, error) {
-	cli, _, err := b.activeClient()
-	if err != nil {
-		return nil, err
-	}
+	cli := b.clientOrAnon()
 	// 1. 听书单本：CONTRACT §4 规定 chapters 只有一个 lesson（enid = audio alias id，kind=odob）
 	if cached != nil && cached.Kind == "odob" {
 		aliasID := cached.AliasID
@@ -567,10 +572,7 @@ func convertDedaoBlocks(src []dedao.Block) []db.Block {
 
 // Lesson 拉取单讲结构化正文与音视频元数据。
 func (b *DedaoBackend) Lesson(kind, enid string) (*LessonBundle, error) {
-	cli, _, err := b.activeClient()
-	if err != nil {
-		return nil, err
-	}
+	cli := b.clientOrAnon()
 	aType := 1
 	if kind == "odob" {
 		aType = 2
@@ -639,10 +641,7 @@ func (b *DedaoBackend) Lesson(kind, enid string) (*LessonBundle, error) {
 
 // LessonAudioURL 快速解析单讲音频真实播放地址（优先走 AudioByAlias）。
 func (b *DedaoBackend) LessonAudioURL(kind, enid, audioAliasID string) (string, error) {
-	cli, _, err := b.activeClient()
-	if err != nil {
-		return "", err
-	}
+	cli := b.clientOrAnon()
 	alias := audioAliasID
 	if kind == "odob" && alias == "" {
 		alias = enid
@@ -664,10 +663,7 @@ func (b *DedaoBackend) LessonAudioURL(kind, enid, audioAliasID string) (string, 
 
 // Comments 获取单讲热门留言。
 func (b *DedaoBackend) Comments(_, enid string, page, limit int) (*CommentPage, error) {
-	cli, _, err := b.activeClient()
-	if err != nil {
-		return nil, err
-	}
+	cli := b.clientOrAnon()
 	cp, err := cli.ArticleComments(enid, page, limit)
 	if err != nil {
 		return nil, mapDedaoErr(err)
