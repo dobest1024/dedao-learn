@@ -1,11 +1,13 @@
 package dedao
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-resty/resty/v2"
 )
@@ -44,6 +46,7 @@ type Client struct {
 
 	tokenMu     sync.Mutex
 	ebookTokens map[string]ebookTokenEntry
+	csrfOnce    sync.Once
 }
 
 // New 用给定 CookieOptions 创建客户端实例。
@@ -87,7 +90,44 @@ func (c *Client) SetVolcBaseURL(baseURL string) *Client {
 	return c
 }
 
+func (c *Client) ensureCSRF() {
+	if c.cookies.CsrfToken != "" || c.baseURL != defaultBaseURL {
+		return
+	}
+	c.csrfOnce.Do(func() {
+		probe := newRestyClient(c.baseURL, CookieOptions{})
+		resp, err := probe.R().Get("/")
+		if err != nil || resp.StatusCode() >= 400 {
+			return
+		}
+		csrf, homeCookies := extractCookiesFromResponse(resp)
+		if csrf == "" {
+			return
+		}
+		existing := make(map[string]bool)
+		for _, ck := range c.http.Cookies {
+			if ck != nil && ck.Value != "" {
+				existing[strings.ToLower(ck.Name)] = true
+			}
+		}
+		var extras []*http.Cookie
+		for _, ck := range homeCookies {
+			if ck != nil && ck.Value != "" && !existing[strings.ToLower(ck.Name)] {
+				extras = append(extras, ck)
+			}
+		}
+		if !existing["token"] {
+			extras = append(extras, &http.Cookie{Name: "token", Value: csrf, Domain: "www.dedao.cn"})
+		}
+		if len(extras) > 0 {
+			c.http.SetCookies(extras)
+		}
+		c.http.SetHeaderVerbatim("Xi-Csrf-Token", csrf)
+	})
+}
+
 func (c *Client) getJSON(path string, query map[string]string, out any) error {
+	c.ensureCSRF()
 	req := c.http.R()
 	if len(query) > 0 {
 		req.SetQueryParams(query)
@@ -97,6 +137,7 @@ func (c *Client) getJSON(path string, query map[string]string, out any) error {
 }
 
 func (c *Client) postJSON(path string, body any, out any) error {
+	c.ensureCSRF()
 	req := c.http.R()
 	if body != nil {
 		req.SetHeader("Content-Type", "application/json")
@@ -125,22 +166,36 @@ func checkHTTPResponse(resp *resty.Response, err error) ([]byte, error) {
 	}
 
 	status := resp.StatusCode()
+	gwMsg := decodeGatewayErrMsg(resp.Header().Get("G-Err-Msg"))
 	// 403/429/496/401 常附带 JSON body（如 h.c=0, c=null）或 HTML 页，必须在解析业务 envelope 前拦截
 	if status == http.StatusForbidden || status == http.StatusTooManyRequests || status == http.StatusUnauthorized || status == 496 {
 		fromHTML := strings.Contains(strings.ToLower(resp.Header().Get("Content-Type")), "text/html")
-		return nil, classifyHTTPStatus(status, fromHTML)
+		return nil, classifyHTTPStatus(status, fromHTML, gwMsg)
 	}
 
 	contentType := strings.ToLower(resp.Header().Get("Content-Type"))
 	if strings.Contains(contentType, "text/html") && status != http.StatusOK {
-		return nil, classifyHTTPStatus(status, true)
+		return nil, classifyHTTPStatus(status, true, gwMsg)
 	}
 
 	if status < 200 || status >= 300 {
-		return nil, classifyHTTPStatus(status, false)
+		return nil, classifyHTTPStatus(status, false, gwMsg)
 	}
 
 	return resp.Body(), nil
+}
+
+func decodeGatewayErrMsg(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if b, err := enc.DecodeString(raw); err == nil && len(b) > 0 && utf8.Valid(b) {
+			return strings.TrimSpace(string(b))
+		}
+	}
+	return ""
 }
 
 func parseEnvelopeBytes(raw []byte, out any) error {

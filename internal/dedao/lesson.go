@@ -569,8 +569,8 @@ func ParseArticleContent(rawJSON string) (blocks []Block, markdown string, plain
 			mdParts = append(mdParts, strings.Repeat("#", lvl)+" "+runsToMarkdown(runs))
 			plainParts = append(plainParts, text)
 
-		case "paragraph":
-			runs := parseInlineRuns(n.Contents, cleanNewlines(n.Text))
+		case "paragraph", "salutation":
+			runs := parseInlineRuns(n.Contents, cleanContentPlaceholders(cleanNewlines(n.Text)))
 			text := concatRuns(runs)
 			if text == "" {
 				continue
@@ -735,6 +735,13 @@ func cleanNewlines(s string) string {
 	return s
 }
 
+func cleanContentPlaceholders(s string) string {
+	s = strings.ReplaceAll(s, "$_IGET_USER_NAME_$,", "")
+	s = strings.ReplaceAll(s, "$_IGET_USER_NAME_$，", "")
+	s = strings.ReplaceAll(s, "$_IGET_USER_NAME_$", "")
+	return s
+}
+
 func parseInlineRuns(raw json.RawMessage, fallbackText string) []Run {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed != "" && trimmed != "null" {
@@ -814,7 +821,7 @@ func spansToRuns(spans []rawRichSpan) []Run {
 		if sp.Type != "" && sp.Type != "text" {
 			continue
 		}
-		txt := cleanNewlines(sp.Text.Content)
+		txt := cleanContentPlaceholders(cleanNewlines(sp.Text.Content))
 		if txt == "" {
 			continue
 		}

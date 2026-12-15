@@ -98,6 +98,7 @@ func TestParseCookieStringAndRedaction(t *testing.T) {
 func TestParseArticleContentBlocksAndRunsInvariant(t *testing.T) {
 	rawContent := `[
 		{"type":"audio","aliasId":"aud_alias_1","title":"01 发刊词.mp3"},
+		{"type":"salutation","contents":[{"type":"text","text":{"content":"$_IGET_USER_NAME_$,你好"}}],"text":"$_IGET_USER_NAME_$,你好"},
 		{"type":"header","level":2,"text":"  一、认知框架  "},
 		{"type":"paragraph","contents":[
 			{"type":"text","text":{"content":"阅读的本质是 ","bold":false,"highlight":false}},
@@ -121,8 +122,11 @@ func TestParseArticleContentBlocksAndRunsInvariant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseArticleContent: %v", err)
 	}
-	if len(blocks) != 9 {
-		t.Fatalf("blocks len = %d, want 9", len(blocks))
+	if len(blocks) != 10 {
+		t.Fatalf("blocks len = %d, want 10", len(blocks))
+	}
+	if blocks[1].Type != "paragraph" || blocks[1].Text != "你好" {
+		t.Fatalf("salutation placeholder should be cleaned to 你好, got %+v", blocks[1])
 	}
 
 	// 核心契约不变量：每一个 Block 的 Text 必须与 Runs 顺序拼接完全相等（供前端按 rune 下标精准锚定划线）
@@ -137,7 +141,7 @@ func TestParseArticleContentBlocksAndRunsInvariant(t *testing.T) {
 	}
 
 	// 校验段落链接解码、rune 偏移切分
-	para := blocks[2]
+	para := blocks[3]
 	if para.Type != "paragraph" || len(para.Runs) != 5 {
 		t.Fatalf("unexpected paragraph runs: %+v", para)
 	}
@@ -150,20 +154,20 @@ func TestParseArticleContentBlocksAndRunsInvariant(t *testing.T) {
 	}
 
 	// 校验列表、划重点、图片、分割线、标签
-	if blocks[4].Type != "list" || len(blocks[4].Items) != 2 {
-		t.Fatalf("unexpected list block: %+v", blocks[4])
+	if blocks[5].Type != "list" || len(blocks[5].Items) != 2 {
+		t.Fatalf("unexpected list block: %+v", blocks[5])
 	}
-	if blocks[5].Type != "elite" || !strings.Contains(md, "## 划重点") {
+	if blocks[6].Type != "elite" || !strings.Contains(md, "## 划重点") {
 		t.Fatalf("elite block or markdown missing")
 	}
-	if blocks[6].Type != "image" || blocks[6].Width != 1200 || blocks[6].Height != 800 {
-		t.Fatalf("image block metadata mismatch: %+v", blocks[6])
+	if blocks[7].Type != "image" || blocks[7].Width != 1200 || blocks[7].Height != 800 {
+		t.Fatalf("image block metadata mismatch: %+v", blocks[7])
 	}
-	if blocks[7].Type != "hr" {
-		t.Fatalf("divider should map to hr, got %s", blocks[7].Type)
+	if blocks[8].Type != "hr" {
+		t.Fatalf("divider should map to hr, got %s", blocks[8].Type)
 	}
-	if blocks[8].Type != "label" || blocks[8].Text != "思维模型 · 方法论" {
-		t.Fatalf("label block mismatch: %+v", blocks[8])
+	if blocks[9].Type != "label" || blocks[9].Text != "思维模型 · 方法论" {
+		t.Fatalf("label block mismatch: %+v", blocks[9])
 	}
 	if !strings.Contains(plain, "建立连接") || !strings.Contains(plain, "思维模型 · 方法论") {
 		t.Fatalf("plainText missing expected text: %q", plain)
@@ -178,8 +182,9 @@ func TestErrorClassification(t *testing.T) {
 		wantCode int
 	}{
 		{
-			name: "401 unauthorized",
+			name: "401 unauthorized with G-Err-Msg",
 			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("G-Err-Msg", base64.StdEncoding.EncodeToString([]byte("账号已在另一台设备登录")))
 				w.WriteHeader(http.StatusUnauthorized)
 			},
 			wantKind: ErrKindUnauthorized,

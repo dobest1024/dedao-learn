@@ -650,9 +650,9 @@ func (c *Client) articleListPage(enid, chapterID string, count, maxID int, rever
 		return &resp, nil
 	}
 
-	// 仅业务错误（如未购买课程）回退到免费试听列表；网络与 HTTP 状态码错误直接返回
+	// 业务错误（如未购买课程）或匿名访客（未带登录态）回退到免费试听列表；已带凭据但 401 失效时直接返回 unauthorized
 	var ae *APIError
-	if !errors.As(err, &ae) || ae.Kind != ErrKindBusiness {
+	if !errors.As(err, &ae) || (ae.Kind != ErrKindBusiness && !(ae.Kind == ErrKindUnauthorized && c.cookies.IsEmpty())) {
 		return nil, err
 	}
 

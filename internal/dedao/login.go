@@ -70,7 +70,7 @@ func NewLoginFlowWithBaseURL(baseURL string) (*QRSession, error) {
 		return nil, &APIError{Kind: ErrKindNetwork, Msg: "获取得到首页 CSRF 失败", Err: err}
 	}
 	if homeResp.StatusCode() >= 400 {
-		return nil, classifyHTTPStatus(homeResp.StatusCode(), false)
+		return nil, classifyHTTPStatus(homeResp.StatusCode(), false, decodeGatewayErrMsg(homeResp.Header().Get("G-Err-Msg")))
 	}
 
 	csrfToken, homeCookies := extractCookiesFromResponse(homeResp)
@@ -91,7 +91,7 @@ func NewLoginFlowWithBaseURL(baseURL string) (*QRSession, error) {
 		return nil, &APIError{Kind: ErrKindNetwork, Msg: "获取扫码登录 AccessToken 失败", Err: err}
 	}
 	if tokResp.StatusCode() >= 400 {
-		return nil, classifyHTTPStatus(tokResp.StatusCode(), false)
+		return nil, classifyHTTPStatus(tokResp.StatusCode(), false, decodeGatewayErrMsg(tokResp.Header().Get("G-Err-Msg")))
 	}
 	if _, moreCookies := extractCookiesFromResponse(tokResp); len(moreCookies) > 0 {
 		rc.SetCookies(moreCookies)
@@ -111,7 +111,7 @@ func NewLoginFlowWithBaseURL(baseURL string) (*QRSession, error) {
 		return nil, &APIError{Kind: ErrKindNetwork, Msg: "获取登录二维码失败", Err: err}
 	}
 	if qrResp.StatusCode() >= 400 {
-		return nil, classifyHTTPStatus(qrResp.StatusCode(), false)
+		return nil, classifyHTTPStatus(qrResp.StatusCode(), false, decodeGatewayErrMsg(qrResp.Header().Get("G-Err-Msg")))
 	}
 
 	var parsed qrCodeResp
@@ -166,7 +166,7 @@ func (q *QRSession) Check() (status int, cookie string, err error) {
 		return 0, "", &APIError{Kind: ErrKindNetwork, Msg: "轮询扫码状态失败", Err: reqErr}
 	}
 	if resp.StatusCode() >= 400 {
-		return 0, "", classifyHTTPStatus(resp.StatusCode(), false)
+		return 0, "", classifyHTTPStatus(resp.StatusCode(), false, decodeGatewayErrMsg(resp.Header().Get("G-Err-Msg")))
 	}
 
 	var check checkLoginResp

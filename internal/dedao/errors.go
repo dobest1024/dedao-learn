@@ -78,10 +78,15 @@ func (e *APIError) userNoLegal() bool {
 	return strings.Contains(strings.ToLower(e.Msg), "user no legal")
 }
 
-func classifyHTTPStatus(status int, fromHTML bool) *APIError {
+func classifyHTTPStatus(status int, fromHTML bool, gatewayMsg string) *APIError {
+	gatewayMsg = strings.TrimSpace(gatewayMsg)
 	switch status {
 	case http.StatusUnauthorized:
-		return &APIError{Kind: ErrKindUnauthorized, Code: status, Msg: "登录态已失效，请重新登录"}
+		msg := "登录态已失效，请重新登录"
+		if gatewayMsg != "" {
+			msg = gatewayMsg
+		}
+		return &APIError{Kind: ErrKindUnauthorized, Code: status, Msg: msg}
 	case 496:
 		return &APIError{Kind: ErrKindCaptcha, Code: status, Msg: "触发安全验证，请先在网页端完成滑块验证"}
 	case http.StatusTooManyRequests:
