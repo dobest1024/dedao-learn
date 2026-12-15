@@ -1,0 +1,1163 @@
+import {
+  ArrowLeft,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Loader2,
+  PanelRight,
+  RefreshCw,
+  X,
+} from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  api,
+  fmtDuration,
+  imgUrl,
+  type Block,
+  type ColorMode,
+  type Highlight,
+  type HighlightColor,
+  type LessonDetail,
+  type LessonKind,
+  type Run,
+} from "../../api/client";
+import { DEFAULT_SETTINGS, useAppStore } from "../../stores/app";
+import { usePlayerStore } from "../../stores/player";
+import {
+  READER_FONTS,
+  resolveEffectiveMode,
+  resolveReaderFontFamily,
+  SIP_THEMES,
+} from "../../theme/tokens";
+import { CompanionPlayer } from "../player/CompanionPlayer";
+import { useReaderBridge } from "./bridge";
+import { rangeToAnchor, segmentRuns, type Anchor } from "./offsets";
+import { SelectionToolbar, type ToolbarTarget } from "./SelectionToolbar";
+import "./reader.css";
+
+export interface LessonViewProps {
+  kind?: LessonKind;
+  enid?: string;
+}
+
+/** 保证 runs 拼接与 block.text 完全一致，确保 rune 偏移零误差（CONTRACT §3）。 */
+function normalizeBlockRuns(block: Block): Run[] {
+  const runs = block.runs;
+  if (runs && runs.length > 0) {
+    const joined = runs.map((r) => r.text).join("");
+    if (joined === block.text) return runs;
+  }
+  return [{ text: block.text || "" }];
+}
+
+/** 将列表项展开成与 block.text 完全对齐的单一 Run 序列，并返回每项对应的切片区间。 */
+function normalizeListRuns(block: Block): { flatRuns: Run[]; itemSpans: [number, number][] } {
+  const rawItems: Run[][] =
+    block.items && block.items.length > 0
+      ? block.items
+      : (block.text || "").split("\n").map((line) => [{ text: line }]);
+
+  const joinedWithNewline = rawItems.map((it) => it.map((r) => r.text).join("")).join("\n");
+  const useNewline = joinedWithNewline === block.text;
+  const joinedPlain = rawItems.map((it) => it.map((r) => r.text).join("")).join("");
+
+  if (!useNewline && joinedPlain !== block.text) {
+    // 兜底：直接按 block.text 换行拆分，确保 DOM 文本严格等于 block.text
+    const lines = (block.text || "").split("\n");
+    const flatRuns: Run[] = [];
+    const itemSpans: [number, number][] = [];
+    let cursor = 0;
+    lines.forEach((line, idx) => {
+      const text = idx < lines.length - 1 ? `${line}\n` : line;
+      flatRuns.push({ text });
+      itemSpans.push([cursor, cursor + text.length]);
+      cursor += text.length;
+    });
+    return { flatRuns, itemSpans };
+  }
+
+  const flatRuns: Run[] = [];
+  const itemSpans: [number, number][] = [];
+  let cursor = 0;
+  rawItems.forEach((item, idx) => {
+    const start = cursor;
+    for (const r of item) {
+      flatRuns.push(r);
+      cursor += r.text.length;
+    }
+    if (useNewline && idx < rawItems.length - 1) {
+      flatRuns.push({ text: "\n" });
+      cursor += 1;
+    }
+    itemSpans.push([start, cursor]);
+  });
+  return { flatRuns, itemSpans };
+}
+
+function formatDate(ts: number): string {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+export function LessonView(props: LessonViewProps) {
+  const route = useAppStore((s) => s.route);
+  const navigate = useAppStore((s) => s.navigate);
+  const goBack = useAppStore((s) => s.goBack);
+  const settings = useAppStore((s) => s.settings);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const companionOpen = useAppStore((s) => s.companionOpen);
+  const toggleCompanion = useAppStore((s) => s.toggleCompanion);
+  const openPoster = useAppStore((s) => s.openPoster);
+  const askAiWithSelection = useAppStore((s) => s.askAiWithSelection);
+  const highlightVersion = useAppStore((s) => s.highlightVersion);
+  const bumpHighlights = useAppStore((s) => s.bumpHighlights);
+  const bumpLibrary = useAppStore((s) => s.bumpLibrary);
+  const toast = useAppStore((s) => s.toast);
+
+  const kind: LessonKind = props.kind || route.kind || "course";
+  const enid: string = props.enid || route.enid || "";
+
+  const detail = useReaderBridge((s) => s.detail);
+  const highlights = useReaderBridge((s) => s.highlights);
+  const focusReq = useReaderBridge((s) => s.focusReq);
+  const setBridgeDetail = useReaderBridge((s) => s.setDetail);
+  const setBridgeHighlights = useReaderBridge((s) => s.setHighlights);
+  const upsertBridgeHighlight = useReaderBridge((s) => s.upsertHighlight);
+  const removeBridgeHighlight = useReaderBridge((s) => s.removeHighlight);
+
+  const playerLesson = usePlayerStore((s) => s.lesson);
+  const playerPlaying = usePlayerStore((s) => s.playing);
+  const playerCurrentTime = usePlayerStore((s) => s.currentTime);
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [isRead, setIsRead] = useState(false);
+  const [downloadState, setDownloadState] = useState<"idle" | "busy" | "cached">("idle");
+  const [aaOpen, setAaOpen] = useState(false);
+  const [lightbox, setLightbox] = useState<{ url: string; legend?: string } | null>(null);
+  const [toolbarTarget, setToolbarTarget] = useState<ToolbarTarget | null>(null);
+  const [flashingBlock, setFlashingBlock] = useState<number | null>(null);
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const articleBodyRef = useRef<HTMLDivElement | null>(null);
+  const bottomSentinelRef = useRef<HTMLDivElement | null>(null);
+  const aaAnchorRef = useRef<HTMLDivElement | null>(null);
+  const lastReadActivityRef = useRef<number>(Date.now());
+  const readMarkedRef = useRef<boolean>(false);
+
+  // 加载单讲详情与本讲划线
+  const fetchLesson = useCallback(
+    async (refresh = false) => {
+      if (!enid) return;
+      setLoading(true);
+      setError(null);
+      setToolbarTarget(null);
+      setBridgeDetail(null, true);
+      try {
+        const [d, hlPage] = await Promise.all([
+          api.lesson(kind, enid, refresh),
+          api.highlights({ lesson: enid, limit: 500 }).catch(() => ({ list: [] as Highlight[], total: 0 })),
+        ]);
+        setBridgeDetail(d, false);
+        setBridgeHighlights(hlPage.list || []);
+        setIsRead(Boolean(d.lesson.isRead));
+        readMarkedRef.current = Boolean(d.lesson.isRead);
+        setDownloadState(d.lesson.audioCached ? "cached" : "idle");
+        scrollRef.current?.scrollTo({ top: 0 });
+        lastReadActivityRef.current = Date.now();
+      } catch (e) {
+        setError((e as Error).message || "单讲文稿加载失败");
+        setBridgeDetail(null, false);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [enid, kind, setBridgeDetail, setBridgeHighlights],
+  );
+
+  useEffect(() => {
+    void fetchLesson(false);
+  }, [fetchLesson]);
+
+  // 外部（如知识本或伴读栏）触发 highlightVersion 更新时重拉本讲划线
+  useEffect(() => {
+    if (!enid || highlightVersion === 0) return;
+    api
+      .highlights({ lesson: enid, limit: 500 })
+      .then((res) => setBridgeHighlights(res.list || []))
+      .catch(() => {});
+  }, [enid, highlightVersion, setBridgeHighlights]);
+
+  // 点击外部关闭 Aa 排版浮层
+  useEffect(() => {
+    if (!aaOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!aaAnchorRef.current?.contains(e.target as Node)) setAaOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAaOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [aaOpen]);
+
+  // 灯箱 Esc 关闭
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightbox(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightbox]);
+
+  // 路由跳入定位（如从漫步/搜索/知识本带 blockIndex 跳回原讲）
+  const flashAndScrollBlock = useCallback((blockIdx: number) => {
+    const body = articleBodyRef.current;
+    if (!body) return;
+    const targetEl = body.querySelector(`[data-block="${blockIdx}"]`) as HTMLElement | null;
+    if (!targetEl) return;
+    targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    setFlashingBlock(blockIdx);
+    window.setTimeout(() => {
+      setFlashingBlock((cur) => (cur === blockIdx ? null : cur));
+    }, 1500);
+  }, []);
+
+  useEffect(() => {
+    if (loading || !detail) return;
+    if (typeof route.blockIndex === "number") {
+      const t = window.setTimeout(() => flashAndScrollBlock(route.blockIndex!), 100);
+      return () => window.clearTimeout(t);
+    }
+    if (route.highlightId) {
+      const hit = highlights.find((h) => h.id === route.highlightId);
+      if (hit) {
+        const t = window.setTimeout(() => flashAndScrollBlock(hit.blockIndex), 100);
+        return () => window.clearTimeout(t);
+      }
+    }
+  }, [loading, detail, route.blockIndex, route.highlightId, highlights, flashAndScrollBlock]);
+
+  // 伴读栏点击某条划线 → 滚动定位
+  useEffect(() => {
+    if (!focusReq || !detail) return;
+    flashAndScrollBlock(focusReq.blockIndex);
+  }, [focusReq, detail, flashAndScrollBlock]);
+
+  // 滚动活跃阅读：每 15 秒上报一次 modality:"read" 脉冲
+  useEffect(() => {
+    if (!detail) return;
+    let activeSec = 0;
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (Date.now() - lastReadActivityRef.current > 30_000) return;
+      activeSec += 1;
+      if (activeSec >= 15) {
+        activeSec = 0;
+        void api
+          .pulse({
+            productEnid: detail.productEnid,
+            lessonEnid: detail.lesson.enid,
+            modality: "read",
+            seconds: 15,
+          })
+          .catch(() => {});
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [detail]);
+
+  // 标记已读函数
+  const markLessonRead = useCallback(
+    async (silent = true) => {
+      if (!detail || readMarkedRef.current) return;
+      readMarkedRef.current = true;
+      setIsRead(true);
+      const pos =
+        playerLesson?.enid === detail.lesson.enid
+          ? Math.floor(playerCurrentTime)
+          : detail.lesson.listenPosition || 0;
+      try {
+        await api.saveProgress(detail.lesson.kind, detail.lesson.enid, {
+          position: pos,
+          duration: detail.audio?.duration || detail.lesson.duration || 0,
+          read: true,
+        });
+        bumpLibrary();
+        if (!silent) toast("已标记为学完", "success");
+      } catch {
+        readMarkedRef.current = false;
+      }
+    },
+    [detail, playerLesson?.enid, playerCurrentTime, bumpLibrary, toast],
+  );
+
+  // 读到底自动标记已读
+  useEffect(() => {
+    const sentinel = bottomSentinelRef.current;
+    const root = scrollRef.current;
+    if (!sentinel || !root || !detail || loading) return;
+    let armed = false;
+    const armTimer = window.setTimeout(() => {
+      armed = true;
+    }, 1200);
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting && (armed || root.scrollTop > 40)) {
+            void markLessonRead(true);
+          }
+        }
+      },
+      { root, threshold: 0.6 },
+    );
+    io.observe(sentinel);
+    return () => {
+      window.clearTimeout(armTimer);
+      io.disconnect();
+    };
+  }, [detail, loading, markLessonRead]);
+
+  // 按 blockIndex 归组划线（按创建时间升序，后划的覆盖重叠区）
+  const marksByBlock = useMemo(() => {
+    const map = new Map<number, Highlight[]>();
+    const sorted = [...highlights].sort((a, b) => a.createdAt - b.createdAt);
+    for (const h of sorted) {
+      const arr = map.get(h.blockIndex) || [];
+      arr.push(h);
+      map.set(h.blockIndex, arr);
+    }
+    return map;
+  }, [highlights]);
+
+  // 捕获正文选区 → 弹出轻纸浮条
+  const inspectSelection = useCallback(() => {
+    if (!detail || !articleBodyRef.current) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
+      setToolbarTarget((prev) => (prev?.mode === "selection" ? null : prev));
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    if (!articleBodyRef.current.contains(range.commonAncestorContainer)) {
+      return;
+    }
+    const anchor = rangeToAnchor(articleBodyRef.current, range, (idx) => detail.blocks[idx]?.text);
+    if (!anchor) {
+      setToolbarTarget((prev) => (prev?.mode === "selection" ? null : prev));
+      return;
+    }
+    const r = range.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return;
+    setToolbarTarget({
+      mode: "selection",
+      anchor,
+      rect: { top: r.top, bottom: r.bottom, left: r.left, width: r.width },
+    });
+  }, [detail]);
+
+  const handleOpenExistingHighlight = useCallback(
+    (e: React.MouseEvent<HTMLElement>, hl: Highlight, openNoteInitially = false) => {
+      e.stopPropagation();
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed) return;
+      const r = e.currentTarget.getBoundingClientRect();
+      setToolbarTarget({
+        mode: "existing",
+        highlight: hl,
+        rect: { top: r.top, bottom: r.bottom, left: r.left, width: r.width },
+        openNoteInitially,
+      });
+    },
+    [],
+  );
+
+  // 划线 CRUD
+  const handleCreateHighlight = useCallback(
+    async (opts: {
+      anchor: Anchor;
+      color: HighlightColor;
+      note: string;
+      isQuote: boolean;
+      audioTime: number;
+    }): Promise<Highlight | null> => {
+      if (!detail) return null;
+      // 若完全同区间已有划线，直接转为更新
+      const dup = highlights.find(
+        (h) =>
+          h.blockIndex === opts.anchor.blockIndex &&
+          h.startOffset === opts.anchor.startOffset &&
+          h.endOffset === opts.anchor.endOffset,
+      );
+      try {
+        if (dup) {
+          const updated = await api.updateHighlight(dup.id, {
+            color: opts.color,
+            note: opts.note || dup.note,
+            isQuote: opts.isQuote || dup.isQuote,
+          });
+          upsertBridgeHighlight(updated);
+          bumpHighlights();
+          toast(opts.note ? "已更新笔记" : opts.isQuote ? "已收录金句" : "已更新划线", "success");
+          return updated;
+        }
+        const created = await api.createHighlight({
+          productEnid: detail.productEnid,
+          productTitle: detail.productTitle,
+          lessonEnid: detail.lesson.enid,
+          lessonKind: detail.lesson.kind,
+          lessonTitle: detail.lesson.title,
+          author: detail.author,
+          blockIndex: opts.anchor.blockIndex,
+          startOffset: opts.anchor.startOffset,
+          endOffset: opts.anchor.endOffset,
+          text: opts.anchor.text,
+          note: opts.note,
+          audioTime: opts.audioTime,
+          color: opts.color,
+          isQuote: opts.isQuote,
+        });
+        upsertBridgeHighlight(created);
+        bumpHighlights();
+        toast(opts.note ? "已保存笔记" : opts.isQuote ? "已收录到金句库" : "已保存划线", "success");
+        return created;
+      } catch (e) {
+        toast((e as Error).message || "保存划线失败", "error");
+        return null;
+      }
+    },
+    [detail, highlights, upsertBridgeHighlight, bumpHighlights, toast],
+  );
+
+  const handleUpdateHighlight = useCallback(
+    async (
+      id: string,
+      patch: { color?: HighlightColor; note?: string; isQuote?: boolean },
+    ): Promise<Highlight | null> => {
+      try {
+        const updated = await api.updateHighlight(id, patch);
+        upsertBridgeHighlight(updated);
+        bumpHighlights();
+        if (patch.note !== undefined) toast("笔记已更新", "success");
+        return updated;
+      } catch (e) {
+        toast((e as Error).message || "更新划线失败", "error");
+        return null;
+      }
+    },
+    [upsertBridgeHighlight, bumpHighlights, toast],
+  );
+
+  const handleDeleteHighlight = useCallback(
+    async (id: string) => {
+      try {
+        await api.deleteHighlight(id);
+        removeBridgeHighlight(id);
+        bumpHighlights();
+        toast("已删除划线", "info");
+      } catch (e) {
+        toast((e as Error).message || "删除划线失败", "error");
+      }
+    },
+    [removeBridgeHighlight, bumpHighlights, toast],
+  );
+
+  const handleDownloadOffline = async () => {
+    if (!detail || downloadState !== "idle") return;
+    setDownloadState("busy");
+    try {
+      const res = await api.downloadLesson(detail.lesson.kind, detail.lesson.enid);
+      if (res.status === "done") {
+        setDownloadState("cached");
+        toast("音频已离线缓存", "success");
+      } else {
+        setDownloadState("cached");
+        toast("已加入离线缓存队列", "success");
+      }
+    } catch (e) {
+      setDownloadState("idle");
+      toast((e as Error).message || "离线缓存失败", "error");
+    }
+  };
+
+  // 渲染带划线着色的 Runs
+  const renderRuns = (runs: Run[], marks: Highlight[]) => {
+    const segs = segmentRuns(runs, marks);
+    return segs.map((seg, i) => {
+      let node: React.ReactNode = seg.text;
+      if (seg.run.bold) node = <strong>{node}</strong>;
+      if (seg.run.highlight) node = <span className="dd-run-official-hl">{node}</span>;
+      if (seg.run.link) {
+        node = (
+          <a href={seg.run.link} target="_blank" rel="noreferrer">
+            {node}
+          </a>
+        );
+      }
+      if (!seg.mark) {
+        return <React.Fragment key={i}>{node}</React.Fragment>;
+      }
+      const hl = seg.mark;
+      return (
+        <React.Fragment key={i}>
+          <span
+            data-hl-id={hl.id}
+            className={`dd-hl-span dd-hl-${hl.color}`}
+            onClick={(e) => handleOpenExistingHighlight(e, hl, false)}
+          >
+            {node}
+          </span>
+          {seg.markEnd && hl.note ? (
+            <span
+              data-skip="1"
+              role="button"
+              title={hl.note}
+              className="dd-hl-note-badge"
+              onClick={(e) => handleOpenExistingHighlight(e, hl, true)}
+            >
+              注
+            </span>
+          ) : null}
+        </React.Fragment>
+      );
+    });
+  };
+
+  const renderBlock = (block: Block, index: number) => {
+    const marks = marksByBlock.get(index) || [];
+    const flashCls = flashingBlock === index ? " is-flashing" : "";
+
+    switch (block.type) {
+      case "header": {
+        const lvl = Math.min(4, Math.max(1, block.level || 2));
+        const Tag = (`h${lvl}` as unknown) as "h2";
+        return (
+          <Tag key={index} data-block={index} className={`dd-block dd-block-h${lvl}${flashCls}`}>
+            {renderRuns(normalizeBlockRuns(block), marks)}
+          </Tag>
+        );
+      }
+
+      case "blockquote":
+        return (
+          <blockquote key={index} data-block={index} className={`dd-block dd-block-quote${flashCls}`}>
+            {renderRuns(normalizeBlockRuns(block), marks)}
+          </blockquote>
+        );
+
+      case "elite":
+        return (
+          <div key={index} data-block={index} className={`dd-block dd-block-elite${flashCls}`}>
+            <div className="dd-elite-kicker" data-skip="1">
+              <span className="dd-elite-dot" />
+              <span>划重点</span>
+            </div>
+            <div>{renderRuns(normalizeBlockRuns(block), marks)}</div>
+          </div>
+        );
+
+      case "list": {
+        const { flatRuns, itemSpans } = normalizeListRuns(block);
+        const segs = segmentRuns(flatRuns, marks);
+        // 将跨整个列表的切分段按每条 li 的字符范围分配，既保留列表排版又保持与 block.text 的偏移一致
+        let cursor = 0;
+        const segWithPos = segs.map((s) => {
+          const start = cursor;
+          cursor += s.text.length;
+          return { seg: s, start, end: cursor };
+        });
+
+        return (
+          <ul key={index} data-block={index} className={`dd-block dd-block-list${flashCls}`}>
+            {itemSpans.map(([iStart, iEnd], liIdx) => {
+              const slices = segWithPos.filter((x) => x.end > iStart && x.start < iEnd);
+              return (
+                <li key={liIdx} className="dd-list-item">
+                  <span className="dd-list-bullet" data-skip="1">
+                    •
+                  </span>
+                  <span>
+                    {slices.map(({ seg, start }, sIdx) => {
+                      const subStart = Math.max(0, iStart - start);
+                      const subEnd = Math.min(seg.text.length, iEnd - start);
+                      const piece = seg.text.slice(subStart, subEnd);
+                      let node: React.ReactNode = piece;
+                      if (seg.run.bold) node = <strong>{node}</strong>;
+                      if (seg.run.highlight) node = <span className="dd-run-official-hl">{node}</span>;
+                      if (seg.run.link) {
+                        node = (
+                          <a href={seg.run.link} target="_blank" rel="noreferrer">
+                            {node}
+                          </a>
+                        );
+                      }
+                      if (!seg.mark) return <React.Fragment key={sIdx}>{node}</React.Fragment>;
+                      const hl = seg.mark;
+                      const isMarkEndHere = Boolean(seg.markEnd && subEnd === seg.text.length);
+                      return (
+                        <React.Fragment key={sIdx}>
+                          <span
+                            data-hl-id={hl.id}
+                            className={`dd-hl-span dd-hl-${hl.color}`}
+                            onClick={(e) => handleOpenExistingHighlight(e, hl, false)}
+                          >
+                            {node}
+                          </span>
+                          {isMarkEndHere && hl.note ? (
+                            <span
+                              data-skip="1"
+                              role="button"
+                              title={hl.note}
+                              className="dd-hl-note-badge"
+                              onClick={(e) => handleOpenExistingHighlight(e, hl, true)}
+                            >
+                              注
+                            </span>
+                          ) : null}
+                        </React.Fragment>
+                      );
+                    })}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        );
+      }
+
+      case "image": {
+        const src = imgUrl(block.url);
+        if (!src) return null;
+        return (
+          <figure key={index} className={`dd-block dd-block-figure${flashCls}`}>
+            <div
+              className="dd-figure-frame"
+              role="button"
+              tabIndex={0}
+              aria-label={block.legend || "放大查看图片"}
+              onClick={() => setLightbox({ url: src, legend: block.legend })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setLightbox({ url: src, legend: block.legend });
+                }
+              }}
+            >
+              <img className="dd-figure-img" src={src} alt={block.legend || ""} loading="lazy" />
+            </div>
+            {block.legend ? <figcaption className="dd-figure-caption">{block.legend}</figcaption> : null}
+          </figure>
+        );
+      }
+
+      case "hr":
+        return <hr key={index} className="dd-block-hr" />;
+
+      case "label":
+        return (
+          <div key={index} data-block={index} className={`dd-block dd-block-label${flashCls}`}>
+            {renderRuns(normalizeBlockRuns(block), marks)}
+          </div>
+        );
+
+      case "audio":
+        if (block.url) {
+          return (
+            <div key={index} className="dd-block" style={{ margin: "1em 0" }}>
+              <audio controls src={imgUrl(block.url)} style={{ width: "100%" }} />
+            </div>
+          );
+        }
+        return null;
+
+      case "paragraph":
+      default:
+        return (
+          <p key={index} data-block={index} className={`dd-block dd-block-p${flashCls}`}>
+            {renderRuns(normalizeBlockRuns(block), marks)}
+          </p>
+        );
+    }
+  };
+
+  const liveAudioTime =
+    detail &&
+    playerLesson &&
+    playerLesson.enid === detail.lesson.enid &&
+    playerLesson.kind === detail.lesson.kind &&
+    playerPlaying
+      ? playerCurrentTime
+      : -1;
+
+  const effectiveMode = resolveEffectiveMode(settings.colorMode);
+
+  return (
+    <div
+      className="dd-lesson-root"
+      data-testid="lesson-view"
+      onMouseMove={() => {
+        lastReadActivityRef.current = Date.now();
+      }}
+    >
+      {/* 48px 统一顶栏 */}
+      <header className="sip-topbar dd-lesson-topbar wails-drag">
+        <nav className="dd-breadcrumb wails-no-drag" aria-label="课程面包屑">
+          {route.fromWalk ? (
+            <button
+              type="button"
+              className="sip-btn sip-btn--secondary sip-btn--sm"
+              onClick={() => goBack()}
+              title="返回随机漫步"
+            >
+              <ArrowLeft size={13} />
+              漫步
+            </button>
+          ) : null}
+          {detail ? (
+            <>
+              <button
+                type="button"
+                className="dd-breadcrumb-link"
+                title={detail.productTitle}
+                onClick={() => navigate({ view: "course", enid: detail.productEnid })}
+              >
+                {detail.productTitle}
+              </button>
+              <span className="dd-breadcrumb-sep">/</span>
+              <span className="dd-breadcrumb-current" title={detail.lesson.title}>
+                {detail.lesson.title}
+              </span>
+            </>
+          ) : (
+            <span className="dd-breadcrumb-current">{loading ? "正在加载文稿…" : "单讲精读"}</span>
+          )}
+        </nav>
+
+        <div className="dd-topbar-actions wails-no-drag">
+          <button
+            type="button"
+            className="sip-btn sip-btn--ghost sip-btn--icon"
+            title="上一讲"
+            aria-label="上一讲"
+            disabled={!detail?.prevEnid}
+            onClick={() =>
+              detail?.prevEnid &&
+              navigate({
+                view: "lesson",
+                kind,
+                enid: detail.prevEnid,
+                productEnid: detail.productEnid,
+              })
+            }
+          >
+            <ChevronLeft size={16} />
+          </button>
+          <button
+            type="button"
+            className="sip-btn sip-btn--ghost sip-btn--icon"
+            title="下一讲"
+            aria-label="下一讲"
+            disabled={!detail?.nextEnid}
+            onClick={() =>
+              detail?.nextEnid &&
+              navigate({
+                view: "lesson",
+                kind,
+                enid: detail.nextEnid,
+                productEnid: detail.productEnid,
+              })
+            }
+          >
+            <ChevronRight size={16} />
+          </button>
+
+          <span className="dd-topbar-divider" />
+
+          {/* Aa 排版浮层 */}
+          <div ref={aaAnchorRef} className="dd-popover-anchor">
+            <button
+              type="button"
+              data-testid="lesson-aa-btn"
+              className={`sip-btn sip-btn--ghost ${aaOpen ? "is-active" : ""}`}
+              title="排版与纸面设置"
+              onClick={() => setAaOpen((v) => !v)}
+            >
+              <span style={{ fontFamily: "var(--font-serif)", fontWeight: 600, fontSize: 13.5 }}>Aa</span>
+            </button>
+
+            {aaOpen ? (
+              <div className="dd-aa-popover" role="dialog" aria-label="排版设置" data-testid="aa-popover">
+                <div className="dd-aa-header">
+                  <span className="dd-aa-title">阅读排版</span>
+                  <button
+                    type="button"
+                    className="dd-aa-reset"
+                    onClick={() =>
+                      void updateSettings({
+                        readerFont: DEFAULT_SETTINGS.readerFont,
+                        readerFontSize: DEFAULT_SETTINGS.readerFontSize,
+                        readerLineHeight: DEFAULT_SETTINGS.readerLineHeight,
+                        readerWidth: DEFAULT_SETTINGS.readerWidth,
+                      })
+                    }
+                  >
+                    恢复默认
+                  </button>
+                </div>
+
+                <div className="dd-aa-row">
+                  <span className="dd-aa-label">外观模式</span>
+                  <div className="dd-seg">
+                    {(
+                      [
+                        { id: "system", label: "系统" },
+                        { id: "light", label: "浅色" },
+                        { id: "dark", label: "深色" },
+                      ] as { id: ColorMode; label: string }[]
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        className={`dd-seg-btn ${settings.colorMode === m.id ? "is-active" : ""}`}
+                        onClick={() => void updateSettings({ colorMode: m.id })}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="dd-aa-themes">
+                  {SIP_THEMES.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className={`dd-theme-chip ${settings.theme === t.id ? "is-active" : ""}`}
+                      onClick={() => void updateSettings({ theme: t.id })}
+                    >
+                      <span
+                        className="dd-theme-dot"
+                        style={{ background: t[effectiveMode].accentDot }}
+                      />
+                      <span>{t.name}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="dd-aa-row">
+                  <span className="dd-aa-label">正文字体</span>
+                  <div className="dd-seg">
+                    {READER_FONTS.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        className={`dd-seg-btn ${settings.readerFont === f.id ? "is-active" : ""}`}
+                        onClick={() => void updateSettings({ readerFont: f.id })}
+                      >
+                        {f.id === "serif" ? "宋体" : f.id === "kai" ? "楷体" : "黑体"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="dd-aa-row">
+                  <span className="dd-aa-label">字号大小</span>
+                  <div className="dd-aa-stepper">
+                    <button
+                      type="button"
+                      className="sip-btn sip-btn--secondary sip-btn--sm"
+                      onClick={() =>
+                        void updateSettings({
+                          readerFontSize: Math.max(14, settings.readerFontSize - 1),
+                        })
+                      }
+                    >
+                      A-
+                    </button>
+                    <span className="dd-aa-step-val">{settings.readerFontSize}px</span>
+                    <button
+                      type="button"
+                      className="sip-btn sip-btn--secondary sip-btn--sm"
+                      onClick={() =>
+                        void updateSettings({
+                          readerFontSize: Math.min(26, settings.readerFontSize + 1),
+                        })
+                      }
+                    >
+                      A+
+                    </button>
+                  </div>
+                </div>
+
+                <div className="dd-aa-row">
+                  <span className="dd-aa-label">段落行高</span>
+                  <div className="dd-seg">
+                    {[
+                      { v: 1.65, label: "紧凑" },
+                      { v: 1.85, label: "舒适" },
+                      { v: 2.1, label: "宽松" },
+                    ].map((opt) => (
+                      <button
+                        key={opt.v}
+                        type="button"
+                        className={`dd-seg-btn ${
+                          Math.abs(settings.readerLineHeight - opt.v) < 0.08 ? "is-active" : ""
+                        }`}
+                        onClick={() => void updateSettings({ readerLineHeight: opt.v })}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="dd-aa-row">
+                  <span className="dd-aa-label">版心宽度</span>
+                  <div className="dd-seg">
+                    {[
+                      { w: 600, label: "窄" },
+                      { w: 680, label: "标准" },
+                      { w: 800, label: "宽" },
+                    ].map((opt) => (
+                      <button
+                        key={opt.w}
+                        type="button"
+                        className={`dd-seg-btn ${
+                          Math.abs(settings.readerWidth - opt.w) <= 30 ? "is-active" : ""
+                        }`}
+                        onClick={() => void updateSettings({ readerWidth: opt.w })}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          {/* 离线缓存按钮 */}
+          <button
+            type="button"
+            className={`sip-btn sip-btn--ghost ${downloadState === "cached" ? "is-active" : "sip-btn--icon"}`}
+            title={downloadState === "cached" ? "本讲音频已离线缓存" : "离线缓存本讲音频"}
+            aria-label="离线缓存"
+            disabled={!detail || downloadState !== "idle"}
+            onClick={() => void handleDownloadOffline()}
+          >
+            {downloadState === "busy" ? (
+              <Loader2 size={15} style={{ animation: "sip-spin 0.9s linear infinite" }} />
+            ) : downloadState === "cached" ? (
+              <>
+                <Check size={14} />
+                <span style={{ fontSize: 11.5 }}>已离线</span>
+              </>
+            ) : (
+              <Download size={15} />
+            )}
+          </button>
+
+          {/* 伴读栏开关 */}
+          <button
+            type="button"
+            data-testid="companion-toggle-btn"
+            className={`sip-btn sip-btn--ghost sip-btn--icon ${companionOpen ? "is-active" : ""}`}
+            title={companionOpen ? "收起右侧伴读栏" : "打开右侧伴读栏"}
+            aria-label="切换伴读栏"
+            onClick={toggleCompanion}
+          >
+            <PanelRight size={15} />
+          </button>
+        </div>
+      </header>
+
+      {/* 主阅读舞台 */}
+      <div
+        ref={scrollRef}
+        className="dd-lesson-scroll"
+        onScroll={(e) => {
+          lastReadActivityRef.current = Date.now();
+          const el = e.currentTarget;
+          if (el.scrollTop + el.clientHeight >= el.scrollHeight - 48) {
+            void markLessonRead(true);
+          }
+        }}
+      >
+        {loading ? (
+          <div className="dd-state-box">
+            <Loader2 size={22} style={{ animation: "sip-spin 0.9s linear infinite" }} />
+            <span>正在铺开文稿…</span>
+          </div>
+        ) : error || !detail ? (
+          <div className="dd-state-box">
+            <span>{error || "未找到该讲内容"}</span>
+            <button type="button" className="sip-btn sip-btn--secondary" onClick={() => void fetchLesson(true)}>
+              <RefreshCw size={13} /> 重试加载
+            </button>
+          </div>
+        ) : (
+          <div className="dd-lesson-stage" style={{ maxWidth: settings.readerWidth || 680 }}>
+            <div className="dd-article-head">
+              <button
+                type="button"
+                className="dd-article-course-tag"
+                onClick={() => navigate({ view: "course", enid: detail.productEnid })}
+              >
+                <span>{detail.productTitle}</span>
+              </button>
+              <h1 className="dd-article-title">{detail.lesson.title}</h1>
+              <div className="dd-article-meta">
+                {detail.author ? <span>{detail.author}</span> : null}
+                {detail.lesson.publishTime ? <span>{formatDate(detail.lesson.publishTime)}</span> : null}
+                {detail.lesson.duration > 0 ? <span>时长 {fmtDuration(detail.lesson.duration)}</span> : null}
+                {highlights.length > 0 ? <span>{highlights.length} 处划线</span> : null}
+                {isRead ? (
+                  <span className="dd-article-badge">
+                    <Check size={11} /> 已读
+                  </span>
+                ) : null}
+              </div>
+            </div>
+
+            {/* 顶部固定伴听播放器 + 可选视频 */}
+            <CompanionPlayer detail={detail} />
+
+            {/* 结构化 AST 正文 */}
+            <article
+              ref={articleBodyRef}
+              data-testid="lesson-article-body"
+              className="dd-article-body"
+              style={{
+                fontFamily: resolveReaderFontFamily(settings.readerFont),
+                fontSize: `${settings.readerFontSize || 18}px`,
+                lineHeight: settings.readerLineHeight || 1.85,
+              }}
+              onMouseUp={() => {
+                window.requestAnimationFrame(inspectSelection);
+              }}
+              onKeyUp={() => {
+                window.requestAnimationFrame(inspectSelection);
+              }}
+            >
+              {detail.blocks.map((b, idx) => renderBlock(b, idx))}
+              <div ref={bottomSentinelRef} style={{ height: 1, width: "100%" }} aria-hidden="true" />
+            </article>
+
+            {/* 文末底栏 */}
+            <footer className="dd-article-foot">
+              <button
+                type="button"
+                className={`dd-read-pill ${isRead ? "is-read" : ""}`}
+                onClick={() => void markLessonRead(false)}
+              >
+                <Check size={14} />
+                <span>{isRead ? "本讲已读完" : "标记为已读"}</span>
+              </button>
+
+              <div className="dd-foot-nav">
+                {detail.prevEnid ? (
+                  <button
+                    type="button"
+                    className="sip-btn sip-btn--secondary"
+                    onClick={() =>
+                      navigate({
+                        view: "lesson",
+                        kind,
+                        enid: detail.prevEnid!,
+                        productEnid: detail.productEnid,
+                      })
+                    }
+                  >
+                    <ChevronLeft size={14} /> 上一讲
+                  </button>
+                ) : null}
+                {detail.nextEnid ? (
+                  <button
+                    type="button"
+                    className="sip-btn sip-btn--primary"
+                    onClick={() =>
+                      navigate({
+                        view: "lesson",
+                        kind,
+                        enid: detail.nextEnid!,
+                        productEnid: detail.productEnid,
+                      })
+                    }
+                  >
+                    下一讲 <ChevronRight size={14} />
+                  </button>
+                ) : null}
+              </div>
+            </footer>
+          </div>
+        )}
+      </div>
+
+      {/* 轻纸选文浮条 */}
+      {detail ? (
+        <SelectionToolbar
+          target={toolbarTarget}
+          detail={detail}
+          liveAudioTime={liveAudioTime}
+          onClose={() => setToolbarTarget(null)}
+          onCreateHighlight={handleCreateHighlight}
+          onUpdateHighlight={handleUpdateHighlight}
+          onDeleteHighlight={handleDeleteHighlight}
+          onOpenPoster={(quote, note) =>
+            openPoster({
+              text: quote,
+              productTitle: detail.productTitle,
+              lessonTitle: detail.lesson.title,
+              author: detail.author,
+              note,
+            })
+          }
+          onAskAi={(quote) => askAiWithSelection(quote)}
+          onToast={toast}
+        />
+      ) : null}
+
+      {/* 图片全屏灯箱 */}
+      {lightbox && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className="dd-lightbox"
+              role="dialog"
+              aria-modal="true"
+              onClick={() => setLightbox(null)}
+            >
+              <button
+                type="button"
+                className="sip-btn sip-btn--secondary sip-btn--icon dd-lightbox-close"
+                aria-label="关闭灯箱"
+                onClick={() => setLightbox(null)}
+              >
+                <X size={16} />
+              </button>
+              <img
+                className="dd-lightbox-img"
+                src={lightbox.url}
+                alt={lightbox.legend || ""}
+                onClick={(e) => e.stopPropagation()}
+              />
+              {lightbox.legend ? (
+                <div className="dd-lightbox-caption" onClick={(e) => e.stopPropagation()}>
+                  {lightbox.legend}
+                </div>
+              ) : null}
+            </div>,
+            document.body,
+          )
+        : null}
+    </div>
+  );
+}
