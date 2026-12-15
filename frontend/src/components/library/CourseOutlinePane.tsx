@@ -1,0 +1,404 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ArrowLeft,
+  ArrowUpDown,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Highlighter,
+  RefreshCw,
+  Search,
+  Video,
+  X,
+} from "lucide-react";
+import { api, fmtDuration, type Chapter, type CourseDetail, type Lesson } from "../../api/client";
+import { useAppStore } from "../../stores/app";
+import { EmptyState, Spinner } from "../common";
+
+export interface CourseOutlinePaneProps {
+  courseEnid: string;
+  activeLessonEnid?: string;
+  width: number;
+  onLoaded?: (detail: CourseDetail) => void;
+}
+
+/**
+ * 三栏工作台中栏（表面 --list）：章节折叠树 + 单讲列表。
+ * 显示时长、已读圆点/状态、划线数、已离线标记，支持正倒序切换与本课搜索。
+ */
+export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoaded }: CourseOutlinePaneProps) {
+  const navigate = useAppStore((s) => s.navigate);
+  const highlightVersion = useAppStore((s) => s.highlightVersion);
+  const toast = useAppStore((s) => s.toast);
+
+  const [detail, setDetail] = useState<CourseDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const [query, setQuery] = useState("");
+  const [descending, setDescending] = useState(false);
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
+
+  const load = useCallback(
+    async (refresh = false) => {
+      if (!courseEnid) return;
+      if (refresh) setRefreshing(true);
+      else setLoading(true);
+      try {
+        const res = await api.course(courseEnid, refresh);
+        setDetail(res);
+        onLoaded?.(res);
+        if (refresh) toast("已刷新课程目录", "success");
+      } catch (e) {
+        toast((e as Error).message || "加载课程目录失败", "error");
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [courseEnid, onLoaded, toast],
+  );
+
+  useEffect(() => {
+    setQuery("");
+    setCollapsedIds({});
+    void load(false);
+  }, [courseEnid, load]);
+
+  // 划线更新后静默刷新单讲划线计数
+  useEffect(() => {
+    if (highlightVersion > 0 && courseEnid) {
+      api
+        .course(courseEnid, false)
+        .then((res) => {
+          setDetail(res);
+          onLoaded?.(res);
+        })
+        .catch(() => {});
+    }
+  }, [highlightVersion, courseEnid, onLoaded]);
+
+  const toggleChapter = (id: string) => {
+    setCollapsedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const processedChapters = useMemo<Chapter[]>(() => {
+    if (!detail) return [];
+    const kw = query.trim().toLowerCase();
+    const list = detail.chapters
+      .map((ch) => {
+        let lessons = ch.lessons.filter((l) => {
+          if (unreadOnly && l.isRead) return false;
+          if (kw && !`${l.title} ${l.summary}`.toLowerCase().includes(kw)) return false;
+          return true;
+        });
+        if (descending) lessons = [...lessons].reverse();
+        return { ...ch, lessons };
+      })
+      .filter((ch) => ch.lessons.length > 0);
+    return descending ? [...list].reverse() : list;
+  }, [detail, query, unreadOnly, descending]);
+
+  const totalLessons = useMemo(
+    () => (detail ? detail.chapters.reduce((acc, ch) => acc + ch.lessons.length, 0) : 0),
+    [detail],
+  );
+
+  const openLesson = (l: Lesson) => {
+    navigate({
+      view: "lesson",
+      kind: l.kind,
+      enid: l.enid,
+      productEnid: courseEnid,
+    });
+  };
+
+  return (
+    <section
+      data-testid="course-outline-pane"
+      style={{
+        width,
+        flexShrink: 0,
+        height: "100%",
+        background: "var(--list)",
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
+      }}
+    >
+      {/* 48px 顶栏 */}
+      <div className="sip-topbar wails-drag" style={{ padding: "0 10px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, flex: 1 }}>
+          <button
+            type="button"
+            title="返回书房"
+            onClick={() =>
+              navigate({
+                view: "library",
+                category: detail?.product.category || "bauhinia",
+              })
+            }
+            className="sip-btn sip-btn--ghost sip-btn--icon"
+          >
+            <ArrowLeft size={14.5} />
+          </button>
+          <button
+            type="button"
+            title="查看课程简介"
+            onClick={() => navigate({ view: "course", enid: courseEnid })}
+            style={{
+              fontSize: 13,
+              fontWeight: 600,
+              color: "var(--ink)",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+              textAlign: "left",
+              minWidth: 0,
+              flex: 1,
+              padding: "4px 4px",
+              borderRadius: 5,
+            }}
+          >
+            {detail?.product.title || "课程目录"}
+          </button>
+        </div>
+        <button
+          type="button"
+          title="刷新目录"
+          disabled={refreshing}
+          onClick={() => void load(true)}
+          className="sip-btn sip-btn--ghost sip-btn--icon"
+        >
+          <RefreshCw size={13.5} style={refreshing ? { animation: "sip-spin 760ms linear infinite" } : undefined} />
+        </button>
+      </div>
+
+      {/* 本课搜索 + 正倒序 + 未读筛选 */}
+      <div
+        style={{
+          padding: "8px 10px",
+          borderBottom: "1px solid var(--border)",
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+          flexShrink: 0,
+        }}
+      >
+        <div style={{ position: "relative", flex: 1, display: "flex", alignItems: "center" }}>
+          <Search size={12.5} style={{ position: "absolute", left: 8, color: "var(--muted)", pointerEvents: "none" }} />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={`搜索本课（共 ${totalLessons} 讲）`}
+            className="sip-input"
+            style={{ width: "100%", height: 27, paddingLeft: 26, paddingRight: query ? 22 : 8, fontSize: 12 }}
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label="清空"
+              onClick={() => setQuery("")}
+              style={{ position: "absolute", right: 6, color: "var(--muted)", display: "inline-flex" }}
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
+
+        <button
+          type="button"
+          title={descending ? "当前倒序，点击切为正序" : "当前正序，点击切为倒序"}
+          data-testid="outline-sort-btn"
+          onClick={() => setDescending((v) => !v)}
+          className={`sip-btn sip-btn--ghost sip-btn--icon ${descending ? "is-active" : ""}`}
+          style={{ width: 27, height: 27 }}
+        >
+          <ArrowUpDown size={13} />
+        </button>
+
+        <button
+          type="button"
+          title="仅看未读"
+          onClick={() => setUnreadOnly((v) => !v)}
+          className={`sip-btn sip-btn--ghost sip-btn--sm ${unreadOnly ? "is-active" : ""}`}
+          style={{ height: 27, padding: "0 7px", fontSize: 11.5 }}
+        >
+          未读
+        </button>
+      </div>
+
+      {/* 章节与单讲列表 */}
+      <div style={{ flex: 1, overflowY: "auto", padding: "6px 8px 20px" }}>
+        {loading ? (
+          <div style={{ padding: "36px 0", display: "flex", justifyContent: "center" }}>
+            <Spinner label="加载目录…" />
+          </div>
+        ) : processedChapters.length === 0 ? (
+          <EmptyState
+            compact
+            title="没有匹配的单讲"
+            description={query || unreadOnly ? "可清空搜索词或取消「未读」筛选。" : "该课程暂无已发布单讲。"}
+          />
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {processedChapters.map((ch, chIdx) => {
+              const hasHeader = Boolean(ch.title) || processedChapters.length > 1;
+              const chKey = ch.id || `ch_${chIdx}`;
+              const isCollapsed = !query && Boolean(collapsedIds[chKey]);
+              const readCount = ch.lessons.filter((l) => l.isRead).length;
+
+              return (
+                <div key={chKey}>
+                  {hasHeader && (
+                    <button
+                      type="button"
+                      onClick={() => toggleChapter(chKey)}
+                      style={{
+                        width: "100%",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 6,
+                        padding: "6px 6px",
+                        borderRadius: 6,
+                        color: "var(--muted)",
+                        fontSize: 12,
+                        fontWeight: 600,
+                        textAlign: "left",
+                      }}
+                    >
+                      <span style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
+                        {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {ch.title || `章节 ${chIdx + 1}`}
+                        </span>
+                      </span>
+                      <span style={{ fontSize: 11, fontWeight: 400, flexShrink: 0 }}>
+                        {readCount}/{ch.lessons.length}
+                      </span>
+                    </button>
+                  )}
+
+                  {!isCollapsed && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 2, marginTop: hasHeader ? 2 : 0 }}>
+                      {ch.lessons.map((lesson) => {
+                        const active = activeLessonEnid === lesson.enid;
+                        return (
+                          <button
+                            key={lesson.enid}
+                            type="button"
+                            data-testid={`lesson-item-${lesson.enid}`}
+                            onClick={() => openLesson(lesson)}
+                            style={{
+                              width: "100%",
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 4,
+                              padding: "8px 10px",
+                              borderRadius: 8,
+                              textAlign: "left",
+                              background: active ? "var(--paper)" : "transparent",
+                              border: `1px solid ${active ? "var(--border)" : "transparent"}`,
+                              color: "var(--ink)",
+                            }}
+                          >
+                            <div style={{ display: "flex", alignItems: "flex-start", gap: 7 }}>
+                              {/* 未读主题色圆点 / 已读勾（严禁左竖线装饰） */}
+                              <span
+                                style={{
+                                  width: 14,
+                                  height: 18,
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {lesson.isRead ? (
+                                  <Check size={12} style={{ color: "var(--muted)", opacity: 0.7 }} />
+                                ) : (
+                                  <span
+                                    style={{
+                                      width: 6,
+                                      height: 6,
+                                      borderRadius: "50%",
+                                      background: "var(--accent-dot)",
+                                      display: "inline-block",
+                                    }}
+                                  />
+                                )}
+                              </span>
+
+                              <span
+                                style={{
+                                  fontSize: 13,
+                                  fontWeight: active ? 600 : lesson.isRead ? 400 : 500,
+                                  color: lesson.isRead && !active ? "var(--muted)" : "var(--ink)",
+                                  lineHeight: 1.42,
+                                  display: "-webkit-box",
+                                  WebkitLineClamp: 2,
+                                  WebkitBoxOrient: "vertical",
+                                  overflow: "hidden",
+                                  flex: 1,
+                                }}
+                              >
+                                {lesson.title}
+                              </span>
+                            </div>
+
+                            {/* 元信息行：时长、已读、划线数、已离线、视频 */}
+                            <div
+                              style={{
+                                paddingLeft: 21,
+                                display: "flex",
+                                alignItems: "center",
+                                flexWrap: "wrap",
+                                gap: 8,
+                                fontSize: 11,
+                                color: "var(--muted)",
+                              }}
+                            >
+                              {lesson.duration > 0 && <span>{fmtDuration(lesson.duration)}</span>}
+                              {lesson.listenPosition > 0 && !lesson.isRead && (
+                                <span style={{ color: "var(--accent)" }}>
+                                  续听 {fmtDuration(lesson.listenPosition)}
+                                </span>
+                              )}
+                              {lesson.isRead && <span>已读</span>}
+                              {lesson.highlightCount > 0 && (
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 2, color: "var(--accent)" }}>
+                                  <Highlighter size={10.5} />
+                                  {lesson.highlightCount}
+                                </span>
+                              )}
+                              {lesson.audioCached && (
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                                  <Download size={10.5} />
+                                  已离线
+                                </span>
+                              )}
+                              {lesson.hasVideo && (
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                                  <Video size={10.5} />
+                                  视频
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

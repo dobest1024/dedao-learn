@@ -1,9 +1,12 @@
 import React, { useEffect } from "react";
-import { useAppStore } from "./stores/app";
+import { LoginView } from "./components/auth/LoginView";
 import { Spinner, ToastHost } from "./components/common";
+import { SipShell } from "./components/layout/SipShell";
+import { useAppStore } from "./stores/app";
 
 export function App() {
   const booting = useAppStore((s) => s.booting);
+  const loggedIn = useAppStore((s) => s.loggedIn);
   const bootstrap = useAppStore((s) => s.bootstrap);
 
   useEffect(() => {
@@ -11,15 +14,15 @@ export function App() {
   }, [bootstrap]);
 
   return (
-    <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column", background: "var(--paper)" }}>
+    <div style={{ width: "100%", height: "100%", overflow: "hidden", background: "var(--paper)", color: "var(--ink)" }}>
       {booting ? (
-        <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}>
-          <Spinner size={20} label="正在启动细品得到…" />
+        <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <Spinner size={20} label="正在打开书房…" />
         </div>
+      ) : loggedIn ? (
+        <SipShell />
       ) : (
-        <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--muted)" }}>
-          细品得到 · 前端底座已就绪
-        </div>
+        <LoginView />
       )}
       <ToastHost />
     </div>

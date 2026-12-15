@@ -1,0 +1,510 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  BarChart3,
+  BookOpen,
+  Compass,
+  FileText,
+  GraduationCap,
+  Highlighter,
+  Moon,
+  Palette,
+  RefreshCw,
+  Search,
+  Settings,
+  Shuffle,
+  Sun,
+  X,
+} from "lucide-react";
+import { api, type SearchResult } from "../../api/client";
+import { useAppStore } from "../../stores/app";
+import { SIP_THEMES } from "../../theme/tokens";
+import { Spinner } from "../common";
+
+/** 安全渲染含 <mark> 的全文检索摘要，剔除任何其他 HTML 标签以防 XSS */
+function renderMarkedSnippet(snippet: string): React.ReactNode {
+  if (!snippet) return null;
+  const parts = snippet.split(/(<mark>.*?<\/mark>)/gi);
+  return parts.map((part, idx) => {
+    const m = part.match(/^<mark>(.*?)<\/mark>$/i);
+    if (m) return <mark key={idx}>{m[1]}</mark>;
+    return <React.Fragment key={idx}>{part.replace(/<[^>]+>/g, "")}</React.Fragment>;
+  });
+}
+
+interface ActionEntry {
+  id: string;
+  group: string;
+  title: string;
+  subtitle?: string;
+  icon: React.ReactNode;
+  snippetNode?: React.ReactNode;
+  run: () => void;
+}
+
+/**
+ * ⌘K 全局搜索与命令面板：
+ * 空输入（或 > 前缀）展示快捷命令（切五套主题、明暗、去漫步、同步书房、打开设置）；
+ * 输入关键词调用 SQLite FTS5 trigram 搜索课程、单讲文稿与个人划线。
+ */
+export function CommandModal() {
+  const open = useAppStore((s) => s.commandOpen);
+  const setOpen = useAppStore((s) => s.setCommandOpen);
+  const navigate = useAppStore((s) => s.navigate);
+  const settings = useAppStore((s) => s.settings);
+  const setTheme = useAppStore((s) => s.setTheme);
+  const setColorMode = useAppStore((s) => s.setColorMode);
+  const refreshLibraryCounts = useAppStore((s) => s.refreshLibraryCounts);
+  const bumpLibrary = useAppStore((s) => s.bumpLibrary);
+  const toast = useAppStore((s) => s.toast);
+
+  const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [results, setResults] = useState<SearchResult | null>(null);
+  const [activeIdx, setActiveIdx] = useState(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const close = () => {
+    setOpen(false);
+    setQuery("");
+    setResults(null);
+    setActiveIdx(0);
+  };
+
+  useEffect(() => {
+    if (open) {
+      setQuery("");
+      setResults(null);
+      setActiveIdx(0);
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  }, [open]);
+
+  const rawTrimmed = query.trim();
+  const isCommandMode = rawTrimmed === "" || rawTrimmed.startsWith(">");
+
+  // 搜索防抖
+  useEffect(() => {
+    if (!open || isCommandMode) {
+      setResults(null);
+      setSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setSearching(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.search(rawTrimmed);
+        if (!cancelled) {
+          setResults(res);
+          setActiveIdx(0);
+        }
+      } catch {
+        if (!cancelled) setResults({ products: [], lessons: [], highlights: [] });
+      } finally {
+        if (!cancelled) setSearching(false);
+      }
+    }, 160);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, rawTrimmed, isCommandMode]);
+
+  const commands = useMemo<ActionEntry[]>(() => {
+    const syncLibrary = async () => {
+      close();
+      toast("正在同步已购书房…");
+      try {
+        await Promise.all([api.library("bauhinia", true), api.library("odob", true), api.library("ebook", true)]);
+        await refreshLibraryCounts();
+        bumpLibrary();
+        toast("已同步全部已购课程、听书与电子书", "success");
+      } catch (e) {
+        toast((e as Error).message || "同步失败", "error");
+      }
+    };
+
+    const base: ActionEntry[] = [
+      {
+        id: "cmd-walk",
+        group: "导航",
+        title: "去随机漫步（一页一遇）",
+        subtitle: "重温划线金句与课程划重点",
+        icon: <Shuffle size={14} />,
+        run: () => {
+          close();
+          navigate({ view: "walk" });
+        },
+      },
+      {
+        id: "cmd-home",
+        group: "导航",
+        title: "继续学习（最近在学）",
+        icon: <Compass size={14} />,
+        run: () => {
+          close();
+          navigate({ view: "home" });
+        },
+      },
+      {
+        id: "cmd-knowledge",
+        group: "导航",
+        title: "打开知识本",
+        subtitle: "筛选划线笔记并导出 Markdown",
+        icon: <Highlighter size={14} />,
+        run: () => {
+          close();
+          navigate({ view: "knowledge" });
+        },
+      },
+      {
+        id: "cmd-stats",
+        group: "导航",
+        title: "查看学习统计",
+        subtitle: "52 周热力图与 24 小时生物钟",
+        icon: <BarChart3 size={14} />,
+        run: () => {
+          close();
+          navigate({ view: "stats" });
+        },
+      },
+      {
+        id: "cmd-sync",
+        group: "动作",
+        title: "同步已购书房",
+        subtitle: "从得到刷新课程、听书与电子书列表",
+        icon: <RefreshCw size={14} />,
+        run: () => void syncLibrary(),
+      },
+      {
+        id: "cmd-settings",
+        group: "动作",
+        title: "打开设置 (⌘,)",
+        subtitle: "外观、排版、AI 伴读与离线任务",
+        icon: <Settings size={14} />,
+        run: () => {
+          close();
+          navigate({ view: "settings" });
+        },
+      },
+      {
+        id: "cmd-mode-toggle",
+        group: "外观",
+        title: settings.colorMode === "dark" ? "切换为浅色模式" : "切换为深色模式",
+        icon: settings.colorMode === "dark" ? <Sun size={14} /> : <Moon size={14} />,
+        run: () => {
+          void setColorMode(settings.colorMode === "dark" ? "light" : "dark");
+          close();
+        },
+      },
+      ...SIP_THEMES.map<ActionEntry>((t) => ({
+        id: `cmd-theme-${t.id}`,
+        group: "五套主题",
+        title: `切换主题：${t.name}`,
+        subtitle: settings.theme === t.id ? `当前使用 · ${t.description}` : t.description,
+        icon: <Palette size={14} />,
+        run: () => {
+          void setTheme(t.id);
+          close();
+        },
+      })),
+    ];
+
+    const filterKw = rawTrimmed.startsWith(">") ? rawTrimmed.slice(1).trim().toLowerCase() : "";
+    if (!filterKw) return base;
+    return base.filter((c) => `${c.title} ${c.subtitle || ""} ${c.group}`.toLowerCase().includes(filterKw));
+  }, [settings.colorMode, settings.theme, rawTrimmed]);
+
+  const entries = useMemo<ActionEntry[]>(() => {
+    if (isCommandMode) return commands;
+    if (!results) return [];
+    const list: ActionEntry[] = [];
+
+    for (const p of results.products || []) {
+      list.push({
+        id: `p-${p.enid}`,
+        group: "课程与书籍",
+        title: p.title,
+        subtitle: `${p.author}${p.category === "ebook" ? " · 电子书" : p.category === "odob" ? " · 听书" : " · 课程"}`,
+        icon: p.category === "ebook" ? <BookOpen size={14} /> : <GraduationCap size={14} />,
+        run: () => {
+          close();
+          if (p.category === "ebook") navigate({ view: "ebookReader", enid: p.enid });
+          else navigate({ view: "course", enid: p.enid });
+        },
+      });
+    }
+
+    for (const l of results.lessons || []) {
+      list.push({
+        id: `l-${l.enid}`,
+        group: "单讲文稿",
+        title: l.title,
+        subtitle: `《${l.productTitle}》`,
+        snippetNode: l.snippet ? renderMarkedSnippet(l.snippet) : undefined,
+        icon: <FileText size={14} />,
+        run: () => {
+          close();
+          navigate({
+            view: "lesson",
+            kind: l.kind,
+            enid: l.enid,
+            productEnid: l.productEnid,
+          });
+        },
+      });
+    }
+
+    for (const h of results.highlights || []) {
+      list.push({
+        id: `h-${h.id}`,
+        group: "划线与笔记",
+        title: h.text,
+        subtitle: `《${h.productTitle} · ${h.lessonTitle}》${h.note ? ` · 想法：${h.note}` : ""}`,
+        icon: <Highlighter size={14} />,
+        run: () => {
+          close();
+          navigate({
+            view: "lesson",
+            kind: h.lessonKind,
+            enid: h.lessonEnid,
+            productEnid: h.productEnid,
+            blockIndex: h.blockIndex,
+            highlightId: h.id,
+          });
+        },
+      });
+    }
+
+    return list;
+  }, [isCommandMode, commands, results, navigate]);
+
+  useEffect(() => {
+    if (activeIdx >= entries.length) setActiveIdx(0);
+  }, [entries.length, activeIdx]);
+
+  if (!open || typeof document === "undefined") return null;
+
+  const grouped = new Map<string, { item: ActionEntry; flatIndex: number }[]>();
+  entries.forEach((item, idx) => {
+    if (!grouped.has(item.group)) grouped.set(item.group, []);
+    grouped.get(item.group)!.push({ item, flatIndex: idx });
+  });
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      data-testid="command-modal"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) close();
+      }}
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 1200,
+        background: "rgba(10, 12, 16, 0.42)",
+        backdropFilter: "blur(3px)",
+        display: "flex",
+        alignItems: "flex-start",
+        justifyContent: "center",
+        paddingTop: "11vh",
+      }}
+    >
+      <div
+        style={{
+          width: 600,
+          maxWidth: "92vw",
+          maxHeight: "74vh",
+          display: "flex",
+          flexDirection: "column",
+          background: "var(--paper)",
+          color: "var(--ink)",
+          border: "1px solid var(--border)",
+          borderRadius: 12,
+          boxShadow: "0 24px 56px rgba(0, 0, 0, 0.25)",
+          overflow: "hidden",
+          animation: "sip-fade-in 120ms ease-out",
+        }}
+      >
+        {/* 搜索输入栏 */}
+        <div
+          style={{
+            height: 48,
+            padding: "0 14px",
+            borderBottom: "1px solid var(--border)",
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            flexShrink: 0,
+          }}
+        >
+          <Search size={16} style={{ color: "var(--muted)", flexShrink: 0 }} />
+          <input
+            ref={inputRef}
+            type="text"
+            data-testid="command-input"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActiveIdx(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                close();
+              } else if (e.key === "ArrowDown") {
+                e.preventDefault();
+                if (entries.length) setActiveIdx((i) => (i + 1) % entries.length);
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                if (entries.length) setActiveIdx((i) => (i - 1 + entries.length) % entries.length);
+              } else if (e.key === "Enter" && entries[activeIdx]) {
+                e.preventDefault();
+                entries[activeIdx].run();
+              }
+            }}
+            placeholder="搜索课程、单讲文稿、划线笔记，或输入 > 筛选命令…"
+            style={{
+              flex: 1,
+              border: "none",
+              outline: "none",
+              background: "transparent",
+              fontSize: 14,
+              color: "var(--ink)",
+            }}
+          />
+          {searching && <Spinner size={14} />}
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              className="sip-btn sip-btn--ghost sip-btn--icon"
+              style={{ width: 24, height: 24 }}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+
+        {/* 列表结果 */}
+        <div style={{ flex: 1, overflowY: "auto", padding: "8px 8px 10px" }}>
+          {entries.length === 0 ? (
+            <div style={{ padding: "32px 16px", textAlign: "center", fontSize: 13, color: "var(--muted)" }}>
+              {searching ? "正在检索本地知识库…" : "未找到匹配结果"}
+            </div>
+          ) : (
+            [...grouped.entries()].map(([groupName, rows]) => (
+              <div key={groupName} style={{ marginBottom: 8 }}>
+                <div
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: "var(--muted)",
+                    padding: "4px 10px",
+                  }}
+                >
+                  {groupName}
+                </div>
+                {rows.map(({ item, flatIndex }) => {
+                  const selected = flatIndex === activeIdx;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onMouseEnter={() => setActiveIdx(flatIndex)}
+                      onClick={item.run}
+                      style={{
+                        width: "100%",
+                        display: "flex",
+                        alignItems: "flex-start",
+                        gap: 10,
+                        padding: "8px 10px",
+                        borderRadius: 8,
+                        background: selected ? "var(--card)" : "transparent",
+                        textAlign: "left",
+                        color: "var(--ink)",
+                      }}
+                    >
+                      <span
+                        style={{
+                          marginTop: 2,
+                          color: selected ? "var(--accent)" : "var(--muted)",
+                          flexShrink: 0,
+                          display: "inline-flex",
+                        }}
+                      >
+                        {item.icon}
+                      </span>
+                      <span style={{ minWidth: 0, flex: 1 }}>
+                        <span
+                          style={{
+                            display: "block",
+                            fontSize: 13,
+                            fontWeight: selected ? 600 : 500,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {item.title}
+                        </span>
+                        {item.subtitle && (
+                          <span
+                            style={{
+                              display: "block",
+                              fontSize: 11.5,
+                              color: "var(--muted)",
+                              marginTop: 1,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {item.subtitle}
+                          </span>
+                        )}
+                        {item.snippetNode && (
+                          <span
+                            style={{
+                              display: "block",
+                              fontSize: 12,
+                              color: "var(--muted)",
+                              marginTop: 3,
+                              lineHeight: 1.45,
+                            }}
+                          >
+                            {item.snippetNode}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))
+          )}
+        </div>
+
+        <div
+          style={{
+            padding: "7px 14px",
+            borderTop: "1px solid var(--border)",
+            background: "var(--list)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            fontSize: 11.5,
+            color: "var(--muted)",
+          }}
+        >
+          <span>↑↓ 选择 · Enter 执行 · Esc 关闭</span>
+          <span>输入 &gt; 切换纯命令模式</span>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
