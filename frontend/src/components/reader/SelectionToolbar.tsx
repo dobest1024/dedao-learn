@@ -10,6 +10,7 @@ import {
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, fmtDuration, type Highlight, type HighlightColor, type LessonDetail } from "../../api/client";
+import { formatShortcut } from "../../utils/platform";
 import { HIGHLIGHT_COLORS } from "./palette";
 import { citation, type Anchor } from "./offsets";
 
@@ -419,7 +420,7 @@ export function SelectionToolbar({
             ref={noteInputRef}
             className="dd-sel-note-input"
             data-testid="sel-note-input"
-            placeholder="写下你的想法（⌘ + Enter 保存）…"
+            placeholder={`写下你的想法（${formatShortcut("Enter")} 保存）…`}
             value={noteDraft}
             onChange={(e) => setNoteDraft(e.target.value)}
             onKeyDown={(e) => {
@@ -435,7 +436,7 @@ export function SelectionToolbar({
                 <Clock size={12} /> 锚定音频 {fmtDuration(capturedAudioTime)}
               </span>
             ) : (
-              <span style={{ fontSize: 11, color: "var(--muted)" }}>⌘ + Enter 快速保存</span>
+              <span style={{ fontSize: 11, color: "var(--muted)" }}>{formatShortcut("Enter")} 快速保存</span>
             )}
             <div style={{ display: "flex", gap: 6 }}>
               <button

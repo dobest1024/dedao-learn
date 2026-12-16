@@ -597,7 +597,7 @@ export function SettingsView() {
                           >
                             {d.title || d.enid}
                           </div>
-                          {d.error && <div style={{ fontSize: 11.5, color: "#B91C1C", marginTop: 2 }}>{d.error}</div>}
+                          {d.error && <div style={{ fontSize: 11.5, color: "var(--danger)", marginTop: 2 }}>{d.error}</div>}
                         </div>
                         <span
                           style={{
@@ -607,7 +607,7 @@ export function SettingsView() {
                               d.status === "done"
                                 ? "var(--accent)"
                                 : d.status === "error"
-                                  ? "#B91C1C"
+                                  ? "var(--danger)"
                                   : "var(--muted)",
                             display: "inline-flex",
                             alignItems: "center",

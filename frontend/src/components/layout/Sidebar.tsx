@@ -22,6 +22,7 @@ import type { Category, ColorMode } from "../../api/client";
 import { detectWailsHost, useAppStore, type RouteView } from "../../stores/app";
 import { useCatalogStore } from "../../stores/catalog";
 import { SIP_LAYOUT, SIP_THEMES } from "../../theme/tokens";
+import { formatShortcut, isMacWails } from "../../utils/platform";
 import { AccountSwitcher } from "../auth/AccountSwitcher";
 import { BrandMark, Popover } from "../common";
 
@@ -40,7 +41,10 @@ export function Sidebar() {
   const catalogProductType = useCatalogStore((s) => s.productType);
   const selectCatalogProductType = useCatalogStore((s) => s.selectProductType);
 
-  const isWails = detectWailsHost();
+  const macTrafficInset = isMacWails(detectWailsHost());
+  const scToggleSidebar = formatShortcut("\\");
+  const scSearch = formatShortcut("K");
+  const scSettings = formatShortcut(",");
 
   const countOf = (cat: Category): number | undefined =>
     loggedIn ? libraryCounts.find((c) => c.category === cat)?.count : undefined;
@@ -320,7 +324,7 @@ export function Sidebar() {
         }}
       >
         <div style={{ width: "100%", display: "flex", flexDirection: "column", alignItems: "center" }}>
-          {/* 48px 顶栏：Wails 下完整让出红绿灯热区；浏览器模式居中放置展开键 */}
+          {/* 48px 顶栏：仅 macOS Wails 下让出左上角红绿灯热区；Windows/浏览器模式居中放置展开键 */}
           <div
             className="sip-topbar wails-drag"
             style={{
@@ -329,10 +333,10 @@ export function Sidebar() {
               padding: 0,
             }}
           >
-            {!isWails && (
+            {!macTrafficInset && (
               <button
                 type="button"
-                title="展开侧栏 (⌘\)"
+                title={`展开侧栏 (${scToggleSidebar})`}
                 data-testid="sidebar-toggle"
                 onClick={toggleSidebar}
                 className="sip-btn sip-btn--ghost sip-btn--icon"
@@ -352,10 +356,10 @@ export function Sidebar() {
               width: "100%",
             }}
           >
-            {isWails && (
+            {macTrafficInset && (
               <button
                 type="button"
-                title="展开侧栏 (⌘\)"
+                title={`展开侧栏 (${scToggleSidebar})`}
                 data-testid="sidebar-toggle"
                 onClick={toggleSidebar}
                 className="sip-btn sip-btn--ghost sip-btn--icon"
@@ -366,7 +370,7 @@ export function Sidebar() {
             )}
             <button
               type="button"
-              title="搜索与命令 (⌘K)"
+              title={`搜索与命令 (${scSearch})`}
               onClick={() => setCommandOpen(true)}
               className="sip-btn sip-btn--ghost sip-btn--icon"
               style={{ width: 36, height: 36, borderRadius: 9 }}
@@ -436,7 +440,7 @@ export function Sidebar() {
           {themePicker}
           <button
             type="button"
-            title="设置 (⌘,)"
+            title={`设置 (${scSettings})`}
             onClick={() => navigate({ view: "settings" })}
             style={{
               width: 34,
@@ -473,11 +477,11 @@ export function Sidebar() {
         userSelect: "none",
       }}
     >
-      {/* 48px 顶栏：Wails 下左留 84px 避让红绿灯 */}
+      {/* 48px 顶栏：仅 macOS Wails 下左留 84px 避让红绿灯 */}
       <div
         className="sip-topbar wails-drag"
         style={{
-          paddingLeft: isWails ? SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT : 14,
+          paddingLeft: macTrafficInset ? SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT : 14,
           paddingRight: 10,
         }}
       >
@@ -498,7 +502,7 @@ export function Sidebar() {
         </div>
         <button
           type="button"
-          title="折叠侧栏 (⌘\)"
+          title={`折叠侧栏 (${scToggleSidebar})`}
           data-testid="sidebar-toggle"
           onClick={toggleSidebar}
           className="sip-btn sip-btn--ghost sip-btn--icon"
@@ -539,7 +543,7 @@ export function Sidebar() {
               opacity: 0.8,
             }}
           >
-            ⌘K
+            {scSearch}
           </kbd>
         </button>
       </div>
@@ -650,7 +654,7 @@ export function Sidebar() {
             {themePicker}
             <button
               type="button"
-              title="搜索与命令 (⌘K)"
+              title={`搜索与命令 (${scSearch})`}
               onClick={() => setCommandOpen(true)}
               className="sip-btn sip-btn--ghost sip-btn--icon"
             >
@@ -660,7 +664,7 @@ export function Sidebar() {
           <button
             type="button"
             data-testid="nav-settings"
-            title="设置 (⌘,)"
+            title={`设置 (${scSettings})`}
             onClick={() => navigate({ view: "settings" })}
             className={`sip-btn sip-btn--ghost ${isView("settings") ? "is-active" : ""}`}
             style={{ gap: 5, padding: "0 8px" }}

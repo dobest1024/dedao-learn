@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Copy, Cpu, KeyRound, RefreshCw, ShieldCheck, Terminal } from "lucide-react";
 import { useAppStore } from "../../stores/app";
 import { Button } from "../common";
@@ -93,10 +93,14 @@ export function SettingsBrainMcpPanel({
   const [rotating, setRotating] = useState(false);
   const [confirmRotate, setConfirmRotate] = useState(false);
 
+  const loadStatusRef = useRef(loadStatus);
+  loadStatusRef.current = loadStatus;
+
   useEffect(() => {
-    if (!loadStatus) return;
+    if (!loadStatusRef.current) return;
     let alive = true;
-    void loadStatus()
+    void loadStatusRef
+      .current()
       .then((res) => {
         if (alive && res) setStatus(res);
       })
@@ -106,7 +110,7 @@ export function SettingsBrainMcpPanel({
     return () => {
       alive = false;
     };
-  }, [loadStatus, toast]);
+  }, [toast]);
 
   const tools = status.tools && status.tools.length > 0 ? status.tools : DEFAULT_BRAIN_MCP_TOOLS;
 

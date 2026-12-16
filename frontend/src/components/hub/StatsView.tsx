@@ -203,8 +203,17 @@ export function StatsView() {
     return weeks;
   }, [stats]);
 
+  const [systemDarkTick, setSystemDarkTick] = useState(0);
+  useEffect(() => {
+    if (settings.colorMode !== "system" || typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => setSystemDarkTick((n) => n + 1);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, [settings.colorMode]);
+
   const persona = personaOf(peakHour);
-  const themeKey = `${settings.theme}-${settings.colorMode}`;
+  const themeKey = `${settings.theme}-${settings.colorMode}-${systemDarkTick}`;
 
   return (
     <div style={{ flex: 1, minWidth: 0, height: "100%", display: "flex", flexDirection: "column", background: "var(--paper)" }}>

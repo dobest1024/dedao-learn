@@ -226,7 +226,7 @@ export function KnowledgeView() {
       a.href = url;
       a.download = `${courseTitle || "dedao-highlights"}.md`;
       a.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast("已导出 Markdown 笔记", "success");
       return;
     }

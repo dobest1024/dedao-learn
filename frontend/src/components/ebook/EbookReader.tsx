@@ -880,10 +880,20 @@ export function EbookReader(props: EbookReaderProps) {
     [pageCursor, pages.length, isEnd, nextIndex, chapterIdx, chapters.length, fetchChunk],
   );
 
-  // 左右方向键翻页（page 模式下）
+  // 左右方向键翻页（page 模式下，输入框/可编辑区域内不拦截）
   useEffect(() => {
     if (prefs.pageMode !== "page") return;
     const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
       if (e.key === "ArrowRight") {
         e.preventDefault();
         void turnPage(1);

@@ -73,7 +73,7 @@ export function AiImageArtifactCard({
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(objUrl);
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
       toast(`已下载 ${filename}`, "success");
     } catch {
       const a = document.createElement("a");

@@ -263,7 +263,7 @@ export function AccountSwitcher({ collapsed = false }: AccountSwitcherProps) {
               variant="ghost"
               size="sm"
               icon={<LogOut size={13} />}
-              style={{ justifyContent: "flex-start", color: "#B91C1C" }}
+              style={{ justifyContent: "flex-start", color: "var(--danger)" }}
               onClick={() => void handleLogout(close)}
             >
               退出当前账号

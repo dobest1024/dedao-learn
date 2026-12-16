@@ -241,17 +241,17 @@ export const READER_FONTS: readonly ReaderFontOption[] = [
   {
     id: "serif",
     name: "思源宋体",
-    family: '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", Georgia, serif',
+    family: '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", "NSimSun", Georgia, serif',
   },
   {
     id: "kai",
     name: "霞鹜文楷",
-    family: '"LXGW WenKai", "Kaiti SC", "STKaiti", "Noto Serif SC", serif',
+    family: '"LXGW WenKai", "Kaiti SC", "STKaiti", "KaiTi", "FangSong", "Noto Serif SC", serif',
   },
   {
     id: "sans",
     name: "苹方黑体",
-    family: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
+    family: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
   },
 ] as const;
 

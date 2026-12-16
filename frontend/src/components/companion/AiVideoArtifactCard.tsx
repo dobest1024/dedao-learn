@@ -12,6 +12,7 @@ import {
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAppStore } from "../../stores/app";
+import { fileManagerName, revealFolderLabel } from "../../utils/platform";
 import { Button } from "../common";
 import {
   formatVideoDuration,
@@ -182,7 +183,7 @@ export function AiVideoArtifactCard({
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(objUrl);
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
       toast(`已导出 ${filename}`, "success");
     } catch {
       const a = document.createElement("a");
@@ -204,7 +205,7 @@ export function AiVideoArtifactCard({
     try {
       await onReveal(target);
     } catch (e) {
-      toast((e as Error).message || "在 Finder 中显示失败", "error");
+      toast((e as Error).message || `${revealFolderLabel()}失败`, "error");
     }
   };
 
@@ -316,7 +317,7 @@ export function AiVideoArtifactCard({
                 onClick={() => void handleReveal()}
               >
                 <FolderOpen size={11} />
-                <span>Finder</span>
+                <span>{fileManagerName()}</span>
               </button>
             ) : null}
           </div>
@@ -396,7 +397,7 @@ export function AiVideoArtifactCard({
                         icon={<FolderOpen size={12} />}
                         onClick={() => void handleReveal()}
                       >
-                        在 Finder 中显示
+                        {revealFolderLabel()}
                       </Button>
                     ) : null}
                     <Button

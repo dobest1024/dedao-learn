@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { BookMarked, Check, FolderSync, Layers, PlugZap, Send } from "lucide-react";
 import { useAppStore } from "../../stores/app";
+import { obsidianVaultPlaceholder } from "../../utils/platform";
 import { Button } from "../common";
 import "./settingsAi.css";
 import "./brainPanels.css";
@@ -79,10 +80,15 @@ export function SettingsIntegrationsPanel({
   const [ankiSyncing, setAnkiSyncing] = useState(false);
   const [ankiFeedback, setAnkiFeedback] = useState<string | null>(null);
 
+  const loadObsidianRef = useRef(loadObsidianConfig);
+  const loadAnkiRef = useRef(loadAnkiConfig);
+  loadObsidianRef.current = loadObsidianConfig;
+  loadAnkiRef.current = loadAnkiConfig;
+
   useEffect(() => {
     let alive = true;
-    if (loadObsidianConfig) {
-      void loadObsidianConfig()
+    if (loadObsidianRef.current) {
+      void loadObsidianRef.current()
         .then((cfg) => {
           if (!alive || !cfg) return;
           setVaultPath(cfg.vaultPath || "");
@@ -91,8 +97,8 @@ export function SettingsIntegrationsPanel({
         })
         .catch(() => {});
     }
-    if (loadAnkiConfig) {
-      void loadAnkiConfig()
+    if (loadAnkiRef.current) {
+      void loadAnkiRef.current()
         .then((cfg) => {
           if (!alive || !cfg) return;
           if (cfg.url) setAnkiUrl(cfg.url);
@@ -103,7 +109,7 @@ export function SettingsIntegrationsPanel({
     return () => {
       alive = false;
     };
-  }, [loadObsidianConfig, loadAnkiConfig]);
+  }, []);
 
   const currentObsidianConfig = (): ObsidianConfig => ({
     vaultPath: vaultPath.trim(),
@@ -231,7 +237,7 @@ export function SettingsIntegrationsPanel({
               className="dd-brain-input dd-brain-input--mono"
               value={vaultPath}
               onChange={(e) => setVaultPath(e.target.value)}
-              placeholder="/Users/you/Documents/ObsidianVault"
+              placeholder={obsidianVaultPlaceholder()}
               data-testid="obsidian-vault-input"
             />
           </label>

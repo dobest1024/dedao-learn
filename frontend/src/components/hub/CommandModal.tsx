@@ -24,6 +24,7 @@ import { api, type CatalogItem, type SearchResult } from "../../api/client";
 import { buildContentRoute, useAppStore } from "../../stores/app";
 import { catalogKindLabel, formatCatalogScale, parseCatalogScore } from "../../stores/catalog";
 import { SIP_THEMES } from "../../theme/tokens";
+import { formatShortcut } from "../../utils/platform";
 import { Spinner } from "../common";
 
 /** 安全渲染含 <mark> 的全文检索摘要，剔除任何其他 HTML 标签以防 XSS */
@@ -226,7 +227,7 @@ export function CommandModal() {
       {
         id: "cmd-settings",
         group: "动作",
-        title: "打开设置 (⌘,)",
+        title: `打开设置 (${formatShortcut(",")})`,
         subtitle: "外观、排版、AI 伴读与离线任务",
         icon: <Settings size={14} />,
         run: () => {

@@ -136,10 +136,11 @@ html[data-theme="celadon-rain"][data-mode="dark"] {
 }
 
 :root {
-  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", sans-serif;
-  --font-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", Georgia, serif;
-  --font-kai: "LXGW WenKai", "Kaiti SC", "STKaiti", "Noto Serif SC", serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+  --font-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", "NSimSun", Georgia, serif;
+  --font-kai: "LXGW WenKai", "Kaiti SC", "STKaiti", "KaiTi", "FangSong", "Noto Serif SC", serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  --danger: #B91C1C;
 
   --topbar-h: 48px;
   --btn-h: 28px;
@@ -163,6 +164,7 @@ html[data-theme="celadon-rain"][data-mode="dark"] {
 }
 
 html[data-mode="dark"] {
+  --danger: #F87171;
   --hl-amber-bg: rgba(245, 158, 11, 0.24);
   --hl-celadon-bg: rgba(69, 189, 170, 0.23);
   --hl-indigo-bg: rgba(96, 165, 250, 0.24);
@@ -251,7 +253,12 @@ a:hover {
   flex-shrink: 0;
 }
 
-/* 细滚动条 */
+/* 细滚动条（兼容 macOS WebKit 与 Windows WebView2/Chromium） */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 28%, transparent) transparent;
+}
+
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;

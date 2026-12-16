@@ -31,6 +31,7 @@ import {
   Zap,
 } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatShortcut } from "../../utils/platform";
 import {
   api,
   apiUrl,
@@ -434,6 +435,10 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   const [runningVideoJob, setRunningVideoJob] = useState<AiVideoJob | null>(null);
   const videoPollTimerRef = useRef<number | null>(null);
   const lastVideoPromptRef = useRef<string>("");
+  const contextKeyRef = useRef<string>(contextKey);
+  contextKeyRef.current = contextKey;
+  const videoPopoverWrapRef = useRef<HTMLDivElement | null>(null);
+  const slashPopoverRef = useRef<HTMLDivElement | null>(null);
 
   // ── 快捷新建笔记与行内编辑状态 ──
   const [quickNoteQuote, setQuickNoteQuote] = useState("");
@@ -445,17 +450,99 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   const [editingNoteDraft, setEditingNoteDraft] = useState("");
   const quickNoteInputRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // 切换单讲或电子书章节时同步缓存
+  // 清理视频轮询定时器
+  const stopVideoPoll = useCallback(() => {
+    if (videoPollTimerRef.current !== null) {
+      window.clearInterval(videoPollTimerRef.current);
+      videoPollTimerRef.current = null;
+    }
+  }, []);
+
+  // 切换单讲或电子书章节时同步缓存并中止旧流/旧视频轮询；卸载时自动取消在途流式请求
   useEffect(() => {
     guideAbortRef.current?.abort();
     chatAbortRef.current?.abort();
+    stopVideoPoll();
+    setRunningVideoJob(null);
     setGuideBusy(false);
     setChatBusy(false);
     setGuideError(null);
     setGuideSavedNote(false);
     setGuideText(contextKey ? guideCache.get(contextKey) || "" : "");
     setTurns(contextKey ? chatCache.get(contextKey) || [] : []);
-  }, [contextKey, isEbook]);
+    return () => {
+      guideAbortRef.current?.abort();
+      chatAbortRef.current?.abort();
+    };
+  }, [contextKey, isEbook, stopVideoPoll]);
+
+  useEffect(() => {
+    return () => stopVideoPoll();
+  }, [stopVideoPoll]);
+
+  // 首次打开视频配置浮层时读取默认视频设置
+  const openVideoPopover = useCallback(() => {
+    setVideoPopoverOpen((v) => !v);
+    if (!videoOptsHydrated) {
+      setVideoOptsHydrated(true);
+      void api
+        .aiVideoConfig()
+        .then((cfg) => {
+          setVideoQuickOpts((prev) => ({
+            ...prev,
+            aspectRatio: cfg.aspectRatio || prev.aspectRatio,
+            durationSec: cfg.durationSec || prev.durationSec,
+            enableTts: typeof cfg.enableTts === "boolean" ? cfg.enableTts : prev.enableTts,
+            showSubtitles:
+              typeof cfg.showSubtitles === "boolean" ? cfg.showSubtitles : prev.showSubtitles,
+            bilingualSubtitles:
+              typeof cfg.bilingualSubtitles === "boolean"
+                ? cfg.bilingualSubtitles
+                : prev.bilingualSubtitles,
+            secondLang: cfg.secondLang || prev.secondLang,
+            strategy: cfg.strategy || prev.strategy,
+          }));
+        })
+        .catch(() => {});
+    }
+  }, [videoOptsHydrated]);
+
+  const scrollChatBottom = useCallback(() => {
+    const doScroll = () => {
+      if (chatListRef.current) {
+        chatListRef.current.scrollTop = chatListRef.current.scrollHeight;
+      }
+    };
+    window.requestAnimationFrame(doScroll);
+    window.setTimeout(doScroll, 180);
+  }, []);
+
+  // 点击外部或按 Esc 关闭视频配置浮层与 /指令 浮层
+  useEffect(() => {
+    if (!videoPopoverOpen && !slashMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (videoPopoverOpen && videoPopoverWrapRef.current && !videoPopoverWrapRef.current.contains(target)) {
+        setVideoPopoverOpen(false);
+      }
+      if (slashMenuOpen && slashPopoverRef.current && !slashPopoverRef.current.contains(target)) {
+        setSlashMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (videoPopoverOpen) setVideoPopoverOpen(false);
+        if (slashMenuOpen) setSlashMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [videoPopoverOpen, slashMenuOpen]);
 
   // 接收来自正文或电子书选文的「问 AI」草稿
   useEffect(() => {
@@ -776,7 +863,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast("已导出 Markdown 笔记", "success");
       return;
     }
@@ -810,55 +897,6 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   };
 
   if (!companionOpen) return null;
-
-  // 清理视频轮询定时器
-  const stopVideoPoll = useCallback(() => {
-    if (videoPollTimerRef.current !== null) {
-      window.clearInterval(videoPollTimerRef.current);
-      videoPollTimerRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    return () => stopVideoPoll();
-  }, [stopVideoPoll]);
-
-  // 首次打开视频配置浮层时读取默认视频设置
-  const openVideoPopover = useCallback(() => {
-    setVideoPopoverOpen((v) => !v);
-    if (!videoOptsHydrated) {
-      setVideoOptsHydrated(true);
-      void api
-        .aiVideoConfig()
-        .then((cfg) => {
-          setVideoQuickOpts((prev) => ({
-            ...prev,
-            aspectRatio: cfg.aspectRatio || prev.aspectRatio,
-            durationSec: cfg.durationSec || prev.durationSec,
-            enableTts: typeof cfg.enableTts === "boolean" ? cfg.enableTts : prev.enableTts,
-            showSubtitles:
-              typeof cfg.showSubtitles === "boolean" ? cfg.showSubtitles : prev.showSubtitles,
-            bilingualSubtitles:
-              typeof cfg.bilingualSubtitles === "boolean"
-                ? cfg.bilingualSubtitles
-                : prev.bilingualSubtitles,
-            secondLang: cfg.secondLang || prev.secondLang,
-            strategy: cfg.strategy || prev.strategy,
-          }));
-        })
-        .catch(() => {});
-    }
-  }, [videoOptsHydrated]);
-
-  const scrollChatBottom = useCallback(() => {
-    const doScroll = () => {
-      if (chatListRef.current) {
-        chatListRef.current.scrollTop = chatListRef.current.scrollHeight;
-      }
-    };
-    window.requestAnimationFrame(doScroll);
-    window.setTimeout(doScroll, 180);
-  }, []);
 
   // ── 1. 生成视觉图解 ──
   const handleGenerateVisualDiagram = async (
@@ -1021,42 +1059,51 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
       setRunningVideoJob(initialJob);
       scrollChatBottom();
 
+      const pollContextKey = contextKey;
       stopVideoPoll();
       videoPollTimerRef.current = window.setInterval(() => {
         void api
           .aiVideoJob(jobId)
           .then((latest) => {
             const norm = normalizeVideoJobUrls(latest);
+            const stillSameLesson = contextKeyRef.current === pollContextKey;
             if (norm.status === "done") {
               stopVideoPoll();
-              setRunningVideoJob(null);
               const botTurn: ChatTurn = {
                 id: `a-vid-${norm.id}`,
                 role: "assistant",
                 content: `已生成讲解视频：《${norm.title}》`,
                 videoArtifact: norm,
               };
-              setTurns((cur) => {
-                const next = [...cur, botTurn];
-                if (contextKey) chatCache.set(contextKey, next);
-                return next;
-              });
+              if (stillSameLesson) {
+                setRunningVideoJob(null);
+                setTurns((cur) => {
+                  const next = [...cur, botTurn];
+                  if (pollContextKey) chatCache.set(pollContextKey, next);
+                  return next;
+                });
+                scrollChatBottom();
+              } else if (pollContextKey) {
+                const prev = chatCache.get(pollContextKey) || [];
+                chatCache.set(pollContextKey, [...prev, botTurn]);
+              }
               toast(`《${norm.title}》讲解视频已生成`, "success");
-              scrollChatBottom();
             } else if (norm.status === "error" || norm.status === "cancelled") {
               stopVideoPoll();
+              if (!stillSameLesson) return;
               if (norm.status === "cancelled") {
                 setRunningVideoJob(null);
               } else {
                 setRunningVideoJob(norm);
                 toast(`视频生成失败：${norm.error || "处理异常"}`, "error");
               }
-            } else {
+            } else if (stillSameLesson) {
               setRunningVideoJob(norm);
             }
           })
           .catch((err) => {
             stopVideoPoll();
+            if (contextKeyRef.current !== pollContextKey) return;
             setRunningVideoJob((prev) =>
               prev
                 ? {
@@ -1372,17 +1419,19 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
             </div>
 
             {videoPopoverOpen ? (
-              <VideoGenPopover
-                options={videoQuickOpts}
-                onChange={(patch) => setVideoQuickOpts((prev) => ({ ...prev, ...patch }))}
-                onGenerate={() => void handleStartVideoGen()}
-                onClose={() => setVideoPopoverOpen(false)}
-                busy={Boolean(
-                  runningVideoJob &&
-                    runningVideoJob.status !== "done" &&
-                    runningVideoJob.status !== "error",
-                )}
-              />
+              <div ref={videoPopoverWrapRef}>
+                <VideoGenPopover
+                  options={videoQuickOpts}
+                  onChange={(patch) => setVideoQuickOpts((prev) => ({ ...prev, ...patch }))}
+                  onGenerate={() => void handleStartVideoGen()}
+                  onClose={() => setVideoPopoverOpen(false)}
+                  busy={Boolean(
+                    runningVideoJob &&
+                      runningVideoJob.status !== "done" &&
+                      runningVideoJob.status !== "error",
+                  )}
+                />
+              </div>
             ) : null}
 
             <div className="dd-chat-compose" style={{ position: "relative" }}>
@@ -1467,6 +1516,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
               {/* / 快捷指令浮层 */}
               {(slashMenuOpen || question.startsWith("/")) && scopedSlashPrompts.length > 0 && (
                 <div
+                  ref={slashPopoverRef}
                   data-testid="companion-slash-popover"
                   style={{
                     position: "absolute",
@@ -1548,7 +1598,12 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                   value={question}
                   onChange={(e) => setQuestion(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
+                    if (
+                      e.key === "Enter" &&
+                      !e.shiftKey &&
+                      !e.nativeEvent.isComposing &&
+                      e.keyCode !== 229
+                    ) {
                       e.preventDefault();
                       void sendChat();
                     }
@@ -1931,8 +1986,8 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                 rows={2}
                 placeholder={
                   isEbook
-                    ? `随手记下读《${itemTitle}》的想法或摘录（⌘+Enter 保存）…`
-                    : "无需先在正文划词，随手记下启发、疑问或行动项（⌘+Enter 保存）…"
+                    ? `随手记下读《${itemTitle}》的想法或摘录（${formatShortcut("Enter")} 保存）…`
+                    : `无需先在正文划词，随手记下启发、疑问或行动项（${formatShortcut("Enter")} 保存）…`
                 }
                 value={quickNoteText}
                 onChange={(e) => setQuickNoteText(e.target.value)}

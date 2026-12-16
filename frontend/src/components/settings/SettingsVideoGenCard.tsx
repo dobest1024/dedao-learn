@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react";
 import { api } from "../../api/client";
 import { useAiStore } from "../../stores/ai";
 import { useAppStore } from "../../stores/app";
+import { localTtsLabel } from "../../utils/platform";
 import { Button } from "../common";
 import {
   DEFAULT_VIDEO_CONFIG,
@@ -297,7 +298,7 @@ export function SettingsVideoGenCard({
             <Volume2 size={13} style={{ color: "var(--accent)" }} />
             配音与双语字幕
           </span>
-          <span className="dd-mg-sublabel">macOS 本地语音合成 · 自动对齐每幕时长</span>
+          <span className="dd-mg-sublabel">{localTtsLabel()} · 自动对齐每幕时长</span>
         </div>
 
         <div className="dd-mg-row" style={{ gap: 8 }}>

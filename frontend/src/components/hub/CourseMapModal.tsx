@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
   CheckCircle2,
@@ -87,14 +87,18 @@ export function CourseMapModal({
   const [loading, setLoading] = useState(false);
   const [expandedClusters, setExpandedClusters] = useState<Record<string, boolean>>({});
 
+  const onGenerateRef = useRef(onGenerate);
+  onGenerateRef.current = onGenerate;
+
   useEffect(() => {
     if (!open) return;
     setData(initialData);
     setGoal(initialData?.goal || "");
-    if (!initialData && onGenerate && courseEnid) {
+    if (!initialData && onGenerateRef.current && courseEnid) {
       let alive = true;
       setLoading(true);
-      void onGenerate(courseEnid, "", false)
+      void onGenerateRef
+        .current(courseEnid, "", false)
         .then((res) => {
           if (alive) setData(res);
         })
@@ -108,7 +112,7 @@ export function CourseMapModal({
         alive = false;
       };
     }
-  }, [open, courseEnid, initialData, onGenerate, toast]);
+  }, [open, courseEnid, initialData, toast]);
 
   const handlePlan = async (customGoal?: string, refresh = true) => {
     if (loading) return;

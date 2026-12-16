@@ -83,6 +83,12 @@ export function WalkView() {
     route.tab === "random" || route.tab === "radio" ? (route.tab as WalkMode) : "fsrs",
   );
 
+  useEffect(() => {
+    if (route.tab === "random" || route.tab === "radio" || route.tab === "fsrs") {
+      setMode(route.tab as WalkMode);
+    }
+  }, [route.tab]);
+
   // ─── FSRS 今日复习状态 ───
   const [dueData, setDueData] = useState<ReviewDueResp | null>(null);
   const [fsrsLoading, setFsrsLoading] = useState(true);
@@ -157,12 +163,9 @@ export function WalkView() {
           setHistory([item]);
           setCursor(0);
         } else {
-          setHistory((prev) => {
-            const trimmed = prev.slice(0, cursor + 1);
-            const next = [...trimmed, item];
-            setCursor(next.length - 1);
-            return next;
-          });
+          const nextIdx = cursor + 1;
+          setHistory((prev) => [...prev.slice(0, nextIdx), item]);
+          setCursor(nextIdx);
         }
       } catch (e) {
         toast((e as Error).message || "抽取漫步内容失败", "error");

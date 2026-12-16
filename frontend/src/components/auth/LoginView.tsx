@@ -3,6 +3,7 @@ import { ArrowLeft, Cookie, QrCode, RefreshCw, ShieldCheck } from "lucide-react"
 import { api, type QrSession } from "../../api/client";
 import { detectWailsHost, useAppStore } from "../../stores/app";
 import { SIP_THEMES } from "../../theme/tokens";
+import { isMacWails } from "../../utils/platform";
 import { BrandMark, Button, Spinner } from "../common";
 
 export interface LoginPanelProps {
@@ -323,7 +324,7 @@ export function LoginView({ inShell = false, sectionLabel = "已购书房" }: Lo
   const setTheme = useAppStore((s) => s.setTheme);
   const navigate = useAppStore((s) => s.navigate);
   const bumpLibrary = useAppStore((s) => s.bumpLibrary);
-  const isWails = detectWailsHost();
+  const macTrafficInset = isMacWails(detectWailsHost());
 
   return (
     <div
@@ -342,7 +343,7 @@ export function LoginView({ inShell = false, sectionLabel = "已购书房" }: Lo
       <header
         className="sip-topbar wails-drag"
         style={{
-          paddingLeft: !inShell && isWails ? 84 : 16,
+          paddingLeft: !inShell && macTrafficInset ? 84 : 16,
           background: inShell ? "var(--paper)" : "var(--list)",
         }}
       >

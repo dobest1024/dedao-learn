@@ -106,9 +106,22 @@ export function FeynmanDrawer({
   const [evaluating, setEvaluating] = useState(false);
   const [addingReview, setAddingReview] = useState(false);
 
+  const resetQuizState = () => {
+    setQuestions([]);
+    setActiveIndex(0);
+    setAnswers({});
+    setEvaluations({});
+    setAddedReview({});
+    setHintOpen({});
+  };
+
   const loadQuestions = async () => {
     if (!onGenerateQuestions || loadingQuestions) return;
     setLoadingQuestions(true);
+    setAnswers({});
+    setEvaluations({});
+    setAddedReview({});
+    setHintOpen({});
     try {
       const res = await onGenerateQuestions();
       const list = Array.isArray(res) ? res : res?.questions ?? [];
@@ -120,6 +133,11 @@ export function FeynmanDrawer({
       setLoadingQuestions(false);
     }
   };
+
+  // 切换讲次时重置旧题与作答记录，避免跨课串题
+  useEffect(() => {
+    resetQuizState();
+  }, [lessonEnid]);
 
   useEffect(() => {
     if (!open) return;
