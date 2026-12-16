@@ -54,12 +54,16 @@ type Server struct {
 	backend     Backend
 	imgCache    *cache.ImageCache
 	downloader  *cache.Downloader
+	prefetch    *ebookPrefetchManager
 	aiSvc       *ai.Service
 	proxyClient *http.Client
 	handler     http.Handler
 
 	qrMu       sync.Mutex
 	qrSessions map[string]qrEntry
+
+	statsHealMu    sync.Mutex
+	statsHealTried map[string]time.Time
 }
 
 type qrEntry struct {
@@ -126,22 +130,27 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	s := &Server{
-		cfg:         cfg,
-		db:          d,
-		ownDB:       ownDB,
-		backend:     cfg.Backend,
-		imgCache:    ic,
-		downloader:  dl,
-		aiSvc:       ai.New(d, cfg.AIHTTP),
-		proxyClient: newSafeProxyClient(cfg.AllowLoopbackUpstreamForTest),
-		qrSessions:  map[string]qrEntry{},
+		cfg:            cfg,
+		db:             d,
+		ownDB:          ownDB,
+		backend:        cfg.Backend,
+		imgCache:       ic,
+		downloader:     dl,
+		prefetch:       newEbookPrefetchManager(),
+		aiSvc:          ai.New(d, cfg.AIHTTP),
+		proxyClient:    newSafeProxyClient(cfg.AllowLoopbackUpstreamForTest),
+		qrSessions:     map[string]qrEntry{},
+		statsHealTried: map[string]time.Time{},
 	}
 	s.handler = s.withSecurity(s.buildMux())
 	return s, nil
 }
 
-// Close 释放后台下载队列与数据库连接。
+// Close 释放后台电子书预取、离线下载队列与数据库连接。
 func (s *Server) Close() error {
+	if s.prefetch != nil {
+		s.prefetch.Close()
+	}
 	if s.downloader != nil {
 		s.downloader.Close()
 	}
@@ -232,6 +241,9 @@ func (s *Server) buildMux() http.Handler {
 	mux.HandleFunc("GET /api/ebook/{enid}/info", s.handleEbookInfo)
 	mux.HandleFunc("GET /api/ebook/{enid}/pages", s.handleEbookPages)
 	mux.HandleFunc("GET /api/ebook/{enid}/notes", s.handleEbookNotes)
+	mux.HandleFunc("POST /api/ebook/{enid}/prefetch", s.handleStartEbookPrefetch)
+	mux.HandleFunc("GET /api/ebook/{enid}/prefetch", s.handleGetEbookPrefetch)
+	mux.HandleFunc("DELETE /api/ebook/{enid}/prefetch", s.handleStopEbookPrefetch)
 
 	// 未知 /api 路由统一返回 JSON 404，其余交给静态前端
 	mux.HandleFunc("/", s.handleStaticOrNotFound)
@@ -1444,11 +1456,95 @@ func (s *Server) handleStudyPulse(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{})
 }
 
+func (s *Server) shouldTryHealProduct(enid string) bool {
+	if enid == "" {
+		return false
+	}
+	now := time.Now()
+	s.statsHealMu.Lock()
+	defer s.statsHealMu.Unlock()
+	if last, ok := s.statsHealTried[enid]; ok && now.Sub(last) < 5*time.Minute {
+		return false
+	}
+	if len(s.statsHealTried) > 512 {
+		s.statsHealTried = map[string]time.Time{}
+	}
+	s.statsHealTried[enid] = now
+	return true
+}
+
+func (s *Server) healTopProductStat(tp *db.TopProductStat) {
+	if tp == nil || tp.Enid == "" {
+		return
+	}
+	needTitle := strings.TrimSpace(tp.Title) == "" || tp.Title == tp.Enid
+	needCover := strings.TrimSpace(tp.Cover) == ""
+	if (needTitle || needCover) && s.backend != nil && s.shouldTryHealProduct(tp.Enid) {
+		applyEbook := func() bool {
+			det, err := s.backend.EbookDetail(tp.Enid)
+			if err != nil || det == nil || strings.TrimSpace(det.Title) == "" {
+				return false
+			}
+			s.upsertEbookProductMeta(tp.Enid, det.Title, det.Author, det.Intro, det.Cover, len(det.Chapters))
+			if det.CanRead && len(det.Chapters) > 0 {
+				s.saveEbookChaptersCache(tp.Enid, det.Chapters)
+			}
+			if ts := s.db.LastPulseTime(tp.Enid); ts > 0 {
+				_ = s.db.TouchProduct(tp.Enid, ts)
+			}
+			tp.Title = strings.TrimSpace(det.Title)
+			if c := strings.TrimSpace(det.Cover); c != "" {
+				tp.Cover = c
+			}
+			tp.Category = "ebook"
+			return true
+		}
+		applyCourse := func() bool {
+			bundle, err := s.backend.Course(tp.Enid, nil)
+			if err != nil || bundle == nil || strings.TrimSpace(bundle.Product.Title) == "" {
+				return false
+			}
+			prod := bundle.Product
+			prod.Enid = tp.Enid
+			_ = s.db.UpsertCatalogProduct(prod)
+			if ts := s.db.LastPulseTime(tp.Enid); ts > 0 {
+				_ = s.db.TouchProduct(tp.Enid, ts)
+			}
+			tp.Title = strings.TrimSpace(prod.Title)
+			if c := strings.TrimSpace(prod.Cover); c != "" {
+				tp.Cover = c
+			}
+			tp.Category = nz(prod.Category, "bauhinia")
+			return true
+		}
+
+		if tp.Modality == "ebook" || tp.Category == "ebook" {
+			if !applyEbook() {
+				applyCourse()
+			}
+		} else {
+			if !applyCourse() {
+				applyEbook()
+			}
+		}
+	}
+	if tp.Category == "" {
+		if tp.Modality == "ebook" {
+			tp.Category = "ebook"
+		} else {
+			tp.Category = "bauhinia"
+		}
+	}
+}
+
 func (s *Server) handleStats(w http.ResponseWriter, _ *http.Request) {
 	st, err := s.db.Stats()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "读取学习统计失败")
 		return
+	}
+	for i := range st.TopProducts {
+		s.healTopProductStat(&st.TopProducts[i])
 	}
 	writeOK(w, st)
 }
@@ -1826,6 +1922,34 @@ func (s *Server) handleReveal(w http.ResponseWriter, r *http.Request) {
 
 // ───────────────────────── 电子书 ─────────────────────────
 
+// upsertEbookProductMeta 保守落盘电子书元数据：未在已购书架的写入 in_library=0 不污染已购列表，已在书架的保持 in_library=1。
+func (s *Server) upsertEbookProductMeta(enid, title, author, intro, cover string, chapterCount int) {
+	enid = strings.TrimSpace(enid)
+	title = strings.TrimSpace(title)
+	if enid == "" {
+		return
+	}
+	if title == "" {
+		if p, err := s.db.GetProduct(enid); err == nil {
+			title = strings.TrimSpace(p.Title)
+		}
+	}
+	if title == "" || title == enid {
+		return
+	}
+	_ = s.db.UpsertCatalogProduct(db.Product{
+		Enid:         enid,
+		Category:     "ebook",
+		Kind:         "ebook",
+		Title:        title,
+		Author:       strings.TrimSpace(author),
+		Intro:        strings.TrimSpace(intro),
+		Cover:        strings.TrimSpace(cover),
+		TotalCount:   chapterCount,
+		PublishCount: chapterCount,
+	})
+}
+
 func (s *Server) handleEbookDetail(w http.ResponseWriter, r *http.Request) {
 	enid := strings.TrimSpace(r.PathValue("enid"))
 	if enid == "" {
@@ -1846,6 +1970,10 @@ func (s *Server) handleEbookDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	if det.Comments == nil {
 		det.Comments = []EbookReview{}
+	}
+	s.upsertEbookProductMeta(enid, det.Title, det.Author, det.Intro, det.Cover, len(det.Chapters))
+	if det.CanRead && len(det.Chapters) > 0 {
+		s.saveEbookChaptersCache(enid, det.Chapters)
 	}
 	writeOK(w, det)
 }
@@ -1868,6 +1996,39 @@ func (s *Server) handleEbookInfo(w http.ResponseWriter, r *http.Request) {
 	if info.Chapters == nil {
 		info.Chapters = []EbookChapter{}
 	}
+	var intro string
+	if local, lErr := s.db.GetProduct(enid); lErr == nil {
+		if strings.TrimSpace(info.Title) == "" && local.Title != enid {
+			info.Title = local.Title
+		}
+		if strings.TrimSpace(info.Author) == "" {
+			info.Author = local.Author
+		}
+		if strings.TrimSpace(info.Cover) == "" {
+			info.Cover = local.Cover
+		}
+		intro = local.Intro
+	}
+	if strings.TrimSpace(info.Title) == "" || strings.TrimSpace(info.Cover) == "" {
+		if det, dErr := s.backend.EbookDetail(enid); dErr == nil && det != nil {
+			if strings.TrimSpace(info.Title) == "" {
+				info.Title = strings.TrimSpace(det.Title)
+			}
+			if strings.TrimSpace(info.Author) == "" {
+				info.Author = strings.TrimSpace(det.Author)
+			}
+			if strings.TrimSpace(info.Cover) == "" {
+				info.Cover = strings.TrimSpace(det.Cover)
+			}
+			if intro == "" {
+				intro = strings.TrimSpace(det.Intro)
+			}
+		}
+	}
+	s.upsertEbookProductMeta(enid, info.Title, info.Author, intro, info.Cover, len(info.Chapters))
+	if len(info.Chapters) > 0 {
+		s.saveEbookChaptersCache(enid, info.Chapters)
+	}
 	_ = s.db.TouchProduct(enid, time.Now().Unix())
 	writeOK(w, info)
 }
@@ -1884,29 +2045,9 @@ func (s *Server) handleEbookPages(w http.ResponseWriter, r *http.Request) {
 	if index < 0 {
 		index = 0
 	}
-	width, _ := strconv.Atoi(q.Get("w"))
-	height, _ := strconv.Atoi(q.Get("h"))
-	if width <= 0 {
-		width = 720
-	}
-	if height <= 0 {
-		height = 960
-	}
-	fsVal, _ := strconv.Atoi(q.Get("fs"))
-	if fsVal <= 0 {
-		fsVal = 16
-	}
-	flVal, _ := strconv.ParseFloat(q.Get("fl"), 64)
-	if flVal <= 0 {
-		flVal = 2
-	}
-	ff := strings.TrimSpace(q.Get("ff"))
-	if ff == "" {
-		ff = "pingfang"
-	}
-	// v2 升级：修复窄插图页 SVG 包围盒宽度被截断的问题，避免命中旧版偏小 width 缓存
-	layoutKey := fmt.Sprintf("v2:w=%d&h=%d&fs=%d&fl=%g&ff=%s", width, height, fsVal, flVal, ff)
-	minPageW := float64(width)
+	layout, layoutKey := parseEbookLayoutFromQuery(r)
+	minPageW := float64(layout.Width)
+	onlyCached := q.Get("onlyCached") == "1"
 
 	type ebookPagesResp struct {
 		Pages     []EbookPage `json:"pages"`
@@ -1922,13 +2063,14 @@ func (s *Server) handleEbookPages(w http.ResponseWriter, r *http.Request) {
 				chunk.Pages = []EbookPage{}
 			}
 			clampEbookPagesMinWidth(chunk.Pages, minPageW)
+			isEnd := chunk.IsEnd || len(chunk.Pages) == 0
 			next := chunk.NextIndex
 			if next <= index {
 				next = index + len(chunk.Pages)
 			}
 			writeOK(w, ebookPagesResp{
 				Pages:     chunk.Pages,
-				IsEnd:     chunk.IsEnd,
+				IsEnd:     isEnd,
 				NextIndex: next,
 				Cached:    true,
 			})
@@ -1936,36 +2078,35 @@ func (s *Server) handleEbookPages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if onlyCached {
+		writeOK(w, ebookPagesResp{
+			Pages:     []EbookPage{},
+			IsEnd:     false,
+			NextIndex: index,
+			Cached:    false,
+		})
+		return
+	}
+
 	if s.backend == nil {
 		s.writeBackendErr(w, ErrNotLoggedIn)
 		return
 	}
-	chunk, err := s.backend.EbookPages(enid, chapterID, index, EbookLayout{
-		Width:      width,
-		Height:     height,
-		FontSize:   fsVal,
-		LineHeight: flVal,
-		FontFamily: ff,
-	})
+
+	// 前台主动拉取未缓存书页：标记飞行中，后台静默预取立即礼让
+	s.prefetch.beginForeground()
+	defer s.prefetch.endForeground()
+
+	chunk, cached, err := s.fetchAndCacheEbookChunk(enid, chapterID, index, layout, layoutKey)
 	if err != nil {
 		s.writeBackendErr(w, err)
 		return
-	}
-	if chunk.Pages == nil {
-		chunk.Pages = []EbookPage{}
-	}
-	clampEbookPagesMinWidth(chunk.Pages, minPageW)
-	if chunk.NextIndex <= index {
-		chunk.NextIndex = index + len(chunk.Pages)
-	}
-	if b, err := json.Marshal(chunk); err == nil {
-		_ = s.db.PutEbookChunk(enid, chapterID, index, layoutKey, string(b))
 	}
 	writeOK(w, ebookPagesResp{
 		Pages:     chunk.Pages,
 		IsEnd:     chunk.IsEnd,
 		NextIndex: chunk.NextIndex,
-		Cached:    false,
+		Cached:    cached,
 	})
 }
 

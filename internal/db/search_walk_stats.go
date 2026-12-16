@@ -366,12 +366,14 @@ type ModalityStats struct {
 	Ebook  int `json:"ebook"`
 }
 
-// TopProductStat 学习时长 Top 课程。
+// TopProductStat 学习时长 Top 课程与书籍。
 type TopProductStat struct {
-	Enid    string `json:"enid"`
-	Title   string `json:"title"`
-	Cover   string `json:"cover"`
-	Seconds int    `json:"seconds"`
+	Enid     string `json:"enid"`
+	Title    string `json:"title"`
+	Cover    string `json:"cover"`
+	Seconds  int    `json:"seconds"`
+	Category string `json:"category"`
+	Modality string `json:"modality,omitempty"`
 }
 
 // Stats 学习统计全量结构（CONTRACT §4）。
@@ -408,6 +410,16 @@ func (d *DB) RecordPulse(productEnid, lessonEnid, modality string, seconds int) 
 		_, _ = d.sql.Exec(`UPDATE products SET last_studied_at=MAX(last_studied_at,?) WHERE enid=?`, ts, productEnid)
 	}
 	return nil
+}
+
+// LastPulseTime 返回某产品在 study_pulses 中最近一次学习脉冲的 Unix 秒时间戳（无记录返回 0）。
+func (d *DB) LastPulseTime(productEnid string) int64 {
+	if strings.TrimSpace(productEnid) == "" {
+		return 0
+	}
+	var ts int64
+	_ = d.sql.QueryRow(`SELECT COALESCE(MAX(created_at), 0) FROM study_pulses WHERE product_enid=?`, productEnid).Scan(&ts)
+	return ts
 }
 
 // Stats 计算近 364 天热力图、24 小时生物钟、连续天数与 Top 课程。
@@ -488,8 +500,21 @@ func (d *DB) Stats() (Stats, error) {
 		rows.Close()
 	}
 
-	// Top 课程
-	if rows, err := d.sql.Query(`SELECT sp.product_enid, COALESCE(p.title, sp.product_enid), COALESCE(p.cover_url, ''), SUM(sp.seconds) AS total
+	// Top 课程与书籍
+	if rows, err := d.sql.Query(`SELECT
+    sp.product_enid,
+    COALESCE(NULLIF(TRIM(p.title), ''), sp.product_enid),
+    COALESCE(TRIM(p.cover_url), ''),
+    SUM(sp.seconds) AS total,
+    COALESCE(NULLIF(TRIM(p.category), ''), ''),
+    COALESCE((
+        SELECT sp2.modality
+        FROM study_pulses sp2
+        WHERE sp2.product_enid = sp.product_enid
+        GROUP BY sp2.modality
+        ORDER BY SUM(sp2.seconds) DESC, MAX(sp2.created_at) DESC
+        LIMIT 1
+    ), '')
 FROM study_pulses sp
 LEFT JOIN products p ON p.enid = sp.product_enid
 WHERE sp.product_enid <> ''
@@ -498,7 +523,10 @@ ORDER BY total DESC
 LIMIT 10`); err == nil {
 		for rows.Next() {
 			var tp TopProductStat
-			if err := rows.Scan(&tp.Enid, &tp.Title, &tp.Cover, &tp.Seconds); err == nil {
+			if err := rows.Scan(&tp.Enid, &tp.Title, &tp.Cover, &tp.Seconds, &tp.Category, &tp.Modality); err == nil {
+				if tp.Category == "" && tp.Modality == "ebook" {
+					tp.Category = "ebook"
+				}
 				s.TopProducts = append(s.TopProducts, tp)
 			}
 		}

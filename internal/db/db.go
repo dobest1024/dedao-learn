@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -64,6 +65,10 @@ func (d *DB) migrate() error {
 	for _, alter := range []string{
 		`ALTER TABLE products ADD COLUMN in_library INTEGER NOT NULL DEFAULT 1`,
 		`ALTER TABLE articles ADD COLUMN is_free_try INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE ebook_chunks ADD COLUMN page_count INTEGER NOT NULL DEFAULT -1`,
+		`ALTER TABLE ebook_chunks ADD COLUMN next_idx INTEGER NOT NULL DEFAULT -1`,
+		`ALTER TABLE ebook_chunks ADD COLUMN is_end INTEGER NOT NULL DEFAULT -1`,
+		`CREATE INDEX IF NOT EXISTS idx_ebook_chunks_book_layout ON ebook_chunks(enid, layout)`,
 	} {
 		if _, err := d.sql.ExecContext(ctx, alter); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 			return fmt.Errorf("%w: %s", err, alter)
@@ -142,6 +147,33 @@ func (d *DB) SetAICache(key, content string) error {
 
 // ---------- ebook chunks ----------
 
+// EbookChunkMeta 电子书已缓存分片的轻量元数据（不读取大体量 SVG 文本）。
+type EbookChunkMeta struct {
+	ChapterID string
+	Index     int
+	PageCount int
+	NextIndex int
+	IsEnd     bool
+}
+
+func extractEbookChunkMeta(idx int, data string) (pageCount, nextIdx, isEndInt int) {
+	var raw struct {
+		Pages     []json.RawMessage `json:"pages"`
+		IsEnd     bool              `json:"isEnd"`
+		NextIndex int               `json:"nextIndex"`
+	}
+	if err := json.Unmarshal([]byte(data), &raw); err != nil {
+		return -1, -1, -1
+	}
+	pageCount = len(raw.Pages)
+	nextIdx = raw.NextIndex
+	if nextIdx <= idx {
+		nextIdx = idx + pageCount
+	}
+	isEndInt = b2i(raw.IsEnd || pageCount == 0)
+	return pageCount, nextIdx, isEndInt
+}
+
 // GetEbookChunk 读取电子书分片缓存（JSON）。
 func (d *DB) GetEbookChunk(enid, chapterID string, idx int, layout string) (string, bool, error) {
 	var v string
@@ -152,11 +184,49 @@ func (d *DB) GetEbookChunk(enid, chapterID string, idx int, layout string) (stri
 	return v, err == nil, err
 }
 
-// PutEbookChunk 写入电子书分片缓存。
+// PutEbookChunk 写入电子书分片缓存（同时提取轻量分页链元数据供后台 0ms 跳章使用）。
 func (d *DB) PutEbookChunk(enid, chapterID string, idx int, layout, data string) error {
-	_, err := d.sql.Exec(`INSERT INTO ebook_chunks(enid,chapter_id,idx,layout,data,created_at) VALUES(?,?,?,?,?,?)
-ON CONFLICT(enid,chapter_id,idx,layout) DO UPDATE SET data=excluded.data, created_at=excluded.created_at`, enid, chapterID, idx, layout, data, d.now().Unix())
+	pc, ni, ie := extractEbookChunkMeta(idx, data)
+	_, err := d.sql.Exec(`INSERT INTO ebook_chunks(enid,chapter_id,idx,layout,data,page_count,next_idx,is_end,created_at) VALUES(?,?,?,?,?,?,?,?,?)
+ON CONFLICT(enid,chapter_id,idx,layout) DO UPDATE SET data=excluded.data, page_count=excluded.page_count, next_idx=excluded.next_idx, is_end=excluded.is_end, created_at=excluded.created_at`,
+		enid, chapterID, idx, layout, data, pc, ni, ie, d.now().Unix())
 	return err
+}
+
+// ListEbookChunkMetas 列出某本书在特定版式下已缓存的全部分片链元数据（零 SVG 内存开销）。
+func (d *DB) ListEbookChunkMetas(enid, layout string) ([]EbookChunkMeta, error) {
+	rows, err := d.sql.Query(`SELECT chapter_id, idx, page_count, next_idx, is_end,
+CASE WHEN page_count < 0 THEN data ELSE '' END
+FROM ebook_chunks
+WHERE enid=? AND layout=?
+ORDER BY chapter_id ASC, idx ASC`, enid, layout)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EbookChunkMeta
+	for rows.Next() {
+		var m EbookChunkMeta
+		var pc, ni, ie int
+		var legacyData string
+		if err := rows.Scan(&m.ChapterID, &m.Index, &pc, &ni, &ie, &legacyData); err != nil {
+			return nil, err
+		}
+		if pc < 0 && legacyData != "" {
+			pc, ni, ie = extractEbookChunkMeta(m.Index, legacyData)
+		}
+		if pc < 0 {
+			pc = 0
+		}
+		if ni <= m.Index {
+			ni = m.Index + pc
+		}
+		m.PageCount = pc
+		m.NextIndex = ni
+		m.IsEnd = ie == 1
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 // ---------- downloads ----------

@@ -144,7 +144,7 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 - `GET /api/walk?filter=all|highlight|note|elite` → `{kind:"highlight"|"elite", highlight?: Highlight, elite?: {text, lessonEnid, lessonKind, lessonTitle, productEnid, productTitle, author}}` 或 data=null（无内容）
 - `GET /api/search?q=` → `{products:[Product], lessons:[{enid, kind, title, productEnid, productTitle, snippet}], highlights:[Highlight]}`；snippet 用 `<mark>` 标记命中
 - `POST /api/study/pulse` `{productEnid, lessonEnid, modality:"read"|"listen"|"ebook", seconds}` → `{}`
-- `GET /api/stats` → `{totalSeconds, todaySeconds, streakDays, activeDays, lessonsRead, highlightCount, days:[{date:"YYYY-MM-DD", seconds}](近 364 天), hours:[24 个 seconds], modalities:{read, listen, ebook}, topProducts:[{enid, title, cover, seconds}]}`
+- `GET /api/stats` → `{totalSeconds, todaySeconds, streakDays, activeDays, lessonsRead, highlightCount, days:[{date:"YYYY-MM-DD", seconds}](近 364 天), hours:[24 个 seconds], modalities:{read, listen, ebook}, topProducts:[{enid, title, cover, seconds, category:"bauhinia"|"odob"|"ebook", modality?:"read"|"listen"|"ebook"}]}`（若历史孤立 `study_pulses` 在 `products` 表缺少书名或封面，自动只读回填并保守落盘 `in_library=0`，已购保持 `in_library=1`）
 
 **设置、本机 AI Agent、多模型路由与知识卡片**
 - `GET /api/settings` → `{theme, colorMode, readerFont, readerFontSize, readerLineHeight, readerWidth, ai:{baseUrl, model, hasKey}}`；`PUT /api/settings` 同结构，`ai.apiKey` 可写（读时永不返回，且与多模型路由表双向同步）
@@ -163,16 +163,19 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 **海报**
 - `POST /api/posters` `{dataUri, name?}` → `{path}`；`POST /api/posters/clipboard` `{dataUri}` → `{}`（macOS `osascript` 写剪贴板，前端 Clipboard API 失败时兜底）；`POST /api/reveal` `{path}`（只允许数据目录内路径，`open -R`）
 
-**电子书（支持免登录公开详情与书评）**
-- `GET /api/ebook/{enid}/detail` → `{enid, title, author, cover, intro, score, doubanScore?, publisher, publishTime, wordCount, priceDesc, isVip, isBuy, canTrialRead, canRead, chapters:[{chapterId, title, index}], comments:[{id, author, avatar, score, title?, content, likes, createTime}]}`（未登录或无 `read/token` 时 `canRead:false`，`chapters` 回退公开 `catalog_list` 目录预览而不阻塞展示）
-- `GET /api/ebook/{enid}/info` → `{title, author, cover, chapters:[{chapterId, title, index}]}`
-- `GET /api/ebook/{enid}/pages?chapterId=&index=0&w=&h=&fs=16&fl=2&ff=pingfang` → `{pages:[{svg, width, height}], isEnd, nextIndex, cached}`（结果按版式缓存进 SQLite）
+**电子书（支持免登录公开详情、书评与后台静默全书环形缓存）**
+- `GET /api/ebook/{enid}/detail` → `{enid, title, author, cover, intro, score, doubanScore?, publisher, publishTime, wordCount, priceDesc, isVip, isBuy, canTrialRead, canRead, chapters:[{chapterId, title, index}], comments:[{id, author, avatar, score, title?, content, likes, createTime}]}`（未登录或无 `read/token` 时 `canRead:false`，`chapters` 回退公开 `catalog_list` 目录预览而不阻塞展示；同步落盘 `products` 元数据）
+- `GET /api/ebook/{enid}/info` → `{title, author, cover, chapters:[{chapterId, title, index}]}`（同步落盘 `products` 元数据并更新 `last_studied_at`）
+- `GET /api/ebook/{enid}/pages?chapterId=&index=0&w=&h=&fs=16&fl=2&ff=pingfang&onlyCached=0|1` → `{pages:[{svg, width, height}], isEnd, nextIndex, cached}`（结果按版式缓存进 SQLite；`onlyCached=1` 时仅查本地 SQLite 绝不请求上游；前台未命中请求优先抢占令牌桶）
 - `GET /api/ebook/{enid}/notes` → `[{text, note, chapterTitle, createTime}]`（未登录或无权限时优雅降级返回 `[]`）
+- `POST /api/ebook/{enid}/prefetch` `{startChapterIndex, w, h, fs, fl, ff, chapters?:EbookChapter[]}` → `EbookPrefetchStatus`（全局单实例后台静默缓存，严格走 `0.2 req/s` 令牌桶并礼让前台请求；按 `K(剩余分片) -> K+1..N-1 -> 0..K-1` 环形顺序预取，已缓存分片/章节 0 次网络请求跳过；同版式切章动态重定向游标，换书或改版式自动取消旧任务；遇 `401/403/429/496` 立即熔断 `status:"paused"`）
+- `GET /api/ebook/{enid}/prefetch?w=&h=&fs=&fl=&ff=` → `EbookPrefetchStatus = {enid, layoutKey, status:"idle"|"running"|"done"|"paused", cachedChapters, totalChapters, cachedPages, currentChapterIndex, doneChapterIds:string[], error?}`（无活跃 goroutine 时亦由 SQLite `ebook_chunks` 实时计算当前版式缓存进度，已全书缓存直接返回 `status:"done"`）
+- `DELETE /api/ebook/{enid}/prefetch` → `{stopped:bool}`（停止当前后台预取任务）
 
 ## 5. 前端约定（shell 与 reader 共用）
 
-- `src/api/client.ts`（shell 维护）：导出全部类型（与 §4 同名：`Product, Lesson, LessonDetail, Block, Run, Highlight, Comment, Stats, Settings, EbookPage ...`）和 `api` 对象，方法名：
-  `api.appInfo, me, accounts, createQr, pollQr, loginCookie, localSessions, importSession, switchAccount, logout, libraryCounts, library, patchProduct, recent, course, lesson, comments, saveProgress, downloadLesson, downloads, highlights, createHighlight, updateHighlight, deleteHighlight, exportMarkdownUrl, walk, search, pulse, stats, settings, saveSettings, savePoster, posterToClipboard, reveal, ebookInfo, ebookPages, ebookNotes`，以及 `streamSSE(path, body, onDelta, signal)`、`imgUrl(u)`。
+- `src/api/client.ts`（shell 维护）：导出全部类型（与 §4 同名：`Product, Lesson, LessonDetail, Block, Run, Highlight, Comment, Stats, Settings, EbookPage, EbookPrefetchStatus ...`）和 `api` 对象，方法名：
+  `api.appInfo, me, accounts, createQr, pollQr, loginCookie, localSessions, importSession, switchAccount, logout, libraryCounts, library, patchProduct, recent, course, lesson, comments, saveProgress, downloadLesson, downloads, highlights, createHighlight, updateHighlight, deleteHighlight, exportMarkdownUrl, walk, search, pulse, stats, settings, saveSettings, savePoster, posterToClipboard, reveal, ebookDetail, ebookInfo, ebookPages, ebookNotes, startEbookPrefetch, ebookPrefetchStatus, stopEbookPrefetch`，以及 `streamSSE(path, body, onDelta, signal)`、`imgUrl(u)`。
 - `src/stores/app.ts`（shell 维护，zustand）：`route`（`{view:"home"|"library"|"course"|"lesson"|"walk"|"knowledge"|"stats"|"ebook"|"ebookReader"|"settings", ...params}`）、`navigate(route)`、`settings`、`user`、`sidebarCollapsed`、`companionOpen`、`toast(msg, kind)`。
 - `src/stores/player.ts`（reader 维护）：全局播放器状态（当前 lesson、queue、rate、currentTime），供 shell 底栏显示迷你播放条。
 - 主题：`src/theme/tokens.ts`（shell）照搬 `example/sip/src/utils/tokens.ts` 五套四字主题，注入 CSS 变量 `--paper --list --card --border --ink --muted --accent --accent-dot --btn-bg --btn-fg`，`<html data-theme data-mode>`。组件只用变量，不写死颜色（海报除外）。

@@ -97,6 +97,45 @@ func (r *requestLimiter) getToken() time.Duration {
 	return jitter
 }
 
+func (r *requestLimiter) peekWait() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	now := time.Now()
+	elapsed := now.Sub(r.lastRefillTime).Seconds()
+	newTokens := int(elapsed * r.refillRate)
+
+	if r.tokens+newTokens >= 1 {
+		return 0
+	}
+	need := 1 - r.tokens
+	due := r.lastRefillTime.Add(time.Duration(float64(need) / r.refillRate * float64(time.Second)))
+	wait := due.Sub(now)
+	if wait < 0 {
+		return 0
+	}
+	return wait
+}
+
+// EbookNextSlotWait 仅窥探距离下一个电子书 get_pages 令牌可用还需等待多久（不消耗令牌），
+// 供后台静默预取器在 select 中可取消地等待，并把下一个可用令牌优先让给前台阅读请求。
+func EbookNextSlotWait() time.Duration {
+	var wait time.Duration
+	antispiderMu.Lock()
+	if antispiderCooldown {
+		cooldownDur := time.Duration(ebookCooldownSec) * time.Second
+		if rem := cooldownDur - time.Since(lastEbookReqTime); rem > 0 {
+			wait = rem
+		}
+	}
+	antispiderMu.Unlock()
+
+	if lw := globalEbookLimiter.peekWait(); lw > wait {
+		wait = lw
+	}
+	return wait
+}
+
 var (
 	antispiderMu        sync.Mutex
 	lastEbookReqTime    time.Time

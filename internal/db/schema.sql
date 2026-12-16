@@ -123,9 +123,13 @@ CREATE TABLE IF NOT EXISTS ebook_chunks (
     idx INTEGER NOT NULL,
     layout TEXT NOT NULL,
     data TEXT NOT NULL,
+    page_count INTEGER NOT NULL DEFAULT -1,
+    next_idx INTEGER NOT NULL DEFAULT -1,
+    is_end INTEGER NOT NULL DEFAULT -1,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (enid, chapter_id, idx, layout)
 );
+CREATE INDEX IF NOT EXISTS idx_ebook_chunks_book_layout ON ebook_chunks(enid, layout);
 
 CREATE TABLE IF NOT EXISTS downloads (
     kind TEXT NOT NULL,

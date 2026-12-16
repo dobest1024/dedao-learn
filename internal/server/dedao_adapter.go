@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"dedao-learn/internal/config"
 	"dedao-learn/internal/db"
@@ -1194,6 +1195,11 @@ func (b *DedaoBackend) EbookInfo(enid string) (*EbookInfo, error) {
 		Cover:    det.Cover,
 		Chapters: chapters,
 	}, nil
+}
+
+// EbookRateWait 返回距离下一个电子书分页限流槽位的等待时长（不预占令牌，供后台静默预取可取消等待与礼让前台）。
+func (b *DedaoBackend) EbookRateWait() time.Duration {
+	return dedao.EbookNextSlotWait()
 }
 
 // EbookPages 按版式获取电子书分页 SVG（底层由 dedao 客户端执行 0.2 req/s 令牌桶限流与 AES 解密）。

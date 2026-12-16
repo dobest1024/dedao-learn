@@ -116,6 +116,7 @@ func (d *DB) UpsertProduct(p Product) error {
 	_, err := d.sql.Exec(`INSERT INTO products(enid,category,kind,alias_id,class_id,title,author,intro,cover_url,total_count,publish_count,progress,is_finished,remote_group,in_library,updated_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)
 ON CONFLICT(enid) DO UPDATE SET
+ category=CASE WHEN excluded.category<>'' THEN excluded.category ELSE products.category END,
  kind=CASE WHEN excluded.kind<>'' THEN excluded.kind ELSE products.kind END,
  alias_id=CASE WHEN excluded.alias_id<>'' THEN excluded.alias_id ELSE products.alias_id END,
  title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE products.title END,
@@ -128,6 +129,9 @@ ON CONFLICT(enid) DO UPDATE SET
  in_library=1,
  updated_at=excluded.updated_at`,
 		p.Enid, nz(p.Category, "bauhinia"), nz(p.Kind, "course"), p.AliasID, p.ClassID, p.Title, p.Author, p.Intro, p.Cover, p.TotalCount, p.PublishCount, p.Progress, b2i(p.IsFinished), p.RemoteGroup, d.now().Unix())
+	if err == nil && strings.TrimSpace(p.Title) != "" {
+		_ = indexDoc(d.sql, "product", p.Enid, p.Enid, p.Title, p.Author+" "+p.Intro)
+	}
 	return err
 }
 
@@ -136,6 +140,7 @@ func (d *DB) UpsertCatalogProduct(p Product) error {
 	_, err := d.sql.Exec(`INSERT INTO products(enid,category,kind,alias_id,class_id,title,author,intro,cover_url,total_count,publish_count,progress,is_finished,remote_group,in_library,updated_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)
 ON CONFLICT(enid) DO UPDATE SET
+ category=CASE WHEN excluded.category<>'' THEN excluded.category ELSE products.category END,
  kind=CASE WHEN excluded.kind<>'' THEN excluded.kind ELSE products.kind END,
  alias_id=CASE WHEN excluded.alias_id<>'' THEN excluded.alias_id ELSE products.alias_id END,
  title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE products.title END,
@@ -147,6 +152,9 @@ ON CONFLICT(enid) DO UPDATE SET
  publish_count=CASE WHEN excluded.publish_count<>0 THEN excluded.publish_count ELSE products.publish_count END,
  updated_at=excluded.updated_at`,
 		p.Enid, nz(p.Category, "bauhinia"), nz(p.Kind, "course"), p.AliasID, p.ClassID, p.Title, p.Author, p.Intro, p.Cover, p.TotalCount, p.PublishCount, p.Progress, b2i(p.IsFinished), p.RemoteGroup, d.now().Unix())
+	if err == nil && strings.TrimSpace(p.Title) != "" {
+		_ = indexDoc(d.sql, "product", p.Enid, p.Enid, p.Title, p.Author+" "+p.Intro)
+	}
 	return err
 }
 
