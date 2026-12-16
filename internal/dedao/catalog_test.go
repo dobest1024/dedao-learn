@@ -419,7 +419,7 @@ func TestOdobAudioDetailDualIDAndEbookComments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EbookComments: %v", err)
 	}
-	if len(cp.List) != 1 || cp.List[0].Score != "5" || !strings.Contains(cp.List[0].Content, "【别再用意志力打仗了】温和而务实的神经可塑性指南。") {
+	if len(cp.List) != 1 || cp.List[0].Score != "5" || cp.List[0].Title != "别再用意志力打仗了" || cp.List[0].Content != "温和而务实的神经可塑性指南。" {
 		t.Fatalf("unexpected EbookComments: %+v", cp)
 	}
 }

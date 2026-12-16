@@ -407,10 +407,9 @@ func (c *Client) EbookComments(enid string, page, limit int) (*EbookCommentPage,
 		}
 		noteTitle := strings.TrimSpace(rc.NoteTitle)
 		content := body
-		if noteTitle != "" && body != "" && !strings.HasPrefix(body, noteTitle) {
-			content = "【" + noteTitle + "】" + body
-		} else if content == "" {
+		if content == "" {
 			content = noteTitle
+			noteTitle = ""
 		}
 		if content == "" {
 			continue
