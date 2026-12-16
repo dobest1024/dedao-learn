@@ -198,40 +198,72 @@ type EbookCatalog struct {
 	PlayOrder int    `json:"playOrder"`
 }
 
+// EbookPress 表示电子书出版社信息。
+type EbookPress struct {
+	Name  string `json:"name"`
+	Brief string `json:"brief"`
+}
+
 // EbookDetail 表示电子书详情（见 CONTRACT §3/§4）。
 type EbookDetail struct {
-	ID             int            `json:"id"`
-	Enid           string         `json:"enid"`
-	Title          string         `json:"title"`
-	OperatingTitle string         `json:"operatingTitle,omitempty"`
-	Author         string         `json:"author"`
-	BookAuthor     string         `json:"bookAuthor,omitempty"`
-	Cover          string         `json:"cover"`
-	Intro          string         `json:"intro"`
-	PublishTime    string         `json:"publishTime"`
-	Count          int            `json:"count"`
-	IsBuy          bool           `json:"isBuy"`
-	IsVipBook      int            `json:"isVipBook"`
-	CatalogList    []EbookCatalog `json:"catalogList,omitempty"`
+	ID                  int            `json:"id"`
+	Enid                string         `json:"enid"`
+	Title               string         `json:"title"`
+	OperatingTitle      string         `json:"operatingTitle,omitempty"`
+	Author              string         `json:"author"`
+	BookAuthor          string         `json:"bookAuthor,omitempty"`
+	AuthorInfo          string         `json:"authorInfo,omitempty"`
+	Cover               string         `json:"cover"`
+	Intro               string         `json:"intro"`
+	OtherShareSummary   string         `json:"otherShareSummary,omitempty"`
+	Publisher           string         `json:"publisher"`
+	PressBrief          string         `json:"pressBrief,omitempty"`
+	PublishTime         string         `json:"publishTime"`
+	Count               int            `json:"count"`
+	Score               string         `json:"score"`
+	DoubanScore         string         `json:"doubanScore,omitempty"`
+	Price               string         `json:"price,omitempty"`
+	PriceDesc           string         `json:"priceDesc"`
+	IsBuy               bool           `json:"isBuy"`
+	IsVipBook           int            `json:"isVipBook"`
+	IsVip               bool           `json:"isVip"`
+	CanTrialRead        bool           `json:"canTrialRead"`
+	TrialReadProportion string         `json:"trialReadProportion,omitempty"`
+	InShelf             bool           `json:"inShelf"`
+	ClassifyName        string         `json:"classifyName,omitempty"`
+	CatalogList         []EbookCatalog `json:"catalogList,omitempty"`
 }
 
 type rawEbookDetail struct {
-	ID             int            `json:"id"`
-	Enid           string         `json:"enid"`
-	Title          string         `json:"title"`
-	OperatingTitle string         `json:"operating_title"`
-	BookAuthor     string         `json:"book_author"`
-	AuthorList     []string       `json:"author_list"`
-	Cover          string         `json:"cover"`
-	BookIntro      string         `json:"book_intro"`
-	PublishTime    string         `json:"publish_time"`
-	Count          int            `json:"count"`
-	IsBuy          bool           `json:"is_buy"`
-	IsVipBook      int            `json:"is_vip_book"`
-	CatalogList    []EbookCatalog `json:"catalog_list"`
+	ID                  int            `json:"id"`
+	Enid                string         `json:"enid"`
+	Title               string         `json:"title"`
+	OperatingTitle      string         `json:"operating_title"`
+	BookAuthor          string         `json:"book_author"`
+	AuthorInfo          string         `json:"author_info"`
+	AuthorList          []string       `json:"author_list"`
+	Cover               string         `json:"cover"`
+	BookIntro           string         `json:"book_intro"`
+	OtherShareSummary   string         `json:"other_share_summary"`
+	PublishTime         string         `json:"publish_time"`
+	Count               int            `json:"count"`
+	Price               string         `json:"price"`
+	CurrentPrice        string         `json:"current_price"`
+	OriginalPrice       string         `json:"original_price"`
+	ProductScore        string         `json:"product_score"`
+	DoubanScore         string         `json:"douban_score"`
+	IsBuy               flexibleBool   `json:"is_buy"`
+	IsTrial             flexibleBool   `json:"is_trial"`
+	CanTrialRead        flexibleBool   `json:"can_trial_read"`
+	TrialReadProportion string         `json:"trial_read_proportion"`
+	IsVipBook           int            `json:"is_vip_book"`
+	IsOnBookshelf       flexibleBool   `json:"is_on_bookshelf"`
+	ClassifyName        string         `json:"classify_name"`
+	Press               EbookPress     `json:"press"`
+	CatalogList         []EbookCatalog `json:"catalog_list"`
 }
 
-// EbookDetail 获取电子书详情（GET /pc/ebook2/v1/pc/detail?id=<enid>）。
+// EbookDetail 获取电子书详情（GET /pc/ebook2/v1/pc/detail?id=<enid>，支持匿名与已登录）。
 func (c *Client) EbookDetail(enid string) (*EbookDetail, error) {
 	var raw rawEbookDetail
 	if err := c.getJSON("/pc/ebook2/v1/pc/detail", map[string]string{"id": enid}, &raw); err != nil {
@@ -239,22 +271,175 @@ func (c *Client) EbookDetail(enid string) (*EbookDetail, error) {
 	}
 	author := strings.TrimSpace(raw.BookAuthor)
 	if author == "" && len(raw.AuthorList) > 0 {
-		author = strings.Join(raw.AuthorList, " / ")
+		author = joinNonEmptyStrings(raw.AuthorList, " / ")
+	}
+	price := strings.TrimSpace(firstNonEmpty(raw.CurrentPrice, raw.Price, raw.OriginalPrice))
+	priceDesc := formatEbookPriceDesc(price, raw.IsVipBook == 1)
+	intro := strings.TrimSpace(raw.BookIntro)
+	if intro == "" {
+		intro = strings.TrimSpace(raw.OtherShareSummary)
 	}
 	return &EbookDetail{
-		ID:             raw.ID,
-		Enid:           firstNonEmpty(raw.Enid, enid),
-		Title:          firstNonEmpty(raw.OperatingTitle, raw.Title),
-		OperatingTitle: raw.OperatingTitle,
-		Author:         author,
-		BookAuthor:     raw.BookAuthor,
-		Cover:          raw.Cover,
-		Intro:          raw.BookIntro,
-		PublishTime:    raw.PublishTime,
-		Count:          raw.Count,
-		IsBuy:          raw.IsBuy,
-		IsVipBook:      raw.IsVipBook,
-		CatalogList:    raw.CatalogList,
+		ID:                  raw.ID,
+		Enid:                firstNonEmpty(raw.Enid, enid),
+		Title:               firstNonEmpty(raw.OperatingTitle, raw.Title),
+		OperatingTitle:      raw.OperatingTitle,
+		Author:              author,
+		BookAuthor:          raw.BookAuthor,
+		AuthorInfo:          strings.TrimSpace(raw.AuthorInfo),
+		Cover:               normalizeAssetURL(raw.Cover),
+		Intro:               intro,
+		OtherShareSummary:   strings.TrimSpace(raw.OtherShareSummary),
+		Publisher:           strings.TrimSpace(raw.Press.Name),
+		PressBrief:          strings.TrimSpace(raw.Press.Brief),
+		PublishTime:         strings.TrimSpace(raw.PublishTime),
+		Count:               raw.Count,
+		Score:               cleanScoreString(raw.ProductScore),
+		DoubanScore:         cleanScoreString(raw.DoubanScore),
+		Price:               price,
+		PriceDesc:           priceDesc,
+		IsBuy:               bool(raw.IsBuy),
+		IsVipBook:           raw.IsVipBook,
+		IsVip:               raw.IsVipBook == 1,
+		CanTrialRead:        bool(raw.CanTrialRead) || bool(raw.IsTrial),
+		TrialReadProportion: strings.TrimSpace(raw.TrialReadProportion),
+		InShelf:             bool(raw.IsOnBookshelf) || bool(raw.IsBuy),
+		ClassifyName:        strings.TrimSpace(raw.ClassifyName),
+		CatalogList:         raw.CatalogList,
+	}, nil
+}
+
+func formatEbookPriceDesc(price string, isVip bool) string {
+	price = strings.TrimSpace(price)
+	switch price {
+	case "":
+		if isVip {
+			return "电子书会员可读"
+		}
+		return ""
+	case "0", "0.0", "0.00":
+		return "免费"
+	default:
+		if strings.HasPrefix(price, "¥") || strings.HasSuffix(price, "元") {
+			return price
+		}
+		return "¥" + price
+	}
+}
+
+// EbookComment 表示电子书书评条目。
+type EbookComment struct {
+	ID         string `json:"id"`
+	Author     string `json:"author"`
+	Avatar     string `json:"avatar"`
+	Score      string `json:"score"`
+	Title      string `json:"title,omitempty"`
+	Content    string `json:"content"`
+	Likes      int    `json:"likes"`
+	CreateTime int64  `json:"createTime"`
+}
+
+// EbookCommentPage 表示电子书评分与书评列表响应。
+type EbookCommentPage struct {
+	AverageScore string         `json:"averageScore"`
+	ScoreCount   string         `json:"scoreCount"`
+	Total        int            `json:"total"`
+	List         []EbookComment `json:"list"`
+}
+
+type rawEbookCommentListResp struct {
+	Total      int `json:"total"`
+	EbookScore struct {
+		AverageScore string `json:"average_score"`
+		Total        string `json:"total"`
+	} `json:"ebook_score"`
+	List []struct {
+		NoteID        int64  `json:"note_id"`
+		NoteIDHazy    string `json:"note_id_hazy"`
+		NoteIDStr     string `json:"note_id_str"`
+		CommentIDStr  string `json:"comment_id_str"`
+		NoteTitle     string `json:"note_title"`
+		NoteLine      string `json:"note_line"`
+		Note          string `json:"note"`
+		Content       string `json:"content"`
+		StyleNoteLine string `json:"style_note_line"`
+		CreateTime    int64  `json:"create_time"`
+		NotesOwner    struct {
+			Name   string `json:"name"`
+			Avatar string `json:"avatar"`
+		} `json:"notes_owner"`
+		NotesCount struct {
+			LikeCount int `json:"like_count"`
+		} `json:"notes_count"`
+		Extra struct {
+			ScoreStr string `json:"score_str"`
+		} `json:"extra"`
+	} `json:"list"`
+}
+
+// EbookComments 获取电子书公开评分及热门书评列表（POST /pc/ebook2/v1/comment/list）。
+func (c *Client) EbookComments(enid string, page, limit int) (*EbookCommentPage, error) {
+	if page <= 0 {
+		page = 1
+	}
+	if limit <= 0 {
+		limit = 15
+	}
+	var raw rawEbookCommentListResp
+	err := c.postJSON("/pc/ebook2/v1/comment/list", map[string]any{
+		"enid":      enid,
+		"page":      page,
+		"page_size": limit,
+		"sort":      "like_count",
+		"ptype":     2,
+	}, &raw)
+	if err != nil {
+		return nil, err
+	}
+
+	list := make([]EbookComment, 0, len(raw.List))
+	for _, rc := range raw.List {
+		body := strings.TrimSpace(firstNonEmpty(rc.NoteLine, rc.Note, rc.Content))
+		if body == "" && strings.TrimSpace(rc.StyleNoteLine) != "" {
+			if _, _, plain, pErr := ParseArticleContent(rc.StyleNoteLine); pErr == nil {
+				body = strings.TrimSpace(plain)
+			}
+		}
+		noteTitle := strings.TrimSpace(rc.NoteTitle)
+		content := body
+		if noteTitle != "" && body != "" && !strings.HasPrefix(body, noteTitle) {
+			content = "【" + noteTitle + "】" + body
+		} else if content == "" {
+			content = noteTitle
+		}
+		if content == "" {
+			continue
+		}
+		id := firstNonEmpty(rc.NoteIDHazy, rc.NoteIDStr, rc.CommentIDStr)
+		if id == "" && rc.NoteID != 0 {
+			id = strconv.FormatInt(rc.NoteID, 10)
+		}
+		ct := rc.CreateTime
+		if ct > 1_000_000_000_000 {
+			ct /= 1000
+		}
+		list = append(list, EbookComment{
+			ID:         id,
+			Author:     strings.TrimSpace(rc.NotesOwner.Name),
+			Avatar:     normalizeAssetURL(rc.NotesOwner.Avatar),
+			Score:      cleanScoreString(rc.Extra.ScoreStr),
+			Title:      noteTitle,
+			Content:    content,
+			Likes:      rc.NotesCount.LikeCount,
+			CreateTime: ct,
+		})
+	}
+
+	return &EbookCommentPage{
+		AverageScore: cleanScoreString(raw.EbookScore.AverageScore),
+		ScoreCount:   strings.TrimSpace(raw.EbookScore.Total),
+		Total:        raw.Total,
+		List:         list,
 	}, nil
 }
 

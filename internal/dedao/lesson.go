@@ -222,25 +222,59 @@ type rawRichSpan struct {
 	} `json:"text"`
 }
 
-// Lesson 拉取单讲完整内容：aType 1=课程文章(detail_id=enid)，2=听书(audio_alias_id=enid)。
+// Lesson 拉取单讲完整内容：aType 1=课程文章(detail_id=enid)，2=听书(audio_alias_id=enid 或 topic_encode_id)。
 func (c *Client) Lesson(aType int, enid string) (*LessonContent, error) {
 	enid = strings.TrimSpace(enid)
 	if enid == "" {
 		return nil, &APIError{Kind: ErrKindBusiness, Msg: "lesson enid is required"}
 	}
 
+	queryID := enid
+	var odobFallback *OdobDetail
+
 	param := make(map[string]string, 1)
 	if aType == 2 {
-		param["audio_alias_id"] = enid
+		param["audio_alias_id"] = queryID
 	} else {
-		param["detail_id"] = enid
+		param["detail_id"] = queryID
 	}
 
 	var rawInfo rawArticleInfo
-	if err := c.postJSON("/pc/bauhinia/pc/article/info", param, &rawInfo); err != nil {
-		return nil, err
+	infoErr := c.postJSON("/pc/bauhinia/pc/article/info", param, &rawInfo)
+	if aType == 2 {
+		// 若传入的是听书 topic_encode_id（id_out）导致 article/info 未命中或无 token，自动反查 alias_id 重试
+		preToken := ""
+		if infoErr == nil {
+			preInfo := rawInfo.toArticleInfo()
+			preToken = firstNonEmpty(preInfo.DdArticleToken, preInfo.ArticleInfo.DdArticleToken)
+		}
+		if infoErr != nil || preToken == "" {
+			if od, odErr := c.OdobAudioDetail(enid); odErr == nil && od != nil {
+				odobFallback = od
+				if od.AliasID != "" && od.AliasID != queryID {
+					queryID = od.AliasID
+					var retryRaw rawArticleInfo
+					if rErr := c.postJSON("/pc/bauhinia/pc/article/info", map[string]string{"audio_alias_id": queryID}, &retryRaw); rErr == nil {
+						rawInfo = retryRaw
+						infoErr = nil
+					}
+				}
+			}
+		}
 	}
-	info := rawInfo.toArticleInfo()
+	if infoErr != nil && odobFallback == nil {
+		return nil, infoErr
+	}
+
+	var info *ArticleInfo
+	if infoErr == nil {
+		info = rawInfo.toArticleInfo()
+	} else {
+		info = &ArticleInfo{
+			ClassEnid:    odobFallback.Enid,
+			ArticleTitle: odobFallback.Title,
+		}
+	}
 
 	token := firstNonEmpty(info.DdArticleToken, info.ArticleInfo.DdArticleToken)
 	var blocks []Block
@@ -270,11 +304,58 @@ func (c *Client) Lesson(aType int, enid string) (*LessonContent, error) {
 			}
 		}
 	}
+
+	// 听书若无文稿 AST 但有公开音频介绍摘要，补齐结构化简介块以便读者查看详情
+	if aType == 2 && len(blocks) == 0 {
+		if odobFallback == nil {
+			if od, odErr := c.OdobAudioDetail(queryID); odErr == nil {
+				odobFallback = od
+			}
+		}
+		if odobFallback != nil {
+			blocks, markdown, plainText = buildOdobSummaryBlocks(odobFallback)
+		}
+	}
 	if blocks == nil {
 		blocks = []Block{}
 	}
 
-	audio := c.resolveLessonAudio(aType, enid, info, blockAudioAlias)
+	audio := c.resolveLessonAudio(aType, queryID, info, blockAudioAlias)
+	if aType == 2 && odobFallback != nil {
+		if info.ArticleTitle == "" && info.ArticleInfo.Title == "" {
+			info.ArticleTitle = odobFallback.Title
+		}
+		if info.ClassInfo.LecturerName == "" && odobFallback.Author != "" {
+			info.ClassInfo.LecturerName = odobFallback.Author
+		}
+		if info.ClassEnid == "" && odobFallback.Enid != "" {
+			info.ClassEnid = odobFallback.Enid
+		}
+		if audio == nil {
+			audio = &Audio{
+				AliasID:    firstNonEmpty(odobFallback.AliasID, queryID),
+				Title:      odobFallback.Title,
+				MP3PlayURL: odobFallback.MP3PlayURL,
+				Duration:   odobFallback.Duration,
+				Icon:       odobFallback.Cover,
+				Summary:    odobFallback.Summary,
+				ReaderName: odobFallback.Author,
+			}
+		} else {
+			if audio.MP3PlayURL == "" && odobFallback.MP3PlayURL != "" {
+				audio.MP3PlayURL = odobFallback.MP3PlayURL
+			}
+			if audio.Duration <= 0 && odobFallback.Duration > 0 {
+				audio.Duration = odobFallback.Duration
+			}
+			if audio.Title == "" && odobFallback.Title != "" {
+				audio.Title = odobFallback.Title
+			}
+			if audio.ReaderName == "" && odobFallback.Author != "" {
+				audio.ReaderName = odobFallback.Author
+			}
+		}
+	}
 	video := c.resolveLessonVideo(info)
 
 	return &LessonContent{
@@ -285,6 +366,49 @@ func (c *Client) Lesson(aType int, enid string) (*LessonContent, error) {
 		Audio:     audio,
 		Video:     video,
 	}, nil
+}
+
+func buildOdobSummaryBlocks(od *OdobDetail) ([]Block, string, string) {
+	if od == nil {
+		return []Block{}, "", ""
+	}
+	var blocks []Block
+	var mdParts, plainParts []string
+	if s := strings.TrimSpace(od.Summary); s != "" {
+		blocks = append(blocks, Block{
+			Type: "blockquote",
+			Text: s,
+			Runs: []Run{{Text: s}},
+		})
+		mdParts = append(mdParts, "> "+s)
+		plainParts = append(plainParts, s)
+	}
+	for _, sec := range od.Sections {
+		if t := strings.TrimSpace(sec.Title); t != "" {
+			blocks = append(blocks, Block{
+				Type:  "header",
+				Level: 2,
+				Text:  t,
+				Runs:  []Run{{Text: t}},
+			})
+			mdParts = append(mdParts, "## "+t)
+			plainParts = append(plainParts, t)
+		}
+		for _, line := range strings.Split(cleanNewlines(sec.SubTitle), "\n") {
+			p := strings.TrimSpace(line)
+			if p == "" {
+				continue
+			}
+			blocks = append(blocks, Block{
+				Type: "paragraph",
+				Text: p,
+				Runs: []Run{{Text: p}},
+			})
+			mdParts = append(mdParts, p)
+			plainParts = append(plainParts, p)
+		}
+	}
+	return blocks, strings.Join(mdParts, "\n\n"), strings.Join(plainParts, "\n\n")
 }
 
 func (c *Client) resolveLessonAudio(aType int, enid string, info *ArticleInfo, blockAlias string) *Audio {
