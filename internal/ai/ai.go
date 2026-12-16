@@ -1,4 +1,4 @@
-// Package ai 实现细品得到的 OpenAI 兼容流式伴读与导读生成。
+// Package ai 实现细品得到的本机 CLI AI Agent、多协议云端/本机模型路由、流式伴读与知识卡片提炼引擎。
 package ai
 
 import (
@@ -17,19 +17,20 @@ import (
 )
 
 // ErrNotConfigured 表示尚未完成 AI 接口配置。
-var ErrNotConfigured = errors.New("尚未配置 AI 伴读接口：请前往「设置」填写 Base URL、模型名称与 API Key")
+var ErrNotConfigured = errors.New("尚未配置 AI 伴读接口：请前往「设置 › AI 模型与路由」启用本机 AI Agent、Ollama 或填写 API Key")
 
 const maxContextRunes = 12000
 
-// Config AI 接口配置（注意：APIKey 严禁写入日志或错误信息）。
+// Config 旧版单端点 AI 接口配置（保持向后兼容；注意：APIKey 严禁写入日志或错误信息）。
 type Config struct {
-	BaseURL string
-	Model   string
-	APIKey  string
+	BaseURL  string
+	Model    string
+	APIKey   string
+	Protocol string // 可选："openai"（默认）| "anthropic"
 }
 
 // Configured 判断当前配置是否可发起请求。
-// 本地端点（localhost / 127.0.0.1，如 Ollama）允许无 APIKey；远端端点必须提供 APIKey。
+// 本地端点（localhost / 127.0.0.1，如 Ollama / LM Studio）允许无 APIKey；远端端点必须提供 APIKey。
 func (c Config) Configured() bool {
 	if strings.TrimSpace(c.Model) == "" {
 		return false
@@ -50,7 +51,7 @@ func isLocalBaseURL(raw string) bool {
 		return false
 	}
 	h := u.Hostname()
-	if h == "localhost" {
+	if strings.EqualFold(h, "localhost") {
 		return true
 	}
 	ip := net.ParseIP(h)
@@ -73,13 +74,32 @@ func (c Config) Endpoint() string {
 	return b + "/chat/completions"
 }
 
+// toTarget 将旧版 Config 包装为统一 ResolvedTarget。
+func (c Config) toTarget() ResolvedTarget {
+	proto := strings.TrimSpace(c.Protocol)
+	if proto == "" {
+		proto = "openai"
+	}
+	local := isLocalBaseURL(c.BaseURL)
+	return ResolvedTarget{
+		ProviderID: "custom",
+		Protocol:   proto,
+		BaseURL:    c.BaseURL,
+		Model:      c.Model,
+		APIKey:     c.APIKey,
+		IsLocal:    local,
+		FreeNoKey:  local,
+		Ready:      c.Configured(),
+	}
+}
+
 // Message 对话消息。
 type Message struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
 }
 
-// LessonContext 注入系统提示的本讲上下文。
+// LessonContext 注入系统提示的课程单讲、听书或电子书章节上下文。
 type LessonContext struct {
 	Kind         string
 	Enid         string
@@ -98,10 +118,18 @@ type ChatRequest struct {
 	History   []Message
 }
 
-// GuideRequest 本讲导读请求。
+// GuideRequest 导读请求。
 type GuideRequest struct {
 	Lesson  LessonContext
 	Refresh bool
+}
+
+// TestResult POST /api/ai/test 连通性测试结果。
+type TestResult struct {
+	OK        bool   `json:"ok"`
+	Reply     string `json:"reply"`
+	LatencyMs int    `json:"latencyMs"`
+	Model     string `json:"model,omitempty"`
 }
 
 // Cache 导读结果缓存接口（由 internal/db.DB 实现）。
@@ -110,10 +138,11 @@ type Cache interface {
 	SetAICache(key, content string) error
 }
 
-// Service AI 伴读服务。
+// Service AI 统一路由与伴读引擎。
 type Service struct {
 	httpClient *http.Client
 	cache      Cache
+	agents     *AgentManager
 }
 
 // New 创建 AI 服务。
@@ -121,8 +150,18 @@ func New(cache Cache, httpClient *http.Client) *Service {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 3 * time.Minute}
 	}
-	return &Service{httpClient: httpClient, cache: cache}
+	return &Service{
+		httpClient: httpClient,
+		cache:      cache,
+		agents:     NewAgentManager(3),
+	}
 }
+
+// Agents 返回本机 CLI Agent 管理器。
+func (s *Service) Agents() *AgentManager { return s.agents }
+
+// HTTPClient 返回底层 HTTP 客户端。
+func (s *Service) HTTPClient() *http.Client { return s.httpClient }
 
 // TruncateRunes 按字符（rune）安全截断长文稿。
 func TruncateRunes(s string, maxRunes int) string {
@@ -137,18 +176,36 @@ func TruncateRunes(s string, maxRunes int) string {
 }
 
 func buildSystemPrompt(lc LessonContext, selection string) string {
+	isEbook := lc.Kind == "ebook"
 	var b strings.Builder
-	b.WriteString("你是「细品得到」的深度学习伴读助手。请结合当前课程单讲的原文回答用户问题：观点清晰、忠于原文脉络并适当延展启发，使用简洁优美的中文 Markdown 排版，不编造原文没有说的事实。\n\n")
-	if lc.ProductTitle != "" || lc.LessonTitle != "" {
-		b.WriteString("【当前课程信息】\n")
-		if lc.ProductTitle != "" {
-			b.WriteString("- 课程：《" + lc.ProductTitle + "》\n")
-		}
-		if lc.Author != "" {
-			b.WriteString("- 主讲/作者：" + lc.Author + "\n")
-		}
-		if lc.LessonTitle != "" {
-			b.WriteString("- 单讲：《" + lc.LessonTitle + "》\n")
+	if isEbook {
+		b.WriteString("你是「细品得到」的深度学习伴读助手。请结合当前电子书章节的原文回答用户问题：观点清晰、忠于原书脉络并适当延展启发，使用简洁优美的中文 Markdown 排版，不编造原书没有说的事实。\n\n")
+	} else {
+		b.WriteString("你是「细品得到」的深度学习伴读助手。请结合当前课程单讲的原文回答用户问题：观点清晰、忠于原文脉络并适当延展启发，使用简洁优美的中文 Markdown 排版，不编造原文没有说的事实。\n\n")
+	}
+	if lc.ProductTitle != "" || lc.LessonTitle != "" || lc.Author != "" {
+		if isEbook {
+			b.WriteString("【当前阅读书籍信息】\n")
+			if lc.ProductTitle != "" {
+				b.WriteString("- 书籍：《" + lc.ProductTitle + "》\n")
+			}
+			if lc.Author != "" {
+				b.WriteString("- 作者：" + lc.Author + "\n")
+			}
+			if lc.LessonTitle != "" {
+				b.WriteString("- 当前章节：《" + lc.LessonTitle + "》\n")
+			}
+		} else {
+			b.WriteString("【当前课程信息】\n")
+			if lc.ProductTitle != "" {
+				b.WriteString("- 课程：《" + lc.ProductTitle + "》\n")
+			}
+			if lc.Author != "" {
+				b.WriteString("- 主讲/作者：" + lc.Author + "\n")
+			}
+			if lc.LessonTitle != "" {
+				b.WriteString("- 单讲：《" + lc.LessonTitle + "》\n")
+			}
 		}
 		b.WriteString("\n")
 	}
@@ -162,7 +219,11 @@ func buildSystemPrompt(lc LessonContext, selection string) string {
 		b.WriteString("\n")
 	}
 	if body := TruncateRunes(lc.PlainText, maxContextRunes); body != "" {
-		b.WriteString("【本讲文稿正文】\n")
+		if isEbook {
+			b.WriteString("【本章正文】\n")
+		} else {
+			b.WriteString("【本讲文稿正文】\n")
+		}
 		b.WriteString(body)
 		b.WriteString("\n\n")
 	}
@@ -174,16 +235,22 @@ func buildSystemPrompt(lc LessonContext, selection string) string {
 	return b.String()
 }
 
-// StreamChat 执行流式伴读问答。
+// StreamChat 兼容旧版 Config 的流式伴读问答。
 func (s *Service) StreamChat(ctx context.Context, cfg Config, req ChatRequest, onDelta func(string) error) error {
-	if !cfg.Configured() {
-		return ErrNotConfigured
+	return s.StreamChatTarget(ctx, cfg.toTarget(), req, onDelta)
+}
+
+// StreamChatTarget 按解析后的统一目标（CLI Agent / Anthropic / OpenAI 兼容）执行流式伴读问答。
+func (s *Service) StreamChatTarget(ctx context.Context, target ResolvedTarget, req ChatRequest, onDelta func(string) error) error {
+	if err := s.validateTargetReady(ctx, target); err != nil {
+		return err
 	}
 	q := strings.TrimSpace(req.Question)
 	if q == "" {
 		return errors.New("提问内容不能为空")
 	}
-	msgs := []Message{{Role: "system", Content: buildSystemPrompt(req.Lesson, req.Selection)}}
+	sys := buildSystemPrompt(req.Lesson, req.Selection)
+	var msgs []Message
 	for _, m := range req.History {
 		role := strings.TrimSpace(m.Role)
 		if (role == "user" || role == "assistant") && strings.TrimSpace(m.Content) != "" {
@@ -191,7 +258,7 @@ func (s *Service) StreamChat(ctx context.Context, cfg Config, req ChatRequest, o
 		}
 	}
 	msgs = append(msgs, Message{Role: "user", Content: q})
-	_, err := s.streamMessages(ctx, cfg, msgs, onDelta)
+	_, err := s.StreamTarget(ctx, target, sys, msgs, false, onDelta)
 	return err
 }
 
@@ -203,23 +270,30 @@ func GuideCacheKey(kind, enid string) string {
 	return "guide:" + kind + ":" + enid
 }
 
-// StreamGuide 生成或读取缓存的本讲 AI 导读。
+// StreamGuide 兼容旧版 Config 的本讲 AI 导读。
 func (s *Service) StreamGuide(ctx context.Context, cfg Config, req GuideRequest, onDelta func(string) error) error {
+	return s.StreamGuideTarget(ctx, cfg.toTarget(), req, onDelta)
+}
+
+// StreamGuideTarget 按解析后的统一目标生成或读取缓存的 AI 导读。
+func (s *Service) StreamGuideTarget(ctx context.Context, target ResolvedTarget, req GuideRequest, onDelta func(string) error) error {
 	key := GuideCacheKey(req.Lesson.Kind, req.Lesson.Enid)
 	if !req.Refresh && s.cache != nil && req.Lesson.Enid != "" {
 		if cached, ok, err := s.cache.GetAICache(key); err == nil && ok && strings.TrimSpace(cached) != "" {
 			return onDelta(cached)
 		}
 	}
-	if !cfg.Configured() {
-		return ErrNotConfigured
+	if err := s.validateTargetReady(ctx, target); err != nil {
+		return err
 	}
-	prompt := "请为本讲生成一份结构紧凑、便于内化的「细品导读」，包含：\n1. **核心命题**（一两句话点透本讲主旨）\n2. **关键论点与逻辑脉络**（3～5 条要点提炼）\n3. **思考与实践**（2 条可迁移到日常认知或行动的追问）"
-	msgs := []Message{
-		{Role: "system", Content: buildSystemPrompt(req.Lesson, "")},
-		{Role: "user", Content: prompt},
+	scopeWord := "本讲"
+	if req.Lesson.Kind == "ebook" {
+		scopeWord = "本章"
 	}
-	full, err := s.streamMessages(ctx, cfg, msgs, onDelta)
+	prompt := fmt.Sprintf("请为%s生成一份结构紧凑、便于内化的「细品导读」，包含：\n1. **核心命题**（一两句话点透%s主旨）\n2. **关键论点与逻辑脉络**（3～5 条要点提炼）\n3. **思考与实践**（2 条可迁移到日常认知或行动的追问）", scopeWord, scopeWord)
+	sys := buildSystemPrompt(req.Lesson, "")
+	msgs := []Message{{Role: "user", Content: prompt}}
+	full, err := s.StreamTarget(ctx, target, sys, msgs, false, onDelta)
 	if err != nil {
 		return err
 	}
@@ -229,10 +303,137 @@ func (s *Service) StreamGuide(ctx context.Context, cfg Config, req GuideRequest,
 	return nil
 }
 
-func (s *Service) streamMessages(ctx context.Context, cfg Config, msgs []Message, onDelta func(string) error) (string, error) {
+// TestTarget 对指定本机 CLI Agent 或 HTTP 模型服务发起一次轻量连通性测试。
+func (s *Service) TestTarget(parent context.Context, target ResolvedTarget) TestResult {
+	start := time.Now()
+	if err := s.validateTargetReady(parent, target); err != nil {
+		return TestResult{
+			OK:        false,
+			Reply:     redactSecret(err.Error(), target.APIKey),
+			LatencyMs: int(time.Since(start).Milliseconds()),
+		}
+	}
+	timeout := 30 * time.Second
+	if target.Protocol == "cli" {
+		timeout = 60 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+
+	reply, err := s.StreamTarget(
+		ctx,
+		target,
+		"You are a helpful assistant. Reply briefly in Simplified Chinese.",
+		[]Message{{Role: "user", Content: "请直接回复「连接成功」四个字，不要加任何标点或额外说明。"}},
+		false,
+		nil,
+	)
+	latency := int(time.Since(start).Milliseconds())
+	if err != nil {
+		return TestResult{
+			OK:        false,
+			Reply:     redactSecret(err.Error(), target.APIKey),
+			LatencyMs: latency,
+		}
+	}
+	reply = strings.TrimSpace(reply)
+	if reply == "" {
+		reply = "连接成功"
+	}
+	return TestResult{
+		OK:        true,
+		Reply:     TruncateRunes(reply, 120),
+		LatencyMs: latency,
+		Model:     target.Label(),
+	}
+}
+
+func (s *Service) validateTargetReady(ctx context.Context, target ResolvedTarget) error {
+	if target.Protocol == "cli" {
+		info, ok := s.agents.GetAgentInfo(ctx, target.AgentKind)
+		if !ok || info.Binary == "" {
+			return fmt.Errorf("本机未检测到 %s，请先安装或在设置中点击「重新扫描」", target.AgentKind.DisplayName())
+		}
+		if info.LoginStatus == "needsLogin" {
+			return fmt.Errorf("%s 需要先登录：请在终端运行 %s 完成登录后点击「重新扫描」", target.AgentKind.DisplayName(), target.AgentKind.BinaryName())
+		}
+		return nil
+	}
+	if !target.Ready {
+		if strings.TrimSpace(target.BaseURL) != "" && strings.TrimSpace(target.Model) != "" && !target.FreeNoKey && strings.TrimSpace(target.APIKey) == "" {
+			return ErrNotConfigured
+		}
+		if target.IsLocal {
+			return fmt.Errorf("%s 本地服务未在线或尚未拉取模型，请确认服务已启动（%s）并选择模型", nzStr(target.ProviderName, target.ProviderID), target.BaseURL)
+		}
+		return ErrNotConfigured
+	}
+	return nil
+}
+
+// StreamTarget 统一分发到本机 CLI Agent、Anthropic Messages API 或 OpenAI 兼容流式接口。
+func (s *Service) StreamTarget(
+	ctx context.Context,
+	target ResolvedTarget,
+	systemPrompt string,
+	messages []Message,
+	jsonReminder bool,
+	onDelta func(string) error,
+) (string, error) {
+	if target.Protocol == "cli" {
+		userPrompt := flattenMessagesForCLI(messages)
+		return s.agents.RunStream(ctx, target.AgentKind, systemPrompt, userPrompt, target.Model, jsonReminder, onDelta)
+	}
+	if target.Protocol == "anthropic" {
+		return s.streamAnthropicMessages(ctx, target, systemPrompt, messages, onDelta)
+	}
+	return s.streamOpenAIMessages(ctx, target, systemPrompt, messages, onDelta)
+}
+
+func flattenMessagesForCLI(messages []Message) string {
+	if len(messages) == 0 {
+		return ""
+	}
+	if len(messages) == 1 {
+		return messages[0].Content
+	}
+	var b strings.Builder
+	b.WriteString("【此前对话上下文】\n")
+	for i := 0; i < len(messages)-1; i++ {
+		m := messages[i]
+		label := "用户"
+		if m.Role == "assistant" {
+			label = "助手"
+		}
+		b.WriteString(label + "：" + strings.TrimSpace(m.Content) + "\n\n")
+	}
+	b.WriteString("【用户当前提问】\n")
+	b.WriteString(messages[len(messages)-1].Content)
+	return b.String()
+}
+
+// streamOpenAIMessages 调用 OpenAI 兼容 /chat/completions 流式或非流式接口。
+func (s *Service) streamOpenAIMessages(
+	ctx context.Context,
+	target ResolvedTarget,
+	systemPrompt string,
+	messages []Message,
+	onDelta func(string) error,
+) (string, error) {
+	var wireMsgs []Message
+	if strings.TrimSpace(systemPrompt) != "" {
+		wireMsgs = append(wireMsgs, Message{Role: "system", Content: systemPrompt})
+	}
+	wireMsgs = append(wireMsgs, messages...)
+
+	cfg := Config{
+		BaseURL: target.BaseURL,
+		Model:   NormalizeModelID(target.ProviderID, target.BaseURL, target.Model),
+		APIKey:  target.APIKey,
+	}
 	payload := map[string]any{
 		"model":    strings.TrimSpace(cfg.Model),
-		"messages": msgs,
+		"messages": wireMsgs,
 		"stream":   true,
 	}
 	bodyBytes, err := json.Marshal(payload)
@@ -241,7 +442,7 @@ func (s *Service) streamMessages(ctx context.Context, cfg Config, msgs []Message
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.Endpoint(), bytes.NewReader(bodyBytes))
 	if err != nil {
-		return "", fmt.Errorf("无效的 AI Base URL")
+		return "", errors.New("无效的 AI Base URL")
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
@@ -264,9 +465,23 @@ func (s *Service) streamMessages(ctx context.Context, cfg Config, msgs []Message
 		return "", fmt.Errorf("AI 服务响应错误：%s", redactSecret(msg, cfg.APIKey))
 	}
 
+	var think ThinkFilter
+	var full strings.Builder
+	emit := func(piece string) error {
+		cleaned := think.Feed(piece)
+		if cleaned == "" {
+			return nil
+		}
+		full.WriteString(cleaned)
+		if onDelta != nil {
+			return onDelta(cleaned)
+		}
+		return nil
+	}
+
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.Contains(ct, "application/json") && !strings.Contains(ct, "event-stream") {
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		if err != nil {
 			return "", err
 		}
@@ -278,23 +493,30 @@ func (s *Service) streamMessages(ctx context.Context, cfg Config, msgs []Message
 			} `json:"choices"`
 		}
 		if err := json.Unmarshal(raw, &nonStream); err != nil {
-			return "", fmt.Errorf("解析 AI 响应失败")
+			return "", errors.New("解析 AI 响应失败")
 		}
 		if len(nonStream.Choices) == 0 {
 			return "", nil
 		}
 		txt := nonStream.Choices[0].Message.Content
 		if txt != "" {
-			if err := onDelta(txt); err != nil {
-				return txt, err
+			if err := emit(txt); err != nil {
+				return full.String(), err
 			}
 		}
-		return txt, nil
+		if tail := think.Flush(); tail != "" {
+			full.WriteString(tail)
+			if onDelta != nil {
+				if err := onDelta(tail); err != nil {
+					return full.String(), err
+				}
+			}
+		}
+		return full.String(), nil
 	}
 
 	sc := bufio.NewScanner(resp.Body)
-	sc.Buffer(make([]byte, 0, 64*1024), 2<<20)
-	var full strings.Builder
+	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, ":") {
@@ -335,8 +557,7 @@ func (s *Service) streamMessages(ctx context.Context, cfg Config, msgs []Message
 				delta = ch.Message.Content
 			}
 			if delta != "" {
-				full.WriteString(delta)
-				if err := onDelta(delta); err != nil {
+				if err := emit(delta); err != nil {
 					return full.String(), err
 				}
 			}
@@ -345,21 +566,211 @@ func (s *Service) streamMessages(ctx context.Context, cfg Config, msgs []Message
 	if err := sc.Err(); err != nil && !errors.Is(err, context.Canceled) {
 		return full.String(), fmt.Errorf("读取 AI 流中断：%v", redactSecret(err.Error(), cfg.APIKey))
 	}
+	if tail := think.Flush(); tail != "" {
+		full.WriteString(tail)
+		if onDelta != nil {
+			if err := onDelta(tail); err != nil {
+				return full.String(), err
+			}
+		}
+	}
+	return full.String(), nil
+}
+
+// streamAnthropicMessages 原生支持 Anthropic /v1/messages（x-api-key + anthropic-version: 2023-06-01）SSE 流式协议。
+func (s *Service) streamAnthropicMessages(
+	ctx context.Context,
+	target ResolvedTarget,
+	systemPrompt string,
+	messages []Message,
+	onDelta func(string) error,
+) (string, error) {
+	key := strings.TrimSpace(target.APIKey)
+	if key == "" && !target.FreeNoKey {
+		return "", ErrNotConfigured
+	}
+	var anthMsgs []Message
+	for _, m := range messages {
+		role := strings.TrimSpace(m.Role)
+		if role != "user" && role != "assistant" {
+			continue
+		}
+		if strings.TrimSpace(m.Content) == "" {
+			continue
+		}
+		if n := len(anthMsgs); n > 0 && anthMsgs[n-1].Role == role {
+			anthMsgs[n-1].Content += "\n\n" + m.Content
+			continue
+		}
+		anthMsgs = append(anthMsgs, Message{Role: role, Content: m.Content})
+	}
+	if len(anthMsgs) == 0 || anthMsgs[0].Role != "user" {
+		anthMsgs = append([]Message{{Role: "user", Content: "请开始"}}, anthMsgs...)
+	}
+
+	payload := map[string]any{
+		"model":      strings.TrimSpace(target.Model),
+		"max_tokens": 4096,
+		"messages":   anthMsgs,
+		"stream":     true,
+	}
+	if strings.TrimSpace(systemPrompt) != "" {
+		payload["system"] = systemPrompt
+	}
+
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, AnthropicEndpoint(target.BaseURL), bytes.NewReader(bodyBytes))
+	if err != nil {
+		return "", errors.New("无效的 Anthropic Base URL")
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream")
+	if key != "" {
+		httpReq.Header.Set("x-api-key", key)
+	}
+	httpReq.Header.Set("anthropic-version", "2023-06-01")
+
+	resp, err := s.httpClient.Do(httpReq)
+	if err != nil {
+		return "", fmt.Errorf("连接 Anthropic 服务失败：%v", redactSecret(err.Error(), key))
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		msg := extractUpstreamError(raw)
+		if msg == "" {
+			msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		}
+		return "", fmt.Errorf("Anthropic 服务响应错误：%s", redactSecret(msg, key))
+	}
+
+	var think ThinkFilter
+	var full strings.Builder
+	emit := func(piece string) error {
+		cleaned := think.Feed(piece)
+		if cleaned == "" {
+			return nil
+		}
+		full.WriteString(cleaned)
+		if onDelta != nil {
+			return onDelta(cleaned)
+		}
+		return nil
+	}
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "application/json") && !strings.Contains(ct, "event-stream") {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		if err != nil {
+			return "", err
+		}
+		var nonStream struct {
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		}
+		if err := json.Unmarshal(raw, &nonStream); err != nil {
+			return "", errors.New("解析 Anthropic 响应失败")
+		}
+		for _, blk := range nonStream.Content {
+			if (blk.Type == "" || blk.Type == "text") && blk.Text != "" {
+				if err := emit(blk.Text); err != nil {
+					return full.String(), err
+				}
+			}
+		}
+		if tail := think.Flush(); tail != "" {
+			full.WriteString(tail)
+			if onDelta != nil {
+				if err := onDelta(tail); err != nil {
+					return full.String(), err
+				}
+			}
+		}
+		return full.String(), nil
+	}
+
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var ev struct {
+			Type  string `json:"type"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+			Delta struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"delta"`
+		}
+		if json.Unmarshal([]byte(data), &ev) != nil {
+			continue
+		}
+		switch ev.Type {
+		case "content_block_delta":
+			if (ev.Delta.Type == "" || ev.Delta.Type == "text_delta") && ev.Delta.Text != "" {
+				if err := emit(ev.Delta.Text); err != nil {
+					return full.String(), err
+				}
+			}
+		case "error":
+			msg := "未知错误"
+			if ev.Error != nil && ev.Error.Message != "" {
+				msg = ev.Error.Message
+			}
+			return full.String(), fmt.Errorf("Anthropic 服务错误：%s", redactSecret(msg, key))
+		case "message_stop":
+			goto streamDone
+		}
+	}
+streamDone:
+	if err := sc.Err(); err != nil && !errors.Is(err, context.Canceled) {
+		return full.String(), fmt.Errorf("读取 Anthropic 流中断：%v", redactSecret(err.Error(), key))
+	}
+	if tail := think.Flush(); tail != "" {
+		full.WriteString(tail)
+		if onDelta != nil {
+			if err := onDelta(tail); err != nil {
+				return full.String(), err
+			}
+		}
+	}
 	return full.String(), nil
 }
 
 func extractUpstreamError(raw []byte) string {
 	var e struct {
-		Error any `json:"error"`
+		Error   any    `json:"error"`
+		Message string `json:"message"`
 	}
-	if json.Unmarshal(raw, &e) == nil && e.Error != nil {
-		switch v := e.Error.(type) {
-		case string:
-			return v
-		case map[string]any:
-			if m, ok := v["message"].(string); ok && m != "" {
-				return m
+	if json.Unmarshal(raw, &e) == nil {
+		if e.Error != nil {
+			switch v := e.Error.(type) {
+			case string:
+				if v != "" {
+					return v
+				}
+			case map[string]any:
+				if m, ok := v["message"].(string); ok && m != "" {
+					return m
+				}
 			}
+		}
+		if e.Message != "" {
+			return e.Message
 		}
 	}
 	s := strings.TrimSpace(string(raw))
@@ -375,4 +786,11 @@ func redactSecret(s, secret string) string {
 		return s
 	}
 	return strings.ReplaceAll(s, secret, "[REDACTED]")
+}
+
+func nzStr(s, def string) string {
+	if strings.TrimSpace(s) == "" {
+		return def
+	}
+	return s
 }
