@@ -7,6 +7,7 @@ import {
   GraduationCap,
   Headphones,
   Highlighter,
+  LayoutGrid,
   Monitor,
   Moon,
   Palette,
@@ -19,12 +20,14 @@ import {
 } from "lucide-react";
 import type { Category, ColorMode } from "../../api/client";
 import { detectWailsHost, useAppStore, type RouteView } from "../../stores/app";
+import { useCatalogStore } from "../../stores/catalog";
 import { SIP_LAYOUT, SIP_THEMES } from "../../theme/tokens";
 import { AccountSwitcher } from "../auth/AccountSwitcher";
 import { Popover } from "../common";
 
 export function Sidebar() {
   const route = useAppStore((s) => s.route);
+  const loggedIn = useAppStore((s) => s.loggedIn);
   const navigate = useAppStore((s) => s.navigate);
   const collapsed = useAppStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
@@ -34,18 +37,84 @@ export function Sidebar() {
   const setTheme = useAppStore((s) => s.setTheme);
   const setColorMode = useAppStore((s) => s.setColorMode);
 
+  const catalogProductType = useCatalogStore((s) => s.productType);
+  const selectCatalogProductType = useCatalogStore((s) => s.selectProductType);
+
   const isWails = detectWailsHost();
 
   const countOf = (cat: Category): number | undefined =>
-    libraryCounts.find((c) => c.category === cat)?.count;
+    loggedIn ? libraryCounts.find((c) => c.category === cat)?.count : undefined;
 
   const isView = (v: RouteView, cat?: Category) => {
     if (cat) {
-      if (cat === "ebook" && (route.view === "ebook" || route.view === "ebookReader")) return true;
+      if (cat === "ebook" && !route.fromCatalog && (route.view === "ebook" || route.view === "ebookReader")) {
+        return true;
+      }
       return route.view === v && (route.category || "bauhinia") === cat;
     }
     return route.view === v;
   };
+
+  const inCatalogContext = route.view === "catalog" || Boolean(route.fromCatalog);
+
+  const catalogItems: {
+    id: string;
+    productType: string;
+    testId: string;
+    label: string;
+    icon: React.ReactNode;
+    active: boolean;
+    onClick: () => void;
+  }[] = [
+    {
+      id: "catalog-all",
+      productType: "0",
+      testId: "nav-catalog-all",
+      label: "全部内容",
+      icon: <LayoutGrid size={15} />,
+      active: inCatalogContext && catalogProductType === "0",
+      onClick: () => {
+        navigate({ view: "catalog" });
+        void selectCatalogProductType("0");
+      },
+    },
+    {
+      id: "catalog-course",
+      productType: "66",
+      testId: "nav-catalog-course",
+      label: "官方课程",
+      icon: <GraduationCap size={15} />,
+      active: inCatalogContext && catalogProductType === "66",
+      onClick: () => {
+        navigate({ view: "catalog" });
+        void selectCatalogProductType("66");
+      },
+    },
+    {
+      id: "catalog-odob",
+      productType: "13",
+      testId: "nav-catalog-odob",
+      label: "官方听书",
+      icon: <Headphones size={15} />,
+      active: inCatalogContext && catalogProductType === "13",
+      onClick: () => {
+        navigate({ view: "catalog" });
+        void selectCatalogProductType("13");
+      },
+    },
+    {
+      id: "catalog-ebook",
+      productType: "2",
+      testId: "nav-catalog-ebook",
+      label: "官方电子书",
+      icon: <BookOpen size={15} />,
+      active: inCatalogContext && catalogProductType === "2",
+      onClick: () => {
+        navigate({ view: "catalog" });
+        void selectCatalogProductType("2");
+      },
+    },
+  ];
 
   const studyItems: {
     id: string;
@@ -102,7 +171,7 @@ export function Sidebar() {
     },
     {
       id: "odob",
-      label: "每天听本书",
+      label: "已购听书",
       icon: <Headphones size={15} />,
       count: countOf("odob"),
       active: isView("library", "odob"),
@@ -110,7 +179,7 @@ export function Sidebar() {
     },
     {
       id: "ebook",
-      label: "电子书架",
+      label: "已购电子书",
       icon: <BookOpen size={15} />,
       count: countOf("ebook"),
       active: isView("library", "ebook"),
@@ -300,6 +369,28 @@ export function Sidebar() {
 
             <div style={{ width: 28, height: 1, background: "var(--border)", margin: "4px 0" }} />
 
+            <button
+              type="button"
+              title="官方全库（发现广场）"
+              data-testid="nav-catalog-rail"
+              onClick={() => navigate({ view: "catalog" })}
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 9,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                background: inCatalogContext ? "var(--paper)" : "transparent",
+                color: inCatalogContext ? "var(--accent)" : "var(--muted)",
+                border: `1px solid ${inCatalogContext ? "var(--border)" : "transparent"}`,
+              }}
+            >
+              <LayoutGrid size={15} />
+            </button>
+
+            <div style={{ width: 28, height: 1, background: "var(--border)", margin: "2px 0" }} />
+
             {[...studyItems, ...shelfItems].map((item) => (
               <button
                 key={item.id}
@@ -447,10 +538,13 @@ export function Sidebar() {
       </div>
 
       {/* 主导航列表 */}
-      <nav style={{ flex: 1, overflowY: "auto", padding: "8px 10px", display: "flex", flexDirection: "column", gap: 16 }}>
+      <nav style={{ flex: 1, overflowY: "auto", padding: "8px 10px", display: "flex", flexDirection: "column", gap: 15 }}>
         <div>
           <div
             style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
               fontSize: 11,
               fontWeight: 600,
               color: "var(--muted)",
@@ -458,13 +552,14 @@ export function Sidebar() {
               letterSpacing: "0.04em",
             }}
           >
-            学习区
+            <span>官方全库</span>
+            <span style={{ fontSize: 10, fontWeight: 500, opacity: 0.78 }}>免登录</span>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            {studyItems.map((item) => (
+            {catalogItems.map((item) => (
               <SidebarRow
                 key={item.id}
-                testId={`nav-${item.id}`}
+                testId={item.testId}
                 icon={item.icon}
                 label={item.label}
                 active={item.active}
@@ -484,7 +579,37 @@ export function Sidebar() {
               letterSpacing: "0.04em",
             }}
           >
-            已购书房
+            我的学习
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+            {studyItems.map((item) => (
+              <SidebarRow
+                key={item.id}
+                testId={`nav-${item.id}`}
+                icon={item.icon}
+                label={item.label}
+                active={item.active}
+                onClick={item.onClick}
+              />
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              fontSize: 11,
+              fontWeight: 600,
+              color: "var(--muted)",
+              padding: "0 8px 6px",
+              letterSpacing: "0.04em",
+            }}
+          >
+            <span>已购书房</span>
+            {!loggedIn && <span style={{ fontSize: 10, fontWeight: 500, opacity: 0.75 }}>需登录</span>}
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
             {shelfItems.map((item) => (

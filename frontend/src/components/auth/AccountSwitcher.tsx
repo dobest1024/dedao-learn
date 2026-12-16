@@ -1,26 +1,93 @@
 import React, { useState } from "react";
-import { Check, LogOut, Plus, UserCheck } from "lucide-react";
+import { Check, LogIn, LogOut, Plus, UserCheck } from "lucide-react";
 import { api, imgUrl } from "../../api/client";
 import { useAppStore } from "../../stores/app";
-import { Button, Dialog, Popover } from "../common";
-import { LoginPanel } from "./LoginView";
+import { Button, Popover } from "../common";
 
 export interface AccountSwitcherProps {
   collapsed?: boolean;
 }
 
 /**
- * 侧栏底部账号胶囊与弹出切换器（支持多账号切换、新增登录账号、退出登录）。
+ * 侧栏底部账号胶囊与弹出切换器：
+ * - 未登录时显示醒目温润的「登录同步已购」按钮，点击唤起全局登录弹窗；
+ * - 已登录时支持多账号切换、新增登录账号、退出登录。
  */
 export function AccountSwitcher({ collapsed = false }: AccountSwitcherProps) {
+  const loggedIn = useAppStore((s) => s.loggedIn);
   const user = useAppStore((s) => s.user);
   const accounts = useAppStore((s) => s.accounts);
   const refreshAuth = useAppStore((s) => s.refreshAuth);
   const bumpLibrary = useAppStore((s) => s.bumpLibrary);
+  const setLoginModalOpen = useAppStore((s) => s.setLoginModalOpen);
   const toast = useAppStore((s) => s.toast);
 
-  const [addOpen, setAddOpen] = useState(false);
   const [busyUid, setBusyUid] = useState<string | null>(null);
+
+  if (!loggedIn) {
+    if (collapsed) {
+      return (
+        <button
+          type="button"
+          data-testid="sidebar-login-btn"
+          title="登录同步已购"
+          onClick={() => setLoginModalOpen(true)}
+          className="sip-btn sip-btn--secondary sip-btn--icon"
+          style={{ width: 34, height: 34, borderRadius: 9, color: "var(--accent)" }}
+        >
+          <LogIn size={15} />
+        </button>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        data-testid="sidebar-login-btn"
+        onClick={() => setLoginModalOpen(true)}
+        style={{
+          width: "100%",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          padding: "7px 10px",
+          borderRadius: 8,
+          background: "var(--paper)",
+          border: "1px solid var(--border)",
+          color: "var(--ink)",
+          textAlign: "left",
+        }}
+      >
+        <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+          <span
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: "50%",
+              background: "var(--list)",
+              border: "1px solid var(--border)",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              color: "var(--accent)",
+              flexShrink: 0,
+            }}
+          >
+            <LogIn size={12.5} />
+          </span>
+          <span style={{ minWidth: 0 }}>
+            <span style={{ display: "block", fontSize: 12.5, fontWeight: 600, color: "var(--ink)" }}>
+              登录同步已购
+            </span>
+            <span style={{ display: "block", fontSize: 10.5, color: "var(--muted)" }}>
+              本机导入 · 扫码 · Cookie
+            </span>
+          </span>
+        </span>
+      </button>
+    );
+  }
 
   const displayName = user?.nickname || accounts.find((a) => a.active)?.name || "已登录账号";
   const avatar = user?.avatar || accounts.find((a) => a.active)?.avatar || "";
@@ -186,7 +253,7 @@ export function AccountSwitcher({ collapsed = false }: AccountSwitcherProps) {
               style={{ justifyContent: "flex-start" }}
               onClick={() => {
                 close();
-                setAddOpen(true);
+                setLoginModalOpen(true);
               }}
             >
               添加 / 导入其他账号
@@ -204,16 +271,6 @@ export function AccountSwitcher({ collapsed = false }: AccountSwitcherProps) {
           </div>
         )}
       </Popover>
-
-      <Dialog open={addOpen} onClose={() => setAddOpen(false)} title="添加或切换得到账号" width={480}>
-        <LoginPanel
-          embedded
-          onSuccess={() => {
-            setAddOpen(false);
-            bumpLibrary();
-          }}
-        />
-      </Dialog>
     </>
   );
 }

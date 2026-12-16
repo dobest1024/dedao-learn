@@ -2,7 +2,8 @@ import React, { useEffect, useState } from "react";
 import type { CourseDetail, LessonKind } from "../../api/client";
 import { useAppStore } from "../../stores/app";
 import { SIP_LAYOUT } from "../../theme/tokens";
-import { EmptyState, Splitter } from "../common";
+import { LoginPanel, LoginView } from "../auth/LoginView";
+import { Dialog, EmptyState, Splitter } from "../common";
 import { CommandModal } from "../hub/CommandModal";
 import { KnowledgeView } from "../hub/KnowledgeView";
 import { StatsView } from "../hub/StatsView";
@@ -14,14 +15,16 @@ import { LibraryView } from "../library/LibraryView";
 import { SettingsView } from "../settings/SettingsView";
 import { Sidebar } from "./Sidebar";
 
-// 通过 Vite eager glob 动态接入 reader 模块导出：未就绪时平滑降级为纸感占位，文件落盘即刻生效
+// 通过 Vite eager glob 动态接入模块导出：未就绪时平滑降级为纸感占位，文件落盘即刻生效
 const readerModules = import.meta.glob<Record<string, any>>(
   [
+    "../catalog/CatalogView*.tsx",
     "../reader/LessonView*.tsx",
     "../player/MiniPlayer*.tsx",
     "../companion/CompanionPanel*.tsx",
     "../poster/PosterModal*.tsx",
     "../ebook/EbookShelf*.tsx",
+    "../ebook/EbookDetailView*.tsx",
     "../ebook/EbookReader*.tsx",
   ],
   { eager: true },
@@ -37,11 +40,13 @@ function pickExport<P = any>(fileHint: string, exportName: string): React.Compon
   return null;
 }
 
+const CatalogViewComp = pickExport<{}>("/CatalogView.tsx", "CatalogView");
 const LessonViewComp = pickExport<{ kind: LessonKind; enid: string }>("/LessonView.tsx", "LessonView");
 const MiniPlayerComp = pickExport<{}>("/MiniPlayer.tsx", "MiniPlayer");
 const CompanionPanelComp = pickExport<{}>("/CompanionPanel.tsx", "CompanionPanel");
 const PosterModalComp = pickExport<{}>("/PosterModal.tsx", "PosterModal");
 const EbookShelfComp = pickExport<{}>("/EbookShelf.tsx", "EbookShelf");
+const EbookDetailViewComp = pickExport<{ enid: string }>("/EbookDetailView.tsx", "EbookDetailView");
 const EbookReaderComp = pickExport<{ enid: string }>("/EbookReader.tsx", "EbookReader");
 
 function PlaceholderStage({ title, desc }: { title: string; desc: string }) {
@@ -61,6 +66,7 @@ function PlaceholderStage({ title, desc }: { title: string; desc: string }) {
  */
 export function SipShell() {
   const route = useAppStore((s) => s.route);
+  const loggedIn = useAppStore((s) => s.loggedIn);
   const activeCourseEnid = useAppStore((s) => s.activeCourseEnid);
   const middleWidth = useAppStore((s) => s.middleWidth);
   const setMiddleWidth = useAppStore((s) => s.setMiddleWidth);
@@ -68,6 +74,9 @@ export function SipShell() {
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const commandOpen = useAppStore((s) => s.commandOpen);
   const setCommandOpen = useAppStore((s) => s.setCommandOpen);
+  const loginModalOpen = useAppStore((s) => s.loginModalOpen);
+  const setLoginModalOpen = useAppStore((s) => s.setLoginModalOpen);
+  const bumpLibrary = useAppStore((s) => s.bumpLibrary);
   const navigate = useAppStore((s) => s.navigate);
 
   const [courseDetail, setCourseDetail] = useState<CourseDetail | null>(null);
@@ -142,9 +151,31 @@ export function SipShell() {
 
         {/* 右主区 + 伴读栏 */}
         <main style={{ flex: 1, minWidth: 0, height: "100%", display: "flex", flexDirection: "row", overflow: "hidden" }}>
-          {route.view === "home" && <HomeView />}
+          {route.view === "catalog" &&
+            (CatalogViewComp ? (
+              <CatalogViewComp />
+            ) : (
+              <PlaceholderStage title="官方全库加载中" desc="正在铺开全部课程、听书与电子书分类广场…" />
+            ))}
 
-          {route.view === "library" && <LibraryView category={route.category || "bauhinia"} />}
+          {route.view === "home" &&
+            (loggedIn ? <HomeView /> : <LoginView inShell sectionLabel="继续学习 · 登录同步学习记录" />)}
+
+          {route.view === "library" &&
+            (loggedIn ? (
+              <LibraryView category={route.category || "bauhinia"} />
+            ) : (
+              <LoginView
+                inShell
+                sectionLabel={
+                  route.category === "odob"
+                    ? "已购听书 · 需登录同步"
+                    : route.category === "ebook"
+                      ? "已购电子书 · 需登录同步"
+                      : "已购课程 · 需登录同步"
+                }
+              />
+            ))}
 
           {route.view === "course" && (
             <CourseOverviewView detail={courseDetail} onDetailPatch={setCourseDetail} />
@@ -187,12 +218,23 @@ export function SipShell() {
           {route.view === "settings" && <SettingsView />}
 
           {route.view === "ebook" &&
-            (EbookShelfComp ? (
+            (!loggedIn ? (
+              <LoginView inShell sectionLabel="已购电子书架 · 需登录同步" />
+            ) : EbookShelfComp ? (
               <div style={{ flex: 1, minWidth: 0, height: "100%", overflow: "hidden" }}>
                 <EbookShelfComp />
               </div>
             ) : (
               <LibraryView category="ebook" />
+            ))}
+
+          {route.view === "ebookDetail" &&
+            (EbookDetailViewComp ? (
+              <div style={{ flex: 1, minWidth: 0, height: "100%", overflow: "hidden" }}>
+                <EbookDetailViewComp enid={route.enid || ""} />
+              </div>
+            ) : (
+              <PlaceholderStage title="电子书详情加载中" desc={`正在打开电子书详情 ${route.enid || ""}…`} />
             ))}
 
           {route.view === "ebookReader" &&
@@ -209,9 +251,23 @@ export function SipShell() {
       {/* 底部全局持久迷你播放条 */}
       {MiniPlayerComp ? <MiniPlayerComp /> : null}
 
-      {/* 全局模态框：⌘K 搜索与金句海报工坊 */}
+      {/* 全局模态框：⌘K 搜索、金句海报工坊与账号登录弹窗 */}
       {commandOpen || true ? <CommandModal /> : null}
       {PosterModalComp ? <PosterModalComp /> : null}
+      <Dialog
+        open={loginModalOpen}
+        onClose={() => setLoginModalOpen(false)}
+        title="登录得到账号 · 同步已购书房"
+        width={480}
+      >
+        <LoginPanel
+          embedded
+          onSuccess={() => {
+            setLoginModalOpen(false);
+            bumpLibrary();
+          }}
+        />
+      </Dialog>
     </div>
   );
 }

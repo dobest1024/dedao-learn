@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Cookie, HardDriveDownload, QrCode, RefreshCw, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Cookie, HardDriveDownload, QrCode, RefreshCw, ShieldCheck } from "lucide-react";
 import { api, imgUrl, type LocalSession, type QrSession } from "../../api/client";
 import { detectWailsHost, useAppStore } from "../../stores/app";
 import { SIP_THEMES } from "../../theme/tokens";
@@ -468,17 +468,28 @@ export function LoginPanel({ embedded = false, onSuccess }: LoginPanelProps) {
   );
 }
 
+export interface LoginViewProps {
+  /** 作为三栏主舞台内嵌页渲染（未登录切到「我的已购」或「继续学习」时展示） */
+  inShell?: boolean;
+  sectionLabel?: string;
+}
+
 /**
- * 未登录全屏入口页（保留 48px 顶栏、Wails 红绿灯 84px 避让与主题快切）。
+ * 登录入口页：支持三栏主舞台内嵌模式（不锁死侧栏，随时可回官方全库）与独立全屏模式。
  */
-export function LoginView() {
+export function LoginView({ inShell = false, sectionLabel = "已购书房" }: LoginViewProps = {}) {
   const settings = useAppStore((s) => s.settings);
   const setTheme = useAppStore((s) => s.setTheme);
+  const navigate = useAppStore((s) => s.navigate);
+  const bumpLibrary = useAppStore((s) => s.bumpLibrary);
   const isWails = detectWailsHost();
 
   return (
     <div
+      data-testid="login-view"
       style={{
+        flex: 1,
+        minWidth: 0,
         width: "100%",
         height: "100%",
         display: "flex",
@@ -490,41 +501,58 @@ export function LoginView() {
       <header
         className="sip-topbar wails-drag"
         style={{
-          paddingLeft: isWails ? 84 : 20,
-          background: "var(--list)",
+          paddingLeft: !inShell && isWails ? 84 : 16,
+          background: inShell ? "var(--paper)" : "var(--list)",
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span
-            style={{
-              width: 8,
-              height: 8,
-              borderRadius: "50%",
-              background: "var(--accent-dot)",
-              display: "inline-block",
-            }}
-          />
-          <span style={{ fontFamily: "var(--font-serif)", fontSize: 15, fontWeight: 600 }}>细品得到</span>
+          {inShell ? (
+            <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--ink)" }}>{sectionLabel}</span>
+          ) : (
+            <>
+              <span
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: "50%",
+                  background: "var(--accent-dot)",
+                  display: "inline-block",
+                }}
+              />
+              <span style={{ fontFamily: "var(--font-serif)", fontSize: 15, fontWeight: 600 }}>细品得到</span>
+            </>
+          )}
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          {SIP_THEMES.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              title={t.name}
-              onClick={() => void setTheme(t.id)}
-              style={{
-                padding: "3px 8px",
-                borderRadius: 6,
-                fontSize: 11.5,
-                background: settings.theme === t.id ? "var(--card)" : "transparent",
-                color: settings.theme === t.id ? "var(--ink)" : "var(--muted)",
-                border: `1px solid ${settings.theme === t.id ? "var(--border)" : "transparent"}`,
-              }}
+          {inShell ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<ArrowLeft size={13} />}
+              onClick={() => navigate({ view: "catalog" })}
             >
-              {t.name}
-            </button>
-          ))}
+              返回官方全库
+            </Button>
+          ) : (
+            SIP_THEMES.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                title={t.name}
+                onClick={() => void setTheme(t.id)}
+                style={{
+                  padding: "3px 8px",
+                  borderRadius: 6,
+                  fontSize: 11.5,
+                  background: settings.theme === t.id ? "var(--card)" : "transparent",
+                  color: settings.theme === t.id ? "var(--ink)" : "var(--muted)",
+                  border: `1px solid ${settings.theme === t.id ? "var(--border)" : "transparent"}`,
+                }}
+              >
+                {t.name}
+              </button>
+            ))
+          )}
         </div>
       </header>
 
@@ -539,24 +567,26 @@ export function LoginView() {
           padding: "32px 20px",
         }}
       >
-        <div style={{ textAlign: "center", marginBottom: 26 }}>
+        <div style={{ textAlign: "center", marginBottom: 24, maxWidth: 440 }}>
           <h1
             style={{
               margin: 0,
               fontFamily: "var(--font-serif)",
-              fontSize: 26,
+              fontSize: inShell ? 23 : 26,
               fontWeight: 600,
               letterSpacing: "0.02em",
             }}
           >
-            细品得到
+            {inShell ? "登录同步你的已购书房" : "细品得到"}
           </h1>
-          <p style={{ margin: "8px 0 0", fontSize: 13.5, color: "var(--muted)" }}>
-            把买过的课程真正学进去、划下来、再遇见
+          <p style={{ margin: "8px 0 0", fontSize: 13, color: "var(--muted)", lineHeight: 1.6 }}>
+            {inShell
+              ? "免登录即可在左侧「官方全库」畅览全部课程、听书与电子书；登录账号后可同步个人已购内容与学习记录。"
+              : "把买过的课程真正学进去、划下来、再遇见"}
           </p>
         </div>
 
-        <LoginPanel />
+        <LoginPanel onSuccess={() => bumpLibrary()} />
       </main>
     </div>
   );

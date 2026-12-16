@@ -511,6 +511,12 @@ const catalogItems: MockCatalogRecord[] = [];
   });
 }
 
+const lessonIndex = new Map<string, { p: Product; l: Lesson }>();
+for (const p of products) {
+  if (p.category === "ebook") continue;
+  for (const ch of lessonsFor(p)) for (const l of ch.lessons) lessonIndex.set(l.enid, { p, l });
+}
+
 const catalogProductMap = new Map<string, { product: Product; chapters: Chapter[]; lockedAfter: number }>();
 for (const c of catalogItems) {
   if (products.some((p) => p.enid === c.enid)) continue;
@@ -593,12 +599,6 @@ function filterCatalogItems(q: URLSearchParams): MockCatalogRecord[] {
     list = [...list].sort((a, b) => b.learnCount - a.learnCount);
   }
   return list;
-}
-
-const lessonIndex = new Map<string, { p: Product; l: Lesson }>();
-for (const p of products) {
-  if (p.category === "ebook") continue;
-  for (const ch of lessonsFor(p)) for (const l of ch.lessons) lessonIndex.set(l.enid, { p, l });
 }
 
 function blocksFor(l: Lesson): Block[] {
