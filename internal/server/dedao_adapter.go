@@ -21,6 +21,7 @@ type courseBriefMeta struct {
 // DedaoBackend 将 internal/config.SessionStore 与 internal/dedao.Client 适配为 server.Backend。
 type DedaoBackend struct {
 	sessions *config.SessionStore
+	baseURL  string // 仅测试覆盖上游地址使用
 
 	briefMu     sync.Mutex
 	courseBrief map[string]courseBriefMeta
@@ -53,20 +54,34 @@ func mapDedaoErr(err error) error {
 	return &UpstreamError{Kind: "upstream", Msg: err.Error()}
 }
 
+// SetBaseURLForTest 覆盖得到上游 BaseURL（仅供 httptest 集成单测使用）。
+func (b *DedaoBackend) SetBaseURLForTest(u string) *DedaoBackend {
+	b.baseURL = strings.TrimRight(strings.TrimSpace(u), "/")
+	return b
+}
+
+func (b *DedaoBackend) newClient(opts dedao.CookieOptions) *dedao.Client {
+	cli := dedao.New(opts)
+	if b.baseURL != "" {
+		cli.SetBaseURL(b.baseURL)
+	}
+	return cli
+}
+
 func (b *DedaoBackend) activeClient() (*dedao.Client, *config.Account, error) {
 	acc := b.sessions.Active()
 	if acc == nil {
 		return nil, nil, ErrNotLoggedIn
 	}
-	return dedao.New(acc.Cookies), acc, nil
+	return b.newClient(acc.Cookies), acc, nil
 }
 
 // clientOrAnon 已登录时携带账号 Cookie，未登录时使用匿名客户端（支持公开免费课程试读）。
 func (b *DedaoBackend) clientOrAnon() *dedao.Client {
 	if acc := b.sessions.Active(); acc != nil {
-		return dedao.New(acc.Cookies)
+		return b.newClient(acc.Cookies)
 	}
-	return dedao.New(dedao.CookieOptions{})
+	return b.newClient(dedao.CookieOptions{})
 }
 
 // LoggedIn 当前是否存在激活账号。
