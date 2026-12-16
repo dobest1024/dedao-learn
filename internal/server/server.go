@@ -57,6 +57,7 @@ type Server struct {
 	prefetch       *ebookPrefetchManager
 	coursePrefetch *coursePrefetchManager
 	aiSvc          *ai.Service
+	videoMgr       *ai.VideoManager
 	proxyClient    *http.Client
 	handler        http.Handler
 
@@ -139,6 +140,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 
+	aiSvc := ai.New(d, cfg.AIHTTP)
 	s := &Server{
 		cfg:                cfg,
 		db:                 d,
@@ -148,7 +150,8 @@ func New(cfg Config) (*Server, error) {
 		downloader:         dl,
 		prefetch:           newEbookPrefetchManager(),
 		coursePrefetch:     newCoursePrefetchManager(),
-		aiSvc:              ai.New(d, cfg.AIHTTP),
+		aiSvc:              aiSvc,
+		videoMgr:           ai.NewVideoManager(cfg.DataDir, aiSvc),
 		proxyClient:        newSafeProxyClient(cfg.AllowLoopbackUpstreamForTest),
 		qrSessions:         map[string]qrEntry{},
 		statsHealTried:     map[string]time.Time{},
@@ -161,6 +164,9 @@ func New(cfg Config) (*Server, error) {
 
 // Close 释放后台电子书预取、课程文稿预取、离线下载队列与数据库连接。
 func (s *Server) Close() error {
+	if s.videoMgr != nil {
+		s.videoMgr.Close()
+	}
 	if s.prefetch != nil {
 		s.prefetch.Close()
 	}
@@ -256,6 +262,7 @@ func (s *Server) buildMux() http.Handler {
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	s.registerAIRoutes(mux)
+	s.registerAIMediaRoutes(mux)
 
 	// 海报与文件定位
 	mux.HandleFunc("POST /api/posters", s.handleSavePoster)

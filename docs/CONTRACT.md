@@ -194,6 +194,21 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 - `GET /api/ai/cards?targetKind=course|odob|ebook&targetId=...` → `{cached:bool, deck:CardDeck|null}`
 - `POST /api/ai/cards` `{targetKind, targetId, title, sourceTitle, author?, contextText?, refresh?, providerId?, model?}` → `CardDeck = {targetKey, title, sourceTitle, author, modelLabel, isFallback, updatedAt, slides:[{kind:"cover"|"point"|"summary", kicker, title, subtitle, bullets:string[], quote, timestamp}]}`（落盘 SQLite `ai_cards` 表；未配置可用 AI 时返回 `isFallback:true` 本地结构提炼卡，配置 AI 后自动重生成自愈覆盖）
 
+**对话生图与视觉图解（`/api/ai/image/*`）**
+- `GET /api/ai/image/config` → `{provider:"auto"|"seedream"|"custom"|"codex_cli"|"gemini"|"openai"|"siliconflow", model, aspectRatio:"1:1"|"16:9"|"3:4"|"4:3"|"9:16", customBaseUrl, hasCustomKey:bool, hasSeedreamKey:bool, hasKey:bool, providers:[{id, name, defaultModel, hasKey:bool, ready:bool, reason?}]}`（密钥严格只写不读，永不返回明文）
+- `PUT /api/ai/image/config` `{provider?, model?, aspectRatio?, customBaseUrl?, customApiKey?, seedreamApiKey?, apiKey?, clearCustomKey?, clearSeedreamKey?, clearKey?}` → 同上
+- `POST /api/ai/image/generate` `{prompt, contextText?, title?, targetKey?, provider?, model?, aspectRatio?}` → `{id, url:"/api/ai/media/images/<file>", fileName, mimeType, prompt, revisedPrompt?, provider, model, aspectRatio, isSvgFallback:bool, width, height, targetKey?, title?, createdAt}`（`auto` 按 `custom -> seedream -> gemini -> openai -> siliconflow -> codex_cli` 选择就绪服务商；零密钥时自动降级为经 XSS 清洗的出版级 SVG 概念图解；按 `targetKey` 持久化最近 30 条）
+- `GET /api/ai/image/list?targetKey=...` → `{images:[ImageGenResult]}`
+- `GET /api/ai/media/images/{name}`：安全静态读取 `<dataDir>/ai-media/images/<name>`（SVG 附 `Content-Security-Policy: sandbox`）
+
+**AI 讲解视频生成（`/api/ai/video/*`，纯客户端 MP4 + 交互式 HTML/SVG 舞台）**
+- `GET /api/ai/video/config` & `PUT /api/ai/video/config` → `{modelProvider:"follow_chat"|providerId, model, aspectRatio:"9:16"|"3:4"|"16:9"|"1:1", durationSec:30|45|75, resolution:"720p"|"1080p", fps:24|30, enableTts:bool, showSubtitles:bool, bilingualSubtitles:bool, secondLang:"en"|"ja"|"ko"|"fr", ttsVoice:"system"|voiceName, strategy:"auto"|"contrast"|"diagram"|"magazine"|"timeline"|"dialogue"}`（`auto` 自动记录并规避最近 5 条创意策略重复套路）
+- `POST /api/ai/video/generate` `{targetKind, targetId, targetKey?, title, sourceTitle, author?, contextText, prompt?, aspectRatio?, durationSec?, resolution?, fps?, enableTts?, showSubtitles?, bilingualSubtitles?, secondLang?, ttsVoice?, strategy?, modelProvider?, model?}` → `{jobId, status:"queued", job:VideoJob}`
+- `GET /api/ai/video/jobs/{id}` → `VideoJob = {id, targetKey, targetKind, targetId, status:"queued"|"scripting"|"voicing"|"rendering"|"encoding"|"done"|"error"|"cancelled", progress:0..100, stageLabel, strategyUsed, archetype?, title, sourceTitle?, aspectRatio, durationSec, resolution, fps, hasAudio:bool, bilingualSubtitles:bool, videoUrl?, posterUrl?, previewHtmlUrl?, scenes:[{id, title, narration, subtitleZh, subtitleSecond, visualBeat?, svg?, accentColor?, estSec, startSec, endSec}], error?, warning?, createdAt, updatedAt}`
+- `GET /api/ai/video/list?targetKey=...` → `{videos:[VideoJob]}`
+- `DELETE /api/ai/video/jobs/{id}` → `{deleted:true, id, existed:bool}`（取消运行中任务并清理磁盘产物与索引）
+- `GET /api/ai/media/videos/{name}`：基于 `http.ServeFile` 支持 HTTP Range（`206 Partial Content`）流式播放 `.mp4` 以及读取 `-poster.png`、`-stage.html` 交互舞台
+
 **海报**
 - `POST /api/posters` `{dataUri, name?}` → `{path}`；`POST /api/posters/clipboard` `{dataUri}` → `{}`（macOS `osascript` 写剪贴板，前端 Clipboard API 失败时兜底）；`POST /api/reveal` `{path}`（只允许数据目录内路径，`open -R`）
 
