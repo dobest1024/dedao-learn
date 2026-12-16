@@ -311,6 +311,7 @@ export interface EbookChapter {
   chapterId: string;
   title: string;
   index: number;
+  level?: number;
 }
 
 export interface EbookInfo {

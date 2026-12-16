@@ -241,7 +241,7 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
       </div>
 
       {/* 章节与单讲列表 */}
-      <div style={{ flex: 1, overflowY: "auto", padding: "6px 8px 20px" }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "6px 8px 20px" }}>
         {loading ? (
           <div style={{ padding: "36px 0", display: "flex", justifyContent: "center" }}>
             <Spinner label="加载目录…" />
@@ -261,13 +261,14 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
               const readCount = ch.lessons.filter((l) => l.isRead).length;
 
               return (
-                <div key={chKey}>
+                <div key={chKey} style={{ flexShrink: 0 }}>
                   {hasHeader && (
                     <button
                       type="button"
                       onClick={() => toggleChapter(chKey)}
                       style={{
                         width: "100%",
+                        flexShrink: 0,
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "space-between",
@@ -304,6 +305,7 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
                             onClick={() => openLesson(lesson)}
                             style={{
                               width: "100%",
+                              flexShrink: 0,
                               display: "flex",
                               flexDirection: "column",
                               gap: 4,

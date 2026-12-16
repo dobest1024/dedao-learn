@@ -83,10 +83,15 @@
   gap: 16px;
 }
 
+.dd-poster-sidebar > * {
+  flex-shrink: 0;
+}
+
 .dd-poster-field {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .dd-poster-field-row {

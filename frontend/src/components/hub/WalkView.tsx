@@ -209,6 +209,7 @@ export function WalkView() {
       <div
         style={{
           flex: 1,
+          minHeight: 0,
           overflowY: "auto",
           display: "flex",
           alignItems: "center",
@@ -234,6 +235,7 @@ export function WalkView() {
             style={{
               width: "100%",
               maxWidth: 620,
+              flexShrink: 0,
               display: "flex",
               flexDirection: "column",
               gap: 20,

@@ -538,8 +538,8 @@ export function Sidebar() {
       </div>
 
       {/* 主导航列表 */}
-      <nav style={{ flex: 1, overflowY: "auto", padding: "8px 10px", display: "flex", flexDirection: "column", gap: 15 }}>
-        <div>
+      <nav style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "8px 10px", display: "flex", flexDirection: "column", gap: 15 }}>
+        <div style={{ flexShrink: 0 }}>
           <div
             style={{
               display: "flex",
@@ -569,7 +569,7 @@ export function Sidebar() {
           </div>
         </div>
 
-        <div>
+        <div style={{ flexShrink: 0 }}>
           <div
             style={{
               fontSize: 11,
@@ -595,7 +595,7 @@ export function Sidebar() {
           </div>
         </div>
 
-        <div>
+        <div style={{ flexShrink: 0 }}>
           <div
             style={{
               display: "flex",
@@ -690,6 +690,7 @@ function SidebarRow({
       style={{
         width: "100%",
         minHeight: 32,
+        flexShrink: 0,
         padding: "0 10px",
         borderRadius: 7,
         display: "flex",

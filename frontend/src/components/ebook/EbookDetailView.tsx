@@ -244,7 +244,7 @@ export function EbookDetailView(props: EbookDetailViewProps) {
       </header>
 
       {/* 主体区 */}
-      <div style={{ flex: 1, overflowY: "auto", padding: "30px 28px 52px" }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "30px 28px 52px" }}>
         {loading ? (
           <div style={{ padding: "64px 0", display: "flex", justifyContent: "center" }}>
             <Spinner label="正在加载电子书详情与书评…" />
@@ -577,37 +577,41 @@ export function EbookDetailView(props: EbookDetailViewProps) {
                     gap: 4,
                   }}
                 >
-                  {visibleChapters.map((ch, idx) => (
-                    <button
-                      key={`${ch.chapterId}-${idx}`}
-                      type="button"
-                      onClick={() => openReader(idx)}
-                      style={{
-                        padding: "8px 10px",
-                        borderRadius: 7,
-                        textAlign: "left",
-                        fontSize: 13,
-                        color: "var(--ink)",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                        background: "transparent",
-                      }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = "var(--paper)")}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
-                    >
-                      <span
+                  {visibleChapters.map((ch, idx) => {
+                    const indent = ch.level && ch.level > 1 ? Math.min(2, ch.level - 1) * 12 : 0;
+                    return (
+                      <button
+                        key={`${ch.chapterId}-${idx}`}
+                        type="button"
+                        onClick={() => openReader(idx)}
                         style={{
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
+                          padding: `8px 10px 8px ${10 + indent}px`,
+                          borderRadius: 7,
+                          textAlign: "left",
+                          fontSize: ch.level && ch.level > 1 ? 12.5 : 13,
+                          fontWeight: !ch.level || ch.level <= 1 ? 500 : 400,
+                          color: ch.level && ch.level > 1 ? "var(--muted)" : "var(--ink)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          background: "transparent",
                         }}
+                        onMouseEnter={(e) => (e.currentTarget.style.background = "var(--paper)")}
+                        onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
                       >
-                        {ch.title || `第 ${idx + 1} 章`}
-                      </span>
-                    </button>
-                  ))}
+                        <span
+                          style={{
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {ch.title || `第 ${idx + 1} 章`}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </section>

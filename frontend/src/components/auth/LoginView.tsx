@@ -559,6 +559,7 @@ export function LoginView({ inShell = false, sectionLabel = "已购书房" }: Lo
       <main
         style={{
           flex: 1,
+          minHeight: 0,
           overflowY: "auto",
           display: "flex",
           flexDirection: "column",
@@ -567,7 +568,7 @@ export function LoginView({ inShell = false, sectionLabel = "已购书房" }: Lo
           padding: "32px 20px",
         }}
       >
-        <div style={{ textAlign: "center", marginBottom: 24, maxWidth: 440 }}>
+        <div style={{ textAlign: "center", marginBottom: 24, maxWidth: 440, flexShrink: 0 }}>
           <h1
             style={{
               margin: 0,

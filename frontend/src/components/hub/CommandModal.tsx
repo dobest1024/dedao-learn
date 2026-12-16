@@ -449,14 +449,14 @@ export function CommandModal() {
         </div>
 
         {/* 列表结果 */}
-        <div style={{ flex: 1, overflowY: "auto", padding: "8px 8px 10px" }}>
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "8px 8px 10px" }}>
           {entries.length === 0 ? (
             <div style={{ padding: "32px 16px", textAlign: "center", fontSize: 13, color: "var(--muted)" }}>
               {searching ? "正在检索本地知识库与官方全库…" : "未找到匹配结果"}
             </div>
           ) : (
             [...grouped.entries()].map(([groupName, rows]) => (
-              <div key={groupName} style={{ marginBottom: 8 }}>
+              <div key={groupName} style={{ marginBottom: 8, flexShrink: 0 }}>
                 <div
                   style={{
                     fontSize: 11,
@@ -477,6 +477,7 @@ export function CommandModal() {
                       onClick={item.run}
                       style={{
                         width: "100%",
+                        flexShrink: 0,
                         display: "flex",
                         alignItems: "flex-start",
                         gap: 10,
