@@ -606,7 +606,7 @@ func buildBuiltinSceneSVG(strategy string, idx, total int, title, body, accent s
 	var textNodes strings.Builder
 	for i, ln := range lines {
 		fmt.Fprintf(&textNodes,
-			`<text x="300" y="%d" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB',sans-serif" font-size="22" font-weight="500" fill="#3D3A34">%s</text>`+"\n",
+			`<text x="300" y="%d" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',sans-serif" font-size="22" font-weight="500" fill="#3D3A34">%s</text>`+"\n",
 			248+i*36, html.EscapeString(ln),
 		)
 	}
@@ -728,7 +728,7 @@ func BuildInteractiveStageHTML(
     height: 100%%;
     background: #F4F1EA;
     color: #1F1E1C;
-    font-family: 'PingFang SC', 'Hiragino Sans GB', 'SF Pro Display', -apple-system, sans-serif;
+    font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', 'SF Pro Display', -apple-system, sans-serif;
     overflow: hidden;
     display: flex;
     align-items: center;
@@ -991,7 +991,7 @@ func BuildSceneFrameHTML(
     width: %dpx; height: %dpx; overflow: hidden;
     background: radial-gradient(circle at 18%% 14%%, #FFFDF9 0%%, #F5F1E8 62%%, #EDE7DA 100%%);
     color: #1F1E1C;
-    font-family: 'PingFang SC', 'Hiragino Sans GB', 'SF Pro Display', sans-serif;
+    font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', 'SF Pro Display', sans-serif;
     -webkit-font-smoothing: antialiased;
   }
   .progress-track { position: fixed; top: 0; left: 0; width: 100%%; height: 6px; background: rgba(31,30,28,0.08); }

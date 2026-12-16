@@ -11,21 +11,67 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
 	"dedao-learn/internal/db"
+	"dedao-learn/internal/sysutil"
 )
 
 // ErrNoFFmpeg 表示本机未安装 ffmpeg。
 var ErrNoFFmpeg = errors.New("未检测到 ffmpeg，无法离线转存 MP3")
 
-// FindFFmpeg 查找本机可用的 ffmpeg 可执行文件路径（兼容 macOS 打包 .app 的精简 PATH）。
+// FindFFmpeg 查找本机可用的 ffmpeg 可执行文件路径（兼容 macOS 打包 .app 的精简 PATH 与 Windows 常见安装路径）。
 func FindFFmpeg() string {
-	if p, err := exec.LookPath("ffmpeg"); err == nil && p != "" {
+	return findMediaTool("ffmpeg")
+}
+
+// FindFFprobe 查找本机可用的 ffprobe 可执行文件路径（优先与 FindFFmpeg 同目录）。
+func FindFFprobe() string {
+	if ff := FindFFmpeg(); ff != "" {
+		name := "ffprobe"
+		if runtime.GOOS == "windows" {
+			name = "ffprobe.exe"
+		}
+		sibling := filepath.Join(filepath.Dir(ff), name)
+		if st, err := os.Stat(sibling); err == nil && !st.IsDir() {
+			return sibling
+		}
+	}
+	return findMediaTool("ffprobe")
+}
+
+func findMediaTool(tool string) string {
+	bin := tool
+	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(bin), ".exe") {
+		bin += ".exe"
+	}
+	if p, err := exec.LookPath(bin); err == nil && p != "" {
 		return p
 	}
-	for _, cand := range []string{"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"} {
+	var candidates []string
+	if runtime.GOOS == "windows" {
+		candidates = append(candidates,
+			filepath.Join(`C:\ffmpeg\bin`, bin),
+			filepath.Join(`C:\ProgramData\chocolatey\bin`, bin),
+		)
+		if pf := os.Getenv("ProgramFiles"); pf != "" {
+			candidates = append(candidates, filepath.Join(pf, "ffmpeg", "bin", bin))
+		}
+		if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+			candidates = append(candidates, filepath.Join(localApp, "Microsoft", "WinGet", "Links", bin))
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			candidates = append(candidates, filepath.Join(home, "scoop", "shims", bin))
+		}
+	} else {
+		candidates = append(candidates,
+			filepath.Join("/opt/homebrew/bin", bin),
+			filepath.Join("/usr/local/bin", bin),
+		)
+	}
+	for _, cand := range candidates {
 		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
 			return cand
 		}
@@ -94,7 +140,7 @@ func (c *ImageCache) Put(rawURL, contentType string, data []byte) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	if err := os.Rename(tmpName, bp); err != nil {
+	if err := sysutil.RenameRetry(tmpName, bp); err != nil {
 		_ = os.Remove(tmpName)
 		return err
 	}
@@ -301,7 +347,7 @@ func (d *Downloader) runOne(ctx context.Context, job Job) {
 		_ = d.store.PutDownload(db.Download{Kind: job.Kind, Enid: job.Enid, Title: job.Title, Status: "error", Error: msg})
 		return
 	}
-	if err := os.Rename(tmp, target); err != nil {
+	if err := sysutil.RenameRetry(tmp, target); err != nil {
 		_ = os.Remove(tmp)
 		_ = d.store.PutDownload(db.Download{Kind: job.Kind, Enid: job.Enid, Title: job.Title, Status: "error", Error: err.Error()})
 		return
@@ -325,6 +371,7 @@ func defaultFFmpegConvert(ctx context.Context, ffmpegBin, mediaURL, outFile stri
 		"-f", "mp3",
 		outFile,
 	)
+	sysutil.HideCmdWindow(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

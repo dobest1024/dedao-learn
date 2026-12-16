@@ -133,13 +133,17 @@ func (s *Server) startLocked() error {
 	return nil
 }
 
-func (s *Server) stopLocked() {
+func (s *Server) detachServerLocked() (*http.Server, net.Listener) {
 	srv := s.httpServer
 	ln := s.listener
 	s.httpServer = nil
 	s.listener = nil
 	s.running = false
 	s.endpointURL = ""
+	return srv, ln
+}
+
+func shutdownMCPServer(srv *http.Server, ln net.Listener) {
 	if srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = srv.Shutdown(ctx)
@@ -152,9 +156,10 @@ func (s *Server) stopLocked() {
 // Close 干净关闭 MCP listener，保证零 goroutine 泄漏。
 func (s *Server) Close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.closed = true
-	s.stopLocked()
+	srv, ln := s.detachServerLocked()
+	s.mu.Unlock()
+	shutdownMCPServer(srv, ln)
 	return nil
 }
 
@@ -172,12 +177,15 @@ func (s *Server) Toggle(enabled bool) (StatusResponse, error) {
 	}
 	_ = s.db.SetSetting(settingEnabled, val)
 	var err error
+	var stopSrv *http.Server
+	var stopLn net.Listener
 	if enabled && !s.running {
 		err = s.startLocked()
 	} else if !enabled && s.running {
-		s.stopLocked()
+		stopSrv, stopLn = s.detachServerLocked()
 	}
 	s.mu.Unlock()
+	shutdownMCPServer(stopSrv, stopLn)
 	if err != nil {
 		return s.Status(), err
 	}

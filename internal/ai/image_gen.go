@@ -12,13 +12,18 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"dedao-learn/internal/sysutil"
 )
 
 // ImageGenConfig 持久化到 SQLite settings 的生图配置（严禁包含明文 API Key）。
@@ -571,6 +576,9 @@ func generateOpenAICompatImage(
 		return raw, ext, mimeType, first.RevisedPrompt, nil
 	}
 	if imgURL := strings.TrimSpace(first.URL); imgURL != "" {
+		if err := validateExternalImageURL(ctx, imgURL, allowLoopbackImageURLForTest); err != nil {
+			return nil, "", "", "", fmt.Errorf("拒绝下载不安全的图片地址: %w", err)
+		}
 		dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, imgURL, nil)
 		if err != nil {
 			return nil, "", "", "", err
@@ -591,6 +599,48 @@ func generateOpenAICompatImage(
 		return raw, ext, mimeType, first.RevisedPrompt, nil
 	}
 	return nil, "", "", "", errors.New("生图响应中既没有 b64_json 也没有 url")
+}
+
+// allowLoopbackImageURLForTest 仅在单元测试中使用 httptest 回环地址时放行。
+var allowLoopbackImageURLForTest bool
+
+var cgnatImagePrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+func validateExternalImageURL(ctx context.Context, rawURL string, allowLoopback bool) error {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return errors.New("仅允许合法的 http/https 图片链接")
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); ip != nil {
+		if isPrivateOrBlockedImageIP(ip, allowLoopback) {
+			return errors.New("不允许访问内网或保留 IP 地址")
+		}
+		return nil
+	}
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil || len(addrs) == 0 {
+		return errors.New("无法解析图片主机地址")
+	}
+	for _, a := range addrs {
+		if isPrivateOrBlockedImageIP(a.IP, allowLoopback) {
+			return errors.New("目标域名解析到受限内网地址")
+		}
+	}
+	return nil
+}
+
+func isPrivateOrBlockedImageIP(ip net.IP, allowLoopback bool) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() {
+		return !allowLoopback
+	}
+	return addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() || addr.IsUnspecified() || cgnatImagePrefix.Contains(addr)
 }
 
 func generateGeminiImage(
@@ -703,6 +753,7 @@ func generateCodexCLIImage(
 
 	cmd := exec.CommandContext(runCtx, codexBin, "app-server", "--listen", "stdio://", "-c", "mcp_servers={}")
 	cmd.Dir = workDir
+	sysutil.HideCmdWindow(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, "", "", "", err

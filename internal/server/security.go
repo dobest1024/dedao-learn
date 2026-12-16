@@ -31,19 +31,23 @@ func isAllowedOrigin(origin, reqHost string, devMode bool) bool {
 	if origin == "" {
 		return true
 	}
-	if origin == "wails://wails" || origin == "http://wails.localhost" || origin == "wails://wails.localhost" {
+	if origin == "wails://wails" {
 		return true
 	}
 	if origin == "http://"+reqHost {
 		return true
 	}
-	if devMode {
-		u, err := url.Parse(origin)
-		if err == nil && u.Scheme == "http" {
-			h := strings.ToLower(u.Hostname())
-			if h == "127.0.0.1" || h == "localhost" {
-				return true
-			}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	if h == "wails.localhost" && (u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "wails") {
+		return true
+	}
+	if devMode && u.Scheme == "http" {
+		if h == "127.0.0.1" || h == "localhost" {
+			return true
 		}
 	}
 	return false

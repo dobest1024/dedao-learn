@@ -246,6 +246,8 @@ func (s *Server) handleGenerateAIImage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) appendAIImageHistory(item ai.ImageGenResult) {
+	s.aiMediaIdxMu.Lock()
+	defer s.aiMediaIdxMu.Unlock()
 	key := strings.TrimSpace(item.TargetKey)
 	if key == "" {
 		key = "global"
@@ -373,6 +375,8 @@ func (s *Server) persistAIVideoJob(job ai.VideoJob) {
 }
 
 func (s *Server) appendVideoIndex(indexKey, jobID string) {
+	s.aiMediaIdxMu.Lock()
+	defer s.aiMediaIdxMu.Unlock()
 	ids := s.loadVideoIndex(indexKey)
 	out := make([]string, 0, min(len(ids)+1, 50))
 	out = append(out, jobID)
@@ -391,6 +395,8 @@ func (s *Server) appendVideoIndex(indexKey, jobID string) {
 }
 
 func (s *Server) removeFromVideoIndex(indexKey, jobID string) {
+	s.aiMediaIdxMu.Lock()
+	defer s.aiMediaIdxMu.Unlock()
 	ids := s.loadVideoIndex(indexKey)
 	out := make([]string, 0, len(ids))
 	for _, old := range ids {
@@ -542,9 +548,9 @@ func (s *Server) handleListAIVideos(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteAIVideoJob(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(r.PathValue("id"))
-	if id == "" {
-		writeErr(w, http.StatusBadRequest, "bad_request", "缺少任务 ID")
+	id, ok := safeMediaFileName(r.PathValue("id"))
+	if !ok || !ai.IsSafeVideoJobID(id) {
+		writeErr(w, http.StatusBadRequest, "bad_request", "非法任务 ID")
 		return
 	}
 	var targetKey string
@@ -588,6 +594,7 @@ func (s *Server) handleServeAIMediaVideo(w http.ResponseWriter, r *http.Request)
 		w.Header().Set("Content-Type", "image/png")
 	case strings.HasSuffix(lower, ".html"):
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; connect-src 'none'; frame-ancestors 'self'")
 	}
 	http.ServeFile(w, r, fullPath)
 }

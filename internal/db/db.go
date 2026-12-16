@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"dedao-learn/internal/sysutil"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -34,7 +36,7 @@ func Open(dir string) (*DB, error) {
 
 // OpenFile 打开指定路径的数据库文件。
 func OpenFile(path string) (*DB, error) {
-	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)"
+	dsn := sysutil.SQLiteFileDSN(path, "_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)")
 	s, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

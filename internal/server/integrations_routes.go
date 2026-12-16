@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"dedao-learn/internal/db"
+	"dedao-learn/internal/sysutil"
 )
 
 const (
@@ -62,12 +63,18 @@ func (s *Server) loadObsidianConfig() ObsidianConfig {
 }
 
 func sanitizeObsidianFolderName(name string) (string, error) {
-	name = strings.TrimSpace(name)
+	name = strings.TrimRight(strings.TrimSpace(name), ". ")
 	if name == "" {
 		return defaultObsidianDir, nil
 	}
 	if strings.Contains(name, "..") || strings.ContainsAny(name, `/\:*?"<>|`) {
 		return "", errors.New("子文件夹名不能包含路径分隔符、.. 或非法字符")
+	}
+	if sysutil.IsWindowsReservedName(name) {
+		return "", errors.New("子文件夹名不能使用系统保留名称（如 CON/PRN/AUX/NUL）")
+	}
+	if len([]rune(name)) > 120 {
+		return "", errors.New("子文件夹名过长（最多 120 字符）")
 	}
 	return name, nil
 }
@@ -134,23 +141,21 @@ func (s *Server) handlePutObsidianConfig(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleSyncObsidian(w http.ResponseWriter, r *http.Request) {
 	cfg := s.loadObsidianConfig()
-	// 支持请求体临时覆盖
-	if r.ContentLength > 0 {
-		var override struct {
-			VaultPath     *string `json:"vaultPath"`
-			FolderName    *string `json:"folderName"`
-			IncludeElites *bool   `json:"includeElites"`
+	// 支持请求体临时覆盖（兼容 chunked 传输编码）
+	var override struct {
+		VaultPath     *string `json:"vaultPath"`
+		FolderName    *string `json:"folderName"`
+		IncludeElites *bool   `json:"includeElites"`
+	}
+	if err := decodeJSON(r, &override); err == nil {
+		if override.VaultPath != nil {
+			cfg.VaultPath = strings.TrimSpace(*override.VaultPath)
 		}
-		if err := decodeJSON(r, &override); err == nil {
-			if override.VaultPath != nil {
-				cfg.VaultPath = strings.TrimSpace(*override.VaultPath)
-			}
-			if override.FolderName != nil {
-				cfg.FolderName = strings.TrimSpace(*override.FolderName)
-			}
-			if override.IncludeElites != nil {
-				cfg.IncludeElites = *override.IncludeElites
-			}
+		if override.FolderName != nil {
+			cfg.FolderName = strings.TrimSpace(*override.FolderName)
+		}
+		if override.IncludeElites != nil {
+			cfg.IncludeElites = *override.IncludeElites
 		}
 	}
 
@@ -351,8 +356,11 @@ func (s *Server) handleSyncObsidian(w http.ResponseWriter, r *http.Request) {
 
 func safeMarkdownName(s string) string {
 	r := strings.NewReplacer("/", "-", "\\", "-", ":", "：", "*", "_", "?", "", "\"", "", "<", "", ">", "", "|", "-", "\n", " ", "\r", "", "..", "")
-	out := strings.TrimSpace(r.Replace(s))
-	if out == "" {
+	out := strings.TrimRight(strings.TrimSpace(r.Replace(s)), ". ")
+	if runes := []rune(out); len(runes) > 120 {
+		out = strings.TrimRight(string(runes[:120]), ". ")
+	}
+	if out == "" || sysutil.IsWindowsReservedName(out) {
 		return "dedao-note"
 	}
 	return out
@@ -463,18 +471,16 @@ func (s *Server) handlePutAnkiConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTestAnki(w http.ResponseWriter, r *http.Request) {
 	cfg := s.loadAnkiConfig()
-	if r.ContentLength > 0 {
-		var override struct {
-			URL  string `json:"url"`
-			Deck string `json:"deck"`
+	var override struct {
+		URL  string `json:"url"`
+		Deck string `json:"deck"`
+	}
+	if err := decodeJSON(r, &override); err == nil {
+		if strings.TrimSpace(override.URL) != "" {
+			cfg.URL = override.URL
 		}
-		if err := decodeJSON(r, &override); err == nil {
-			if strings.TrimSpace(override.URL) != "" {
-				cfg.URL = override.URL
-			}
-			if strings.TrimSpace(override.Deck) != "" {
-				cfg.Deck = override.Deck
-			}
+		if strings.TrimSpace(override.Deck) != "" {
+			cfg.Deck = override.Deck
 		}
 	}
 	if _, err := validateLoopbackAnkiURL(cfg.URL); err != nil {
@@ -497,18 +503,16 @@ func (s *Server) handleTestAnki(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSyncAnki(w http.ResponseWriter, r *http.Request) {
 	cfg := s.loadAnkiConfig()
-	if r.ContentLength > 0 {
-		var override struct {
-			URL  string `json:"url"`
-			Deck string `json:"deck"`
+	var override struct {
+		URL  string `json:"url"`
+		Deck string `json:"deck"`
+	}
+	if err := decodeJSON(r, &override); err == nil {
+		if strings.TrimSpace(override.URL) != "" {
+			cfg.URL = override.URL
 		}
-		if err := decodeJSON(r, &override); err == nil {
-			if strings.TrimSpace(override.URL) != "" {
-				cfg.URL = override.URL
-			}
-			if strings.TrimSpace(override.Deck) != "" {
-				cfg.Deck = override.Deck
-			}
+		if strings.TrimSpace(override.Deck) != "" {
+			cfg.Deck = override.Deck
 		}
 	}
 	if _, err := validateLoopbackAnkiURL(cfg.URL); err != nil {

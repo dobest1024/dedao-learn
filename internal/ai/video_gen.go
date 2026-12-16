@@ -19,6 +19,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"dedao-learn/internal/cache"
+	"dedao-learn/internal/sysutil"
 )
 
 // VideoGenRequest POST /api/ai/video/generate 请求体。
@@ -242,10 +245,19 @@ func (m *VideoManager) ListJobs(targetKey string) []VideoJob {
 	return out
 }
 
+// IsSafeVideoJobID 校验视频任务 ID 仅包含安全字符，杜绝路径穿越。
+func IsSafeVideoJobID(id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" || len(id) > 128 || strings.Contains(id, "..") || strings.ContainsAny(id, `/\:*?"<>|`) {
+		return false
+	}
+	return filepath.Base(id) == id
+}
+
 // CancelOrDeleteJob 取消运行中的任务并移除其内存记录与磁盘成品。
 func (m *VideoManager) CancelOrDeleteJob(id string) bool {
 	id = strings.TrimSpace(id)
-	if id == "" {
+	if !IsSafeVideoJobID(id) {
 		return false
 	}
 	m.mu.Lock()
@@ -505,7 +517,7 @@ func (m *VideoManager) runPipeline(
 
 	ffmpegBin := ""
 	if !m.isExternalDisabled() {
-		ffmpegBin, _ = exec.LookPath("ffmpeg")
+		ffmpegBin = cache.FindFFmpeg()
 	}
 
 	if ffmpegBin != "" && len(framePaths) > 0 {
@@ -594,18 +606,20 @@ func (m *VideoManager) synthesizeVoiceover(
 	cfg VideoGenConfig,
 	workDir string,
 ) (audioPath string, hasAudio bool, totalDur float64, err error) {
-	canSay := !m.isExternalDisabled() && cfg.EnableTTS && runtime.GOOS == "darwin"
-	sayBin := ""
+	canTTS := !m.isExternalDisabled() && cfg.EnableTTS
 	ffmpegBin := ""
 	ffprobeBin := ""
-	if canSay {
-		sayBin, _ = exec.LookPath("say")
-		ffmpegBin, _ = exec.LookPath("ffmpeg")
-		ffprobeBin, _ = exec.LookPath("ffprobe")
+	voice := ""
+	ttsOK := false
+	if canTTS {
+		ffmpegBin = cache.FindFFmpeg()
+		ffprobeBin = cache.FindFFprobe()
+		if ffmpegBin != "" {
+			voice, ttsOK = resolveLocalTTSVoice(ctx, cfg.TTSVoice)
+		}
 	}
 
-	if canSay && sayBin != "" && ffmpegBin != "" {
-		voice := resolveMacOSVoice(ctx, sayBin, cfg.TTSVoice)
+	if canTTS && ttsOK && ffmpegBin != "" {
 		var segFiles []string
 		cursor := 0.0
 		allOK := true
@@ -614,19 +628,8 @@ func (m *VideoManager) synthesizeVoiceover(
 				return "", false, 0, ctx.Err()
 			}
 			sc := &plan.Scenes[i]
-			aiffPath := filepath.Join(workDir, fmt.Sprintf("scene_%d.aiff", i))
-			m4aPath := filepath.Join(workDir, fmt.Sprintf("scene_%d.m4a", i))
-
-			args := []string{"-o", aiffPath}
-			if voice != "" {
-				args = append(args, "-v", voice)
-			}
-			args = append(args, sc.Narration)
-			if err := exec.CommandContext(ctx, sayBin, args...).Run(); err != nil {
-				allOK = false
-				break
-			}
-			if err := exec.CommandContext(ctx, ffmpegBin, "-y", "-i", aiffPath, "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2", m4aPath).Run(); err != nil {
+			m4aPath, synthErr := synthesizeLocalTTSScene(ctx, ffmpegBin, voice, sc.Narration, workDir, i)
+			if synthErr != nil {
 				allOK = false
 				break
 			}
@@ -645,11 +648,14 @@ func (m *VideoManager) synthesizeVoiceover(
 			concatList := filepath.Join(workDir, "audio_concat.txt")
 			var lb strings.Builder
 			for _, f := range segFiles {
-				fmt.Fprintf(&lb, "file '%s'\n", strings.ReplaceAll(f, "'", "'\\''"))
+				slashed := filepath.ToSlash(f)
+				fmt.Fprintf(&lb, "file '%s'\n", strings.ReplaceAll(slashed, "'", "'\\''"))
 			}
 			if os.WriteFile(concatList, []byte(lb.String()), 0o600) == nil {
 				merged := filepath.Join(workDir, "voiceover.m4a")
-				if exec.CommandContext(ctx, ffmpegBin, "-y", "-f", "concat", "-safe", "0", "-i", concatList, "-c", "copy", merged).Run() == nil {
+				mergeCmd := exec.CommandContext(ctx, ffmpegBin, "-y", "-f", "concat", "-safe", "0", "-i", concatList, "-c", "copy", merged)
+				sysutil.HideCmdWindow(mergeCmd)
+				if mergeCmd.Run() == nil {
 					return merged, true, cursor, nil
 				}
 			}
@@ -687,34 +693,18 @@ func (m *VideoManager) synthesizeVoiceover(
 	return "", false, cursor, nil
 }
 
-func resolveMacOSVoice(ctx context.Context, sayBin, requested string) string {
-	req := strings.TrimSpace(requested)
-	if req != "" && !strings.EqualFold(req, "system") {
-		return req
-	}
-	out, err := exec.CommandContext(ctx, sayBin, "-v", "?").Output()
-	if err != nil {
-		return ""
-	}
-	text := string(out)
-	for _, cand := range []string{"Tingting", "Sinji", "Meijia", "Eddy (Chinese (China mainland))"} {
-		if strings.Contains(text, cand) {
-			return cand
-		}
-	}
-	return ""
-}
-
 func probeAudioDuration(ctx context.Context, ffprobeBin, path string) float64 {
 	if ffprobeBin == "" {
 		return 0
 	}
-	out, err := exec.CommandContext(ctx, ffprobeBin,
+	cmd := exec.CommandContext(ctx, ffprobeBin,
 		"-v", "error",
 		"-show_entries", "format=duration",
 		"-of", "default=noprint_wrappers=1:nokey=1",
 		path,
-	).Output()
+	)
+	sysutil.HideCmdWindow(cmd)
+	out, err := cmd.Output()
 	if err != nil {
 		return 0
 	}
@@ -726,18 +716,35 @@ func probeAudioDuration(ctx context.Context, ffprobeBin, path string) float64 {
 }
 
 func findChromeBinary() string {
-	candidates := []string{
-		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-		"/Applications/Chromium.app/Contents/MacOS/Chromium",
-		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-		"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+	var candidates []string
+	var lookNames []string
+	if runtime.GOOS == "windows" {
+		for _, envDir := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"), os.Getenv("LOCALAPPDATA")} {
+			if envDir == "" {
+				continue
+			}
+			candidates = append(candidates,
+				filepath.Join(envDir, "Google", "Chrome", "Application", "chrome.exe"),
+				filepath.Join(envDir, "Microsoft", "Edge", "Application", "msedge.exe"),
+				filepath.Join(envDir, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+			)
+		}
+		lookNames = []string{"chrome.exe", "msedge.exe", "chromium.exe"}
+	} else {
+		candidates = []string{
+			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			"/Applications/Chromium.app/Contents/MacOS/Chromium",
+			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+			"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+		}
+		lookNames = []string{"google-chrome", "chromium", "chromium-browser", "microsoft-edge"}
 	}
 	for _, p := range candidates {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p
 		}
 	}
-	for _, name := range []string{"google-chrome", "chromium", "chromium-browser"} {
+	for _, name := range lookNames {
 		if p, err := exec.LookPath(name); err == nil {
 			return p
 		}
@@ -777,8 +784,9 @@ func (m *VideoManager) renderSceneFrames(
 					"--hide-scrollbars",
 					fmt.Sprintf("--window-size=%d,%d", width, height),
 					"--screenshot="+pngPath,
-					"file://"+htmlPath,
+					sysutil.FileURL(htmlPath),
 				)
+				sysutil.HideCmdWindow(cmd)
 				if cmd.Run() == nil {
 					if st, err := os.Stat(pngPath); err == nil && st.Size() > 512 {
 						rendered = true
@@ -881,10 +889,11 @@ func encodeMP4WithFFmpeg(
 		if i < len(scenes) && scenes[i].EstSec > 0.5 {
 			dur = scenes[i].EstSec
 		}
-		fmt.Fprintf(&cb, "file '%s'\nduration %.3f\n", strings.ReplaceAll(fp, "'", "'\\''"), dur)
+		slashedFP := filepath.ToSlash(fp)
+		fmt.Fprintf(&cb, "file '%s'\nduration %.3f\n", strings.ReplaceAll(slashedFP, "'", "'\\''"), dur)
 	}
 	// concat demuxer 规范要求最后一张重复一次以锁定末帧时长
-	lastFP := framePaths[len(framePaths)-1]
+	lastFP := filepath.ToSlash(framePaths[len(framePaths)-1])
 	fmt.Fprintf(&cb, "file '%s'\n", strings.ReplaceAll(lastFP, "'", "'\\''"))
 	if err := os.WriteFile(concatPath, []byte(cb.String()), 0o600); err != nil {
 		return err
@@ -934,6 +943,7 @@ func encodeMP4WithFFmpeg(
 	var lastErr error
 	for _, enc := range encoders {
 		cmd := exec.CommandContext(ctx, ffmpegBin, buildArgs(enc)...)
+		sysutil.HideCmdWindow(cmd)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		if err := cmd.Run(); err == nil {

@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"dedao-learn/internal/dedao"
+	"dedao-learn/internal/sysutil"
 )
 
 const (
@@ -256,7 +257,7 @@ func (s *SessionStore) saveLocked() error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp session file: %w", err)
 	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
+	if err := sysutil.RenameRetry(tmpPath, s.path); err != nil {
 		return fmt.Errorf("rename session file: %w", err)
 	}
 	cleanup = false

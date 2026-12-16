@@ -232,6 +232,7 @@ func isCoursePrefetchImmediateCircuitBreak(err error) bool {
 
 func (s *Server) runCoursePrefetchJob(job *coursePrefetchJob) {
 	defer s.coursePrefetch.wg.Done()
+	defer job.cancel()
 
 	consecutiveForbidden := 0
 	for {

@@ -21,6 +21,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"dedao-learn/internal/sysutil"
 )
 
 // AgentKind 表示支持的 7 种本机 CLI AI Agent 类型。
@@ -170,15 +172,30 @@ func DefaultSearchDirs() []string {
 			raw = append(raw, listNodeVersionBinsDesc(nodeBase)...)
 		}
 	}
-	raw = append(raw,
-		"/opt/homebrew/bin",
-		"/usr/local/bin",
-		"/usr/bin",
-		"/bin",
-		"/usr/sbin",
-		"/sbin",
-		"/Applications/Antigravity.app/Contents/Resources/app/bin",
-	)
+	if runtime.GOOS == "windows" {
+		if appData := os.Getenv("APPDATA"); appData != "" {
+			raw = append(raw, filepath.Join(appData, "npm"))
+		}
+		if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+			raw = append(raw,
+				filepath.Join(localApp, "Microsoft", "WinGet", "Links"),
+				filepath.Join(localApp, "Programs", "Antigravity", "bin"),
+			)
+		}
+		if home != "" {
+			raw = append(raw, filepath.Join(home, "scoop", "shims"))
+		}
+	} else {
+		raw = append(raw,
+			"/opt/homebrew/bin",
+			"/usr/local/bin",
+			"/usr/bin",
+			"/bin",
+			"/usr/sbin",
+			"/sbin",
+			"/Applications/Antigravity.app/Contents/Resources/app/bin",
+		)
+	}
 	seen := make(map[string]struct{}, len(raw))
 	out := make([]string, 0, len(raw))
 	for _, d := range raw {
@@ -536,17 +553,20 @@ func (m *AgentManager) newCommand(ctx context.Context, binPath string, args ...s
 	}
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.Dir = workDir
+	sysutil.HideCmdWindow(cmd)
 
 	baseEnv := os.Environ()
 	env := make([]string, 0, len(baseEnv)+2)
 	childPath := m.childPathEnv()
 	for _, kv := range baseEnv {
-		if strings.HasPrefix(kv, "PATH=") {
-			continue
-		}
-		// 在子进程中移除 CLAUDECODE 嵌套标记，避免从 Claude Code 终端启动应用时子进程拒绝回答
-		if strings.HasPrefix(kv, "CLAUDECODE=") {
-			continue
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			if strings.EqualFold(k, "PATH") {
+				continue
+			}
+			// 在子进程中移除 CLAUDECODE 嵌套标记，避免从 Claude Code 终端启动应用时子进程拒绝回答
+			if strings.EqualFold(k, "CLAUDECODE") {
+				continue
+			}
 		}
 		env = append(env, kv)
 	}

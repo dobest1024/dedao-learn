@@ -13,10 +13,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +25,7 @@ import (
 	"dedao-learn/internal/cache"
 	"dedao-learn/internal/db"
 	"dedao-learn/internal/mcp"
+	"dedao-learn/internal/sysutil"
 )
 
 const appVersion = "0.1.0"
@@ -79,6 +78,8 @@ type Server struct {
 
 	commentLimitMu sync.Mutex
 	commentLimits  map[string]time.Time
+
+	aiMediaIdxMu sync.Mutex
 }
 
 type qrEntry struct {
@@ -2309,8 +2310,11 @@ func safePosterBaseName(name string) string {
 		}
 		b.WriteRune(r)
 	}
-	out := strings.TrimSpace(b.String())
-	if out == "" || out == "." || out == ".." {
+	out := strings.TrimRight(strings.TrimSpace(b.String()), ". ")
+	if runes := []rune(out); len(runes) > 120 {
+		out = strings.TrimRight(string(runes[:120]), ". ")
+	}
+	if out == "" || out == "." || out == ".." || sysutil.IsWindowsReservedName(out) {
 		return fmt.Sprintf("dedao-poster-%d", time.Now().UnixMilli())
 	}
 	return out
@@ -2376,18 +2380,7 @@ func (s *Server) handlePosterClipboard(w http.ResponseWriter, r *http.Request) {
 
 	clipFn := s.cfg.ClipCmd
 	if clipFn == nil {
-		clipFn = func(p string) error {
-			if runtime.GOOS != "darwin" {
-				return errors.New("当前系统不支持 osascript 写剪贴板")
-			}
-			cmd := exec.Command("osascript",
-				"-e", "on run argv",
-				"-e", "set the clipboard to (read (POSIX file (item 1 of argv)) as «class PNGf»)",
-				"-e", "end run",
-				"--", p,
-			)
-			return cmd.Run()
-		}
+		clipFn = sysutil.CopyPNGToClipboard
 	}
 	if err := clipFn(tmpPath); err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "写入系统剪贴板失败")
@@ -2415,15 +2408,10 @@ func (s *Server) handleReveal(w http.ResponseWriter, r *http.Request) {
 	}
 	revealFn := s.cfg.RevealCmd
 	if revealFn == nil {
-		revealFn = func(p string) error {
-			if runtime.GOOS == "darwin" {
-				return exec.Command("open", "-R", "--", p).Run()
-			}
-			return nil
-		}
+		revealFn = sysutil.RevealInFileManager
 	}
 	if err := revealFn(realPath); err != nil {
-		writeErr(w, http.StatusInternalServerError, "internal", "打开访达定位失败")
+		writeErr(w, http.StatusInternalServerError, "internal", "打开文件管理器定位失败")
 		return
 	}
 	writeOK(w, map[string]any{})

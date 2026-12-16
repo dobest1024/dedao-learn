@@ -568,9 +568,7 @@ func (s *Server) handleCourseMap(w http.ResponseWriter, r *http.Request) {
 		ProviderID string `json:"providerId"`
 		Model      string `json:"model"`
 	}
-	if r.ContentLength > 0 {
-		_ = decodeJSON(r, &req)
-	}
+	_ = decodeJSON(r, &req)
 	goal := strings.TrimSpace(req.Goal)
 	cacheKey := enid + ":" + goal
 
@@ -788,7 +786,7 @@ type weeklyDigestResponse struct {
 func (s *Server) handleWeeklyDigest(w http.ResponseWriter, r *http.Request) {
 	refresh := r.URL.Query().Get("refresh") == "1"
 	var providerID, model string
-	if r.Method == http.MethodPost && r.ContentLength > 0 {
+	if r.Method == http.MethodPost {
 		var body struct {
 			Refresh    bool   `json:"refresh"`
 			ProviderID string `json:"providerId"`
