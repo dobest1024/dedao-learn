@@ -452,7 +452,7 @@ export function CommandModal() {
         <div style={{ flex: 1, overflowY: "auto", padding: "8px 8px 10px" }}>
           {entries.length === 0 ? (
             <div style={{ padding: "32px 16px", textAlign: "center", fontSize: 13, color: "var(--muted)" }}>
-              {searching ? "正在检索本地知识库…" : "未找到匹配结果"}
+              {searching ? "正在检索本地知识库与官方全库…" : "未找到匹配结果"}
             </div>
           ) : (
             [...grouped.entries()].map(([groupName, rows]) => (

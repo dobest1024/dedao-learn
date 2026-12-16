@@ -159,6 +159,8 @@ export const useCatalogStore = create<CatalogState>((set, get) => {
 
     set({
       ...next,
+      items: [],
+      hasMore: false,
       page: 0,
       requestId: "",
       scrollTop: 0,
