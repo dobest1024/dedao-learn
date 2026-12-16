@@ -355,6 +355,7 @@ export interface EbookComment {
   author: string;
   avatar: string;
   score?: string | number;
+  title?: string;
   content: string;
   likes: number;
   createTime: number | string;

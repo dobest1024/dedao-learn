@@ -735,6 +735,11 @@ export function EbookDetailView(props: EbookDetailViewProps) {
                           </div>
                         </div>
 
+                        {c.title && (
+                          <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--ink)" }}>
+                            {cleanBookText(c.title)}
+                          </div>
+                        )}
                         <div
                           style={{
                             fontSize: 13.5,
