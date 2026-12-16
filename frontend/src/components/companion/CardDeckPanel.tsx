@@ -43,6 +43,7 @@ interface DeckMemoryEntry {
   ratio: CardAspectRatio;
   images: string[];
   currentIdx: number;
+  engineKey: string;
 }
 
 const deckMemoryCache = new Map<string, DeckMemoryEntry>();
@@ -143,8 +144,16 @@ export function CardDeckPanel({
     [deck, title, sourceTitle, author],
   );
 
+  const activeEngineKey = `${activeCardsEngine.providerId}|${activeCardsEngine.model}`;
+
   const renderDeckImages = useCallback(
-    (d: CardDeck, nextTheme: CardThemeId, nextRatio: CardAspectRatio, keepIdx = 0) => {
+    (
+      d: CardDeck,
+      nextTheme: CardThemeId,
+      nextRatio: CardAspectRatio,
+      keepIdx = 0,
+      engKey = activeEngineKey,
+    ) => {
       const normalized = normalizeCardSlides(d.slides, {
         title: d.title || title,
         sourceTitle: d.sourceTitle || sourceTitle,
@@ -168,9 +177,10 @@ export function CardDeckPanel({
         ratio: nextRatio,
         images: uris,
         currentIdx: clampedIdx,
+        engineKey: engKey,
       });
     },
-    [title, sourceTitle, author, targetKind, targetId],
+    [title, sourceTitle, author, targetKind, targetId, activeEngineKey],
   );
 
   const generateDeck = useCallback(
@@ -182,6 +192,9 @@ export function CardDeckPanel({
       setLastSavedPath("");
       try {
         const chosen = overrideEngine ?? customEngine;
+        const usedKey = chosen?.providerId
+          ? `${chosen.providerId}|${chosen.model}`
+          : activeEngineKey;
         const created = await api.generateAiCards({
           targetKind,
           targetId,
@@ -190,12 +203,13 @@ export function CardDeckPanel({
           author,
           contextText: contextTextRef.current,
           refresh,
-          providerId: chosen?.providerId || activeCardsEngine.providerId || undefined,
-          model: chosen?.model || activeCardsEngine.model || undefined,
+          // 仅在卡片栏显式选择了临时覆盖模型时传 providerId/model，否则交由后端按 cards 场景路由决议
+          providerId: chosen?.providerId || undefined,
+          model: chosen?.model || undefined,
         });
         if (seq !== reqSeqRef.current) return;
         setDeck(created);
-        renderDeckImages(created, themeId, ratio, 0);
+        renderDeckImages(created, themeId, ratio, 0, usedKey);
       } catch (e) {
         if (seq !== reqSeqRef.current) return;
         setError((e as Error).message || "生成知识卡片失败");
@@ -212,15 +226,14 @@ export function CardDeckPanel({
       sourceTitle,
       author,
       customEngine,
-      activeCardsEngine.providerId,
-      activeCardsEngine.model,
+      activeEngineKey,
       themeId,
       ratio,
       renderDeckImages,
     ],
   );
 
-  // 切换单讲/章节时：优先读内存与后端 SQLite 缓存；若无缓存（或之前是无 AI 兜底且现已就绪）自动生成
+  // 切换单讲/章节时：优先读内存与后端 SQLite 缓存；仅当当前 cards 场景引擎确实已就绪（activeCardsEngine.ready）且引擎发生变化时才对历史回退卡执行一次性自愈重生成
   useEffect(() => {
     if (!targetId) return;
     // 电子书模式下等待章节 SVG 文本加载就绪再首次自动生成，避免空文本提炼
@@ -231,7 +244,10 @@ export function CardDeckPanel({
     }
 
     const mem = deckMemoryCache.get(targetKey);
-    if (mem && !(mem.deck.isFallback && aiReady)) {
+    const shouldHealMem = Boolean(
+      mem?.deck.isFallback && activeCardsEngine.ready && mem.engineKey !== activeEngineKey,
+    );
+    if (mem && !shouldHealMem) {
       setDeck(mem.deck);
       setThemeId(mem.themeId);
       setRatio(mem.ratio);
@@ -251,13 +267,13 @@ export function CardDeckPanel({
         const cachedRes = await api.aiCards(targetKind, targetId).catch(() => null);
         if (seq !== reqSeqRef.current) return;
         if (cachedRes?.cached && cachedRes.deck && cachedRes.deck.slides?.length > 0) {
-          // 若历史缓存是无 AI 时的本地兜底卡，而现在已有可用 AI 引擎，自动触发自愈重生成
-          if (cachedRes.deck.isFallback && aiReady) {
+          // 仅当 cards 场景实际决议到的引擎真正就绪（activeCardsEngine.ready）时，才自动升级历史本地兜底卡
+          if (cachedRes.deck.isFallback && activeCardsEngine.ready) {
             await generateDeck(true);
             return;
           }
           setDeck(cachedRes.deck);
-          renderDeckImages(cachedRes.deck, themeId, ratio, 0);
+          renderDeckImages(cachedRes.deck, themeId, ratio, 0, activeEngineKey);
           setLoading(false);
           return;
         }
@@ -271,7 +287,7 @@ export function CardDeckPanel({
     };
     void run();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [targetKey, targetKind === "ebook" ? Boolean(contextText?.trim()) : true]);
+  }, [targetKey, activeEngineKey, activeCardsEngine.ready, targetKind === "ebook" ? Boolean(contextText?.trim()) : true]);
 
   const handleSwitchTheme = (nextTheme: CardThemeId) => {
     setThemeId(nextTheme);
@@ -551,8 +567,14 @@ export function CardDeckPanel({
           <div className="dd-card-canvas-wrap">
             {deck?.isFallback ? (
               <div className="dd-card-fallback-bar">
-                <span>当前为本地结构提炼预览{aiReady ? "，可点击右侧用 AI 深度提炼" : ""}</span>
-                {aiReady ? (
+                <span>
+                  {activeCardsEngine.ready
+                    ? "当前为本地结构提炼预览，可点击右侧用 AI 深度提炼"
+                    : aiReady
+                      ? "当前为本地结构提炼预览，可在右上角切换已就绪模型重新提炼"
+                      : "当前为本地结构提炼预览（配置本机 Agent 或模型后可深度提炼）"}
+                </span>
+                {activeCardsEngine.ready ? (
                   <button
                     type="button"
                     className="sip-btn sip-btn--secondary sip-btn--sm"

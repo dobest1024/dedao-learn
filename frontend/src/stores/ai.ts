@@ -185,7 +185,7 @@ export const FALLBACK_AI_PROVIDERS: AiProviderItem[] = [
     model: "qwen2.5:7b",
     savedModels: ["qwen2.5:7b", "deepseek-r1:14b", "llama3.2:latest"],
     hasKey: false,
-    ready: true,
+    ready: false,
   },
   {
     id: "lmstudio",
@@ -198,7 +198,7 @@ export const FALLBACK_AI_PROVIDERS: AiProviderItem[] = [
     model: "qwen2.5-7b-instruct",
     savedModels: ["qwen2.5-7b-instruct"],
     hasKey: false,
-    ready: true,
+    ready: false,
   },
   {
     id: "custom",
@@ -288,7 +288,7 @@ function normalizeAgentsResp(res: AiAgentsPoolResp | null | undefined): {
   return { concurrency, active, queued, agents };
 }
 
-function mergeProvidersList(incoming?: AiProviderItem[] | null): AiProviderItem[] {
+export function mergeProvidersList(incoming?: AiProviderItem[] | null): AiProviderItem[] {
   if (!Array.isArray(incoming) || incoming.length === 0) {
     return FALLBACK_AI_PROVIDERS;
   }
@@ -298,7 +298,8 @@ function mergeProvidersList(incoming?: AiProviderItem[] | null): AiProviderItem[
     byId.set(p.id, {
       ...p,
       savedModels: Array.isArray(p.savedModels) ? p.savedModels.filter(Boolean) : [],
-      ready: Boolean(p.ready || p.hasKey || p.freeNoKey),
+      // 严格保留后端对本地服务（Ollama / LM Studio）的真实在线探测结果 p.ready，不将离线的 freeNoKey 误标为 ready
+      ready: Boolean(p.ready || p.hasKey),
     });
   }
   const merged: AiProviderItem[] = [];
@@ -561,7 +562,7 @@ export function isProviderReady(
     return Boolean(ag && ag.loginStatus !== "needsLogin");
   }
   const prov = providers.find((p) => p.id === providerId);
-  return Boolean(prov && (prov.ready || prov.hasKey || prov.freeNoKey));
+  return Boolean(prov && (prov.ready || prov.hasKey));
 }
 
 export function hasAnyAiAvailable(
@@ -570,7 +571,7 @@ export function hasAnyAiAvailable(
 ): boolean {
   if (legacyConfigured) return true;
   if (state.agents.some((a) => a.loginStatus === "ready")) return true;
-  if (state.providers.some((p) => p.ready || p.hasKey || p.freeNoKey)) return true;
+  if (state.providers.some((p) => p.ready || p.hasKey)) return true;
   return false;
 }
 
@@ -581,13 +582,17 @@ export function resolveScenarioEngine(
     "agents" | "providers" | "defaultProvider" | "defaultModel" | "scenarios" | "chatOverride"
   >,
 ): ResolvedEngine {
-  let pid = state.defaultProvider || "deepseek";
-  let mdl = state.defaultModel || "";
+  const defProv = state.defaultProvider || "deepseek";
+  const defModel = state.defaultModel || "";
+  let pid = defProv;
+  let mdl = defModel;
+  let isExplicitOverride = false;
 
   if (scenario === "chat") {
     if (state.chatOverride?.providerId) {
       pid = state.chatOverride.providerId;
       mdl = state.chatOverride.model;
+      isExplicitOverride = true;
     } else if (state.scenarios.chatProvider) {
       pid = state.scenarios.chatProvider;
       mdl = state.scenarios.chatModel || "";
@@ -608,6 +613,18 @@ export function resolveScenarioEngine(
     } else if (state.scenarios.cardsModel) {
       mdl = state.scenarios.cardsModel;
     }
+  }
+
+  // 与后端 ResolveScenarioTarget 对齐：若场景指定了未就绪的服务商，而全局默认已就绪，则自动回退全局默认
+  if (
+    scenario !== "default" &&
+    !isExplicitOverride &&
+    pid !== defProv &&
+    !isProviderReady(pid, state.agents, state.providers) &&
+    isProviderReady(defProv, state.agents, state.providers)
+  ) {
+    pid = defProv;
+    mdl = defModel;
   }
 
   const isAgent = pid.startsWith("cli-");

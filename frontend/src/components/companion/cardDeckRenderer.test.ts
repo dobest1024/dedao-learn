@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   FALLBACK_AI_PROVIDERS,
   hasAnyAiAvailable,
+  isProviderReady,
+  mergeProvidersList,
   normalizeAgentModels,
   resolveScenarioEngine,
   splitModelId,
@@ -222,7 +224,53 @@ describe("ebook SVG DOMParser ordered text extraction & AI scenario routing", ()
     };
 
     expect(resolveScenarioEngine("cards", state).label).toBe("Codex · gpt-5.3-codex");
-    expect(resolveScenarioEngine("guide", state).label).toBe("DeepSeek · deepseek-reasoner");
+    expect(resolveScenarioEngine("guide", state).label).toBe("Codex · gpt-5.3-codex");
     expect(resolveScenarioEngine("chat", state).label).toBe("Ollama · qwen2.5:7b");
+
+    // 显式为 deepseek 配置 hasKey:true 后，guide 场景即命中 DeepSeek 而不再回退全局默认
+    const withDeepSeekReady = {
+      ...state,
+      providers: providers.map((p) =>
+        p.id === "deepseek" ? { ...p, hasKey: true, ready: true } : p,
+      ),
+    };
+    expect(resolveScenarioEngine("guide", withDeepSeekReady).label).toBe(
+      "DeepSeek · deepseek-reasoner",
+    );
+  });
+
+  it("preserves backend ready=false for offline freeNoKey providers (Ollama / LM Studio)", () => {
+    const offlineIncoming = FALLBACK_AI_PROVIDERS.map((p) => ({
+      ...p,
+      hasKey: false,
+      ready: false,
+    }));
+    const merged = mergeProvidersList(offlineIncoming);
+    const ollama = merged.find((p) => p.id === "ollama")!;
+    const lmstudio = merged.find((p) => p.id === "lmstudio")!;
+    expect(ollama.freeNoKey).toBe(true);
+    expect(ollama.ready).toBe(false);
+    expect(lmstudio.ready).toBe(false);
+    expect(isProviderReady("ollama", [], merged)).toBe(false);
+    expect(hasAnyAiAvailable({ agents: [], providers: merged }, false)).toBe(false);
+
+    // 当默认引擎为未配置 Key 的 deepseek 时，cards 场景 ready 严格为 false，不会误触发自愈重提炼循环
+    const unreadyCards = resolveScenarioEngine("cards", {
+      agents: [],
+      providers: merged,
+      defaultProvider: "deepseek",
+      defaultModel: "deepseek-chat",
+      scenarios: {
+        chatProvider: "",
+        chatModel: "",
+        guideProvider: "",
+        guideModel: "",
+        cardsProvider: "",
+        cardsModel: "",
+      },
+      chatOverride: null,
+    });
+    expect(unreadyCards.providerId).toBe("deepseek");
+    expect(unreadyCards.ready).toBe(false);
   });
 });
