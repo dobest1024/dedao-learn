@@ -60,6 +60,9 @@ describe("EbookReader helpers & full-width / 120-chapter TOC", () => {
     expect(computeEbookStageDims(wideStage, "standard")).toEqual({ w: 820, h: 832 });
     expect(computeEbookStageDims(wideStage, "wide")).toEqual({ w: 1120, h: 832 });
     expect(computeEbookStageDims(wideStage, "full")).toEqual({ w: 1160, h: 848 });
+    // 超宽舞台下「全面撑开」不再被 1200 压死
+    const ultraWideStage = { clientWidth: 1680, clientHeight: 920 };
+    expect(computeEbookStageDims(ultraWideStage, "full")).toEqual({ w: 1640, h: 888 });
   });
 
   it("normalizes 0-based and 1-based chapter TOC levels to 1..3", () => {
@@ -243,8 +246,8 @@ describe("EbookReader helpers & full-width / 120-chapter TOC", () => {
 
     expect(useAppStore.getState().settings.readerWidth).toBe(0);
     expect(stage.classList.contains("is-full")).toBe(true);
-    // 「全面撑开」也有上限：约 40em（18px 字号 → 720px）
-    expect(stage.style.maxWidth).toBe("720px");
+    // 「全面撑开」真正铺满容器（max-width: none）
+    expect(stage.style.maxWidth).toBe("none");
     expect(saveSettingsSpy).toHaveBeenCalledWith(expect.objectContaining({ readerWidth: 0 }));
 
     // 再次点击恢复先前的 680px 标准版心

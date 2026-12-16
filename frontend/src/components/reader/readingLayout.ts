@@ -1,35 +1,27 @@
 /**
  * 阅读版心有效宽度计算（仅渲染时换算，绝不改写用户保存的 settings.readerWidth）。
- * - 用户选了具体版心（窄版 / 标准 / 宽屏 / 自定义 px）：原样使用；
- * - 「全面撑开」(readerWidth === 0) 且右侧伴读栏打开：自动收为标准版心约 720px，避免四栏并列时一行过长；
- * - 「全面撑开」且伴读栏关闭：撑开但上限约 40em（按当前字号换算，≈每行 38–40 个汉字）。
+ * - 用户选了具体版心（窄版 / 标准 / 宽屏 / 自定义 px）：按所选像素居中显示；
+ * - 「全面撑开」(readerWidth === 0)：无论伴读栏是否打开，都真正撑满正文容器（maxWidth: null）。
  */
-export const COMPANION_OPEN_READER_WIDTH = 720;
-export const FULL_WIDTH_MAX_EM = 40;
-
 export interface EffectiveReaderWidth {
-  /** 正文舞台最大像素宽度 */
-  maxWidth: number;
-  /** 是否真正处于撑开态（伴读栏关闭 + 全面撑开） */
+  /** 正文舞台最大像素宽度；null 表示不限最大宽度（max-width: none），真正铺满容器 */
+  maxWidth: number | null;
+  /** 是否处于全面撑开态 */
   isFull: boolean;
-  /** 全面撑开因伴读栏打开而被临时收为标准版心 */
+  /** 是否因伴读栏打开而被临时收窄（现已不再自动收窄，恒为 false） */
   autoNarrowed: boolean;
 }
 
 export function computeEffectiveReaderWidth(
   readerWidth: number,
-  companionOpen: boolean,
-  fontSize: number,
+  _companionOpen = false,
+  _fontSize = 18,
 ): EffectiveReaderWidth {
   if (readerWidth > 0) {
     return { maxWidth: readerWidth, isFull: false, autoNarrowed: false };
   }
-  if (companionOpen) {
-    return { maxWidth: COMPANION_OPEN_READER_WIDTH, isFull: false, autoNarrowed: true };
-  }
-  const fs = Number.isFinite(fontSize) && fontSize > 0 ? fontSize : 18;
   return {
-    maxWidth: Math.max(COMPANION_OPEN_READER_WIDTH, Math.round(fs * FULL_WIDTH_MAX_EM)),
+    maxWidth: null,
     isFull: true,
     autoNarrowed: false,
   };

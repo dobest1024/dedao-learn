@@ -229,7 +229,7 @@
 }
 
 .dd-lesson-scroll.is-full {
-  padding: 24px 24px 84px;
+  padding: 28px 36px 84px;
 }
 
 .dd-lesson-stage {
@@ -469,16 +469,16 @@
   text-align: center;
 }
 
-/* Run 行内格式与用户 4 色划线 */
+/* Run 行内格式与用户 4 色划线（柔和荧光笔底色，无底边框割裂感） */
 .dd-run-official-hl {
   background: color-mix(in srgb, var(--accent-dot) 13%, transparent);
   border-radius: 3px;
-  padding: 0 1px;
+  padding: 1px 2px;
 }
 
 .dd-hl-span {
   border-radius: 3px;
-  padding: 1px 0;
+  padding: 1px 2px;
   cursor: pointer;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
@@ -491,22 +491,18 @@
 
 .dd-hl-amber {
   background: var(--hl-amber-bg);
-  border-bottom: 1.5px solid var(--hl-amber-line);
 }
 
 .dd-hl-celadon {
   background: var(--hl-celadon-bg);
-  border-bottom: 1.5px solid var(--hl-celadon-line);
 }
 
 .dd-hl-indigo {
   background: var(--hl-indigo-bg);
-  border-bottom: 1.5px solid var(--hl-indigo-line);
 }
 
 .dd-hl-crimson {
   background: var(--hl-crimson-bg);
-  border-bottom: 1.5px solid var(--hl-crimson-line);
 }
 
 .dd-hl-note-badge {

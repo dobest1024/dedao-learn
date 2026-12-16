@@ -1043,10 +1043,8 @@ export function LessonView(props: LessonViewProps) {
             }`}
             title={
               settings.readerWidth === 0
-                ? companionOpen
-                  ? "恢复适中版心（全面撑开中，伴读栏打开时自动收为标准宽度）"
-                  : "恢复适中版心（当前已全面撑开阅读区）"
-                : "全面撑开阅读区（上限约每行 40 字，伴读栏打开时自动收为标准宽度）"
+                ? "恢复适中版心（当前已全面撑开阅读区）"
+                : "全面撑开阅读区"
             }
             onClick={() =>
               void updateSettings({
@@ -1215,11 +1213,6 @@ export function LessonView(props: LessonViewProps) {
                     ))}
                   </div>
                 </div>
-                {settings.readerWidth === 0 ? (
-                  <div className="dd-aa-hint" data-testid="aa-full-width-hint">
-                    全面撑开上限约每行 40 字；伴读栏打开时自动收为标准宽度
-                  </div>
-                ) : null}
               </div>
             ) : null}
           </div>
@@ -1416,7 +1409,7 @@ export function LessonView(props: LessonViewProps) {
             data-auto-narrowed={effectiveWidth.autoNarrowed ? "1" : undefined}
             className={`dd-lesson-stage ${effectiveWidth.isFull ? "is-full" : ""}`}
             style={{
-              maxWidth: `${effectiveWidth.maxWidth}px`,
+              maxWidth: effectiveWidth.maxWidth === null ? "none" : `${effectiveWidth.maxWidth}px`,
             }}
           >
             <div className="dd-article-head">

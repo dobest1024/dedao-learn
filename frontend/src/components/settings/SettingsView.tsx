@@ -349,7 +349,7 @@ export function SettingsView() {
 
               <SliderRow
                 label="自定义版心最大宽度"
-                valueText={settings.readerWidth === 0 ? "全面撑开（≤40 字/行，伴读栏打开时收为标准）" : `${settings.readerWidth} px`}
+                valueText={settings.readerWidth === 0 ? "全面撑开" : `${settings.readerWidth} px`}
                 min={540}
                 max={860}
                 step={20}

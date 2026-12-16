@@ -50,16 +50,16 @@ export const EBOOK_PREFETCH_POLL_MS = 3500;
 export const EBOOK_WIDTH_MAX: Record<EbookWidthMode, number> = {
   standard: 820,
   wide: 1120,
-  // 「全面撑开」也设上限，避免超宽屏一行过长
-  full: 1200,
+  // 「全面撑开」按容器实际可用宽度撑满，不设 1200 硬上限
+  full: Number.POSITIVE_INFINITY,
 };
 
-/** 伴读栏打开时「全面撑开」自动收为适中版心（仅渲染换算，不改写用户偏好） */
+/** 电子书有效版心模式：尊重用户所选模式（全面撑开时无论伴读栏是否打开均保持撑开） */
 export function resolveEbookEffectiveWidthMode(
   widthMode: EbookWidthMode,
-  companionOpen: boolean,
+  _companionOpen = false,
 ): EbookWidthMode {
-  return widthMode === "full" && companionOpen ? "standard" : widthMode;
+  return widthMode;
 }
 
 interface EbookPrefs {
@@ -1101,10 +1101,8 @@ export function EbookReader(props: EbookReaderProps) {
             }`}
             title={
               prefs.widthMode === "full"
-                ? companionOpen
-                  ? "恢复适中版心（全面撑开中，伴读栏打开时自动收为适中宽度）"
-                  : "恢复适中版心（当前已全面撑开阅读区）"
-                : "全面撑开阅读区（伴读栏打开时自动收为适中宽度）"
+                ? "恢复适中版心（当前已全面撑开阅读区）"
+                : "全面撑开阅读区"
             }
             onClick={toggleFullWidth}
           >

@@ -140,21 +140,20 @@ describe("阅读页可读性：版心自适应 / 专注模式 / 返回目标 / �
   });
 
   it("computes effective reader width for companion open/closed × saved width", () => {
-    // 伴读栏打开 + 全面撑开 → 自动收为标准 720px，不改写设置值
-    expect(computeEffectiveReaderWidth(0, true, 18)).toEqual({ maxWidth: 720, isFull: false, autoNarrowed: true });
-    // 伴读栏关闭 + 全面撑开 → 撑开但上限 40em
-    expect(computeEffectiveReaderWidth(0, false, 18)).toEqual({ maxWidth: 720, isFull: true, autoNarrowed: false });
-    expect(computeEffectiveReaderWidth(0, false, 22).maxWidth).toBe(880);
+    // 「全面撑开」(readerWidth === 0)：无论伴读栏是否打开，都真正撑满容器（maxWidth: null）
+    expect(computeEffectiveReaderWidth(0, true, 18)).toEqual({ maxWidth: null, isFull: true, autoNarrowed: false });
+    expect(computeEffectiveReaderWidth(0, false, 18)).toEqual({ maxWidth: null, isFull: true, autoNarrowed: false });
+    expect(computeEffectiveReaderWidth(0, false, 22)).toEqual({ maxWidth: null, isFull: true, autoNarrowed: false });
     // 显式版心无论伴读栏开关都原样使用
     expect(computeEffectiveReaderWidth(680, true, 18)).toEqual({ maxWidth: 680, isFull: false, autoNarrowed: false });
     expect(computeEffectiveReaderWidth(820, false, 18).maxWidth).toBe(820);
-    // 电子书：伴读栏打开时全面撑开收为适中
-    expect(resolveEbookEffectiveWidthMode("full", true)).toBe("standard");
+    // 电子书：无论伴读栏开关均尊重所选版心模式，全面撑开不再退回 standard
+    expect(resolveEbookEffectiveWidthMode("full", true)).toBe("full");
     expect(resolveEbookEffectiveWidthMode("full", false)).toBe("full");
     expect(resolveEbookEffectiveWidthMode("wide", true)).toBe("wide");
   });
 
-  it("auto-narrows full width in LessonView when the companion opens without touching saved settings", async () => {
+  it("keeps full width genuinely unbounded in LessonView regardless of companion state", async () => {
     useAppStore.setState({
       settings: { ...DEFAULT_SETTINGS, readerWidth: 0 },
       companionOpen: true,
@@ -168,15 +167,15 @@ describe("阅读页可读性：版心自适应 / 专注模式 / 返回目标 / �
       await Promise.resolve();
     });
     const stage = host.querySelector('[data-testid="lesson-stage"]') as HTMLElement;
-    expect(stage.style.maxWidth).toBe("720px");
-    expect(stage.classList.contains("is-full")).toBe(false);
-    expect(stage.getAttribute("data-auto-narrowed")).toBe("1");
+    expect(stage.style.maxWidth).toBe("none");
+    expect(stage.classList.contains("is-full")).toBe(true);
+    expect(stage.getAttribute("data-auto-narrowed")).toBeNull();
     expect(useAppStore.getState().settings.readerWidth).toBe(0);
 
     await act(async () => {
       useAppStore.setState({ companionOpen: false, settings: { ...DEFAULT_SETTINGS, readerWidth: 0, readerFontSize: 20 } });
     });
-    expect(stage.style.maxWidth).toBe("800px");
+    expect(stage.style.maxWidth).toBe("none");
     expect(stage.classList.contains("is-full")).toBe(true);
   });
 
