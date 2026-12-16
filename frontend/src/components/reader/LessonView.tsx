@@ -7,6 +7,8 @@ import {
   Loader2,
   Lock,
   LogIn,
+  Maximize2,
+  Minimize2,
   PanelRight,
   RefreshCw,
   X,
@@ -45,6 +47,20 @@ import "./reader.css";
 export interface LessonViewProps {
   kind?: LessonKind;
   enid?: string;
+}
+
+export const READER_WIDTH_PRESETS: { w: number; label: string }[] = [
+  { w: 600, label: "窄版" },
+  { w: 680, label: "标准" },
+  { w: 820, label: "宽屏" },
+  { w: 0, label: "全面撑开" },
+];
+
+export function isReaderWidthPresetActive(currentWidth: number, presetWidth: number): boolean {
+  if (presetWidth === 0) {
+    return currentWidth === 0;
+  }
+  return currentWidth > 0 && Math.abs(currentWidth - presetWidth) <= 35;
 }
 
 /** 保证 runs 拼接与 block.text 完全一致，确保 rune 偏移零误差（CONTRACT §3）。 */
@@ -172,6 +188,15 @@ export function LessonView(props: LessonViewProps) {
   const aaAnchorRef = useRef<HTMLDivElement | null>(null);
   const lastReadActivityRef = useRef<number>(Date.now());
   const readMarkedRef = useRef<boolean>(false);
+  const prevReaderWidthRef = useRef<number>(
+    settings.readerWidth > 0 ? settings.readerWidth : DEFAULT_SETTINGS.readerWidth,
+  );
+
+  useEffect(() => {
+    if (settings.readerWidth > 0) {
+      prevReaderWidthRef.current = settings.readerWidth;
+    }
+  }, [settings.readerWidth]);
 
   // 加载单讲详情与本讲划线
   const fetchLesson = useCallback(
@@ -821,6 +846,30 @@ export function LessonView(props: LessonViewProps) {
 
           <span className="dd-topbar-divider" />
 
+          {/* 一键全面撑开 / 恢复版心快捷按钮 */}
+          <button
+            type="button"
+            data-testid="lesson-fullwidth-btn"
+            aria-pressed={settings.readerWidth === 0}
+            className={`sip-btn sip-btn--ghost sip-btn--sm ${
+              settings.readerWidth === 0 ? "is-active" : ""
+            }`}
+            title={
+              settings.readerWidth === 0
+                ? "恢复适中版心（当前已全面撑开阅读区）"
+                : "全面撑开阅读区 / 恢复适中版心"
+            }
+            onClick={() =>
+              void updateSettings({
+                readerWidth:
+                  settings.readerWidth === 0 ? prevReaderWidthRef.current || DEFAULT_SETTINGS.readerWidth : 0,
+              })
+            }
+          >
+            {settings.readerWidth === 0 ? <Minimize2 size={13.5} /> : <Maximize2 size={13.5} />}
+            <span>全面撑开</span>
+          </button>
+
           {/* Aa 排版浮层 */}
           <div ref={aaAnchorRef} className="dd-popover-anchor">
             <button
@@ -962,16 +1011,13 @@ export function LessonView(props: LessonViewProps) {
                 <div className="dd-aa-row">
                   <span className="dd-aa-label">版心宽度</span>
                   <div className="dd-seg">
-                    {[
-                      { w: 600, label: "窄" },
-                      { w: 680, label: "标准" },
-                      { w: 800, label: "宽" },
-                    ].map((opt) => (
+                    {READER_WIDTH_PRESETS.map((opt) => (
                       <button
                         key={opt.w}
                         type="button"
+                        data-testid={`lesson-width-${opt.w}`}
                         className={`dd-seg-btn ${
-                          Math.abs(settings.readerWidth - opt.w) <= 30 ? "is-active" : ""
+                          isReaderWidthPresetActive(settings.readerWidth, opt.w) ? "is-active" : ""
                         }`}
                         onClick={() => void updateSettings({ readerWidth: opt.w })}
                       >
@@ -1022,7 +1068,7 @@ export function LessonView(props: LessonViewProps) {
       {/* 主阅读舞台 */}
       <div
         ref={scrollRef}
-        className="dd-lesson-scroll"
+        className={`dd-lesson-scroll ${settings.readerWidth === 0 ? "is-full" : ""}`}
         onScroll={(e) => {
           lastReadActivityRef.current = Date.now();
           const el = e.currentTarget;
@@ -1171,7 +1217,13 @@ export function LessonView(props: LessonViewProps) {
             </div>
           )
         ) : (
-          <div className="dd-lesson-stage" style={{ maxWidth: settings.readerWidth || 680 }}>
+          <div
+            data-testid="lesson-stage"
+            className={`dd-lesson-stage ${settings.readerWidth === 0 ? "is-full" : ""}`}
+            style={{
+              maxWidth: settings.readerWidth === 0 ? "none" : `${settings.readerWidth || 680}px`,
+            }}
+          >
             <div className="dd-article-head">
               <button
                 type="button"

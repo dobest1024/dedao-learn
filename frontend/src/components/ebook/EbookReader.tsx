@@ -6,7 +6,11 @@ import {
   Loader2,
   Lock,
   LogIn,
+  Maximize2,
+  Minimize2,
   RefreshCw,
+  Search,
+  X,
 } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -18,11 +22,25 @@ import {
   type EbookPage,
 } from "../../api/client";
 import { useAppStore } from "../../stores/app";
+import { Splitter } from "../common";
 import { sanitizeEbookSvg } from "./svgSanitize";
 import "./ebook.css";
 
 type EbookPaperTheme = "default" | "paper" | "celadon" | "dark";
 type EbookPageMode = "page" | "scroll";
+export type EbookWidthMode = "standard" | "wide" | "full";
+
+export const EBOOK_TOC_DEFAULT_W = 268;
+export const EBOOK_TOC_MIN_W = 200;
+export const EBOOK_TOC_MAX_W = 440;
+export const EBOOK_RESIZE_DEBOUNCE_MS = 520;
+export const EBOOK_RESIZE_MIN_DELTA_W = 24;
+
+export const EBOOK_WIDTH_MAX: Record<EbookWidthMode, number> = {
+  standard: 820,
+  wide: 1120,
+  full: 2400,
+};
 
 interface EbookPrefs {
   fontSize: number;
@@ -30,6 +48,8 @@ interface EbookPrefs {
   fontFamily: string;
   paperTheme: EbookPaperTheme;
   pageMode: EbookPageMode;
+  widthMode: EbookWidthMode;
+  tocWidth: number;
 }
 
 const DEFAULT_PREFS: EbookPrefs = {
@@ -38,6 +58,8 @@ const DEFAULT_PREFS: EbookPrefs = {
   fontFamily: "pingfang",
   paperTheme: "default",
   pageMode: "scroll",
+  widthMode: "standard",
+  tocWidth: EBOOK_TOC_DEFAULT_W,
 };
 
 const STORAGE_KEY = "dedao-ebook-reader-prefs";
@@ -55,24 +77,91 @@ const PAPER_THEMES: { value: EbookPaperTheme; label: string }[] = [
   { value: "dark", label: "夜间" },
 ];
 
-function readPrefs(): EbookPrefs {
+const WIDTH_MODE_OPTIONS: { id: EbookWidthMode; label: string }[] = [
+  { id: "standard", label: "适中" },
+  { id: "wide", label: "宽屏" },
+  { id: "full", label: "全面撑开" },
+];
+
+function isValidWidthMode(v: unknown): v is EbookWidthMode {
+  return v === "standard" || v === "wide" || v === "full";
+}
+
+function readPrefs(globalReaderWidth?: number): { prefs: EbookPrefs; hasSavedWidthMode: boolean } {
+  const defaultWidthMode: EbookWidthMode = globalReaderWidth === 0 ? "full" : "standard";
   try {
     const raw = window.localStorage?.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_PREFS;
+    if (!raw) {
+      return {
+        prefs: { ...DEFAULT_PREFS, widthMode: defaultWidthMode },
+        hasSavedWidthMode: false,
+      };
+    }
     const p = JSON.parse(raw) as Partial<EbookPrefs>;
+    const hasSavedWidthMode = isValidWidthMode(p.widthMode);
+    const tocW = Number(p.tocWidth);
     return {
-      ...DEFAULT_PREFS,
-      ...p,
-      fontSize: Math.min(28, Math.max(12, Number(p.fontSize) || DEFAULT_PREFS.fontSize)),
-      lineHeight: Math.min(3, Math.max(1.4, Number(p.lineHeight) || DEFAULT_PREFS.lineHeight)),
+      prefs: {
+        ...DEFAULT_PREFS,
+        ...p,
+        fontSize: Math.min(28, Math.max(12, Number(p.fontSize) || DEFAULT_PREFS.fontSize)),
+        lineHeight: Math.min(3, Math.max(1.4, Number(p.lineHeight) || DEFAULT_PREFS.lineHeight)),
+        widthMode: hasSavedWidthMode ? (p.widthMode as EbookWidthMode) : defaultWidthMode,
+        tocWidth: Number.isFinite(tocW) && tocW > 0
+          ? clampDim(tocW, EBOOK_TOC_MIN_W, EBOOK_TOC_MAX_W)
+          : EBOOK_TOC_DEFAULT_W,
+      },
+      hasSavedWidthMode,
     };
   } catch {
-    return DEFAULT_PREFS;
+    return {
+      prefs: { ...DEFAULT_PREFS, widthMode: defaultWidthMode },
+      hasSavedWidthMode: false,
+    };
   }
 }
 
 function clampDim(v: number, min: number, max: number): number {
   return Math.round(Math.min(max, Math.max(min, v)));
+}
+
+/** 根据阅读舞台真实像素尺寸与当前版心模式计算请求服务端的目标版面宽高。 */
+export function computeEbookStageDims(
+  stage: { clientWidth?: number; clientHeight?: number } | null,
+  widthMode: EbookWidthMode,
+): { w: number; h: number } {
+  const padX = widthMode === "full" ? 40 : 48;
+  const padY = widthMode === "full" ? 32 : 48;
+  const maxW = EBOOK_WIDTH_MAX[widthMode];
+  const fallbackWinW =
+    typeof window !== "undefined" && window.innerWidth > 0
+      ? Math.max(420, window.innerWidth - 488)
+      : 808;
+  const fallbackWinH =
+    typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight - 110 : 860;
+  const rawW = stage && (stage.clientWidth || 0) > 0 ? (stage.clientWidth as number) : fallbackWinW;
+  const rawH = stage && (stage.clientHeight || 0) > 0 ? (stage.clientHeight as number) : fallbackWinH;
+  return {
+    w: clampDim(rawW - padX, 360, maxW),
+    h: clampDim(rawH - padY, 480, 1400),
+  };
+}
+
+/** 归一化目录层级到 1 | 2 | 3（兼容后端 0-based 或 1-based level）。 */
+export function normalizeEbookTocLevels(chapters: EbookChapter[]): (1 | 2 | 3)[] {
+  let minDefined: number | null = null;
+  for (const ch of chapters) {
+    if (typeof ch.level === "number") {
+      if (minDefined === null || ch.level < minDefined) {
+        minDefined = ch.level;
+      }
+    }
+  }
+  const offset = minDefined !== null && minDefined <= 0 ? 1 - minDefined : 0;
+  return chapters.map((ch) => {
+    const raw = typeof ch.level === "number" ? ch.level + offset : 1;
+    return Math.min(3, Math.max(1, raw)) as 1 | 2 | 3;
+  });
 }
 
 /**
@@ -137,6 +226,7 @@ export interface EbookReaderProps {
 export function EbookReader(props: EbookReaderProps) {
   const route = useAppStore((s) => s.route);
   const loggedIn = useAppStore((s) => s.loggedIn);
+  const globalReaderWidth = useAppStore((s) => s.settings.readerWidth);
   const navigate = useAppStore((s) => s.navigate);
   const setLoginModalOpen = useAppStore((s) => s.setLoginModalOpen);
   const toast = useAppStore((s) => s.toast);
@@ -146,9 +236,55 @@ export function EbookReader(props: EbookReaderProps) {
   const fromEbookDetail = Boolean(route.fromEbookDetail);
   const initialChapterFromRoute = route.tab && /^\d+$/.test(route.tab) ? Number(route.tab) : 0;
 
-  const [prefs, setPrefs] = useState<EbookPrefs>(() =>
-    typeof window !== "undefined" ? readPrefs() : DEFAULT_PREFS,
+  const initialPrefLoad = useMemo(
+    () =>
+      typeof window !== "undefined"
+        ? readPrefs(globalReaderWidth)
+        : {
+            prefs: {
+              ...DEFAULT_PREFS,
+              widthMode: (globalReaderWidth === 0 ? "full" : "standard") as EbookWidthMode,
+            },
+            hasSavedWidthMode: false,
+          },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
   );
+
+  const hasExplicitWidthModeRef = useRef<boolean>(initialPrefLoad.hasSavedWidthMode);
+  const [prefs, setPrefs] = useState<EbookPrefs>(initialPrefLoad.prefs);
+  const [tocWidth, setTocWidth] = useState<number>(initialPrefLoad.prefs.tocWidth || EBOOK_TOC_DEFAULT_W);
+  const [tocQuery, setTocQuery] = useState<string>("");
+  const prevNonFullWidthRef = useRef<"standard" | "wide">(
+    initialPrefLoad.prefs.widthMode === "wide" ? "wide" : "standard",
+  );
+
+  // 若本地尚未显式保存电子书版心模式，而全局 settings.readerWidth 加载为 0（全面撑开），自动同步默认全面撑开
+  useEffect(() => {
+    if (!hasExplicitWidthModeRef.current && globalReaderWidth === 0 && prefs.widthMode !== "full") {
+      setPrefs((p) => ({ ...p, widthMode: "full" }));
+    }
+  }, [globalReaderWidth, prefs.widthMode]);
+
+  useEffect(() => {
+    if (prefs.widthMode === "standard" || prefs.widthMode === "wide") {
+      prevNonFullWidthRef.current = prefs.widthMode;
+    }
+  }, [prefs.widthMode]);
+
+  const updateWidthMode = useCallback((nextMode: EbookWidthMode) => {
+    hasExplicitWidthModeRef.current = true;
+    setPrefs((p) => ({ ...p, widthMode: nextMode }));
+  }, []);
+
+  const toggleFullWidth = useCallback(() => {
+    hasExplicitWidthModeRef.current = true;
+    setPrefs((p) => ({
+      ...p,
+      widthMode: p.widthMode === "full" ? prevNonFullWidthRef.current : "full",
+    }));
+  }, []);
+
   // 服务端分页参数走防抖状态，避免连点 A+ 连续触发多次 get_pages
   const [debouncedLayout, setDebouncedLayout] = useState(() => ({
     fs: prefs.fontSize,
@@ -175,16 +311,23 @@ export function EbookReader(props: EbookReaderProps) {
   const [permDenied, setPermDenied] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const activeTocBtnRef = useRef<HTMLButtonElement | null>(null);
   const settingsAnchorRef = useRef<HTMLDivElement | null>(null);
+  const widthModeRef = useRef<EbookWidthMode>(prefs.widthMode);
+  widthModeRef.current = prefs.widthMode;
   const inFlightRef = useRef(false);
   const loadedIndicesRef = useRef<Set<number>>(new Set());
   const sessionTokenRef = useRef(0);
   const lastActivityRef = useRef(Date.now());
 
-  // 持久化阅读偏好 + 防抖服务端版式参数
+  // 持久化阅读偏好（仅当用户已显式切过 widthMode 或已有存储时写入 widthMode）+ 防抖服务端版式参数
   useEffect(() => {
     try {
-      window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(prefs));
+      const toStore: Partial<EbookPrefs> = { ...prefs };
+      if (!hasExplicitWidthModeRef.current) {
+        delete toStore.widthMode;
+      }
+      window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(toStore));
     } catch {}
     const t = window.setTimeout(() => {
       setDebouncedLayout((prev) => {
@@ -227,6 +370,7 @@ export function EbookReader(props: EbookReaderProps) {
     setPermDenied(false);
     setPages([]);
     setChapterIdx(0);
+    setTocQuery("");
 
     const run = async () => {
       try {
@@ -238,10 +382,7 @@ export function EbookReader(props: EbookReaderProps) {
         if (chs.length > 0 && initialChapterFromRoute > 0 && initialChapterFromRoute < chs.length) {
           setChapterIdx(initialChapterFromRoute);
         }
-        const stage = stageRef.current;
-        const measuredW = clampDim((stage?.clientWidth || 760) - 48, 360, 820);
-        const measuredH = clampDim((stage?.clientHeight || window.innerHeight - 110) - 48, 480, 1400);
-        setDims({ w: measuredW, h: measuredH });
+        setDims(computeEbookStageDims(stageRef.current, widthModeRef.current));
         if (!chs.length) {
           setPermDenied(true);
           setError(
@@ -268,6 +409,76 @@ export function EbookReader(props: EbookReaderProps) {
   }, [enid, loggedIn]);
 
   const activeChapter = chapters[chapterIdx] || null;
+  const chapterLevels = useMemo(() => normalizeEbookTocLevels(chapters), [chapters]);
+  const filteredTocItems = useMemo(() => {
+    const kw = tocQuery.trim().toLowerCase();
+    return chapters
+      .map((ch, idx) => ({
+        ch,
+        idx,
+        level: chapterLevels[idx] || (1 as const),
+      }))
+      .filter(({ ch, idx }) => {
+        if (!kw) return true;
+        const label = (ch.title || `第 ${idx + 1} 章`).toLowerCase();
+        return label.includes(kw);
+      });
+  }, [chapters, chapterLevels, tocQuery]);
+
+  // 切换章节或展开目录时，自动将当前激活章节滚入可视区
+  useEffect(() => {
+    if (!tocOpen || loadingInfo) return;
+    const btn = activeTocBtnRef.current;
+    if (btn && typeof btn.scrollIntoView === "function") {
+      btn.scrollIntoView({ block: "nearest" });
+    }
+  }, [tocOpen, chapterIdx, chapters.length, loadingInfo]);
+
+  // ResizeObserver + 版心模式变化动态重测舞台宽度（520ms 防抖 + <24px 死区严守 0.2 req/s 限流保护）
+  useEffect(() => {
+    if (loadingInfo) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    let timer: number | undefined;
+    const scheduleMeasure = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const next = computeEbookStageDims(stageRef.current, prefs.widthMode);
+        setDims((prev) => {
+          if (!prev) return next;
+          const dw = Math.abs(next.w - prev.w);
+          const dh = Math.abs(next.h - prev.h);
+          if (dw < EBOOK_RESIZE_MIN_DELTA_W && dh < 80) {
+            return prev;
+          }
+          return {
+            w: dw >= EBOOK_RESIZE_MIN_DELTA_W ? next.w : prev.w,
+            h: dh >= 80 ? next.h : prev.h,
+          };
+        });
+      }, EBOOK_RESIZE_DEBOUNCE_MS);
+    };
+
+    scheduleMeasure();
+
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", scheduleMeasure);
+      return () => {
+        if (timer !== undefined) window.clearTimeout(timer);
+        window.removeEventListener("resize", scheduleMeasure);
+      };
+    }
+
+    const ro = new ResizeObserver(() => {
+      scheduleMeasure();
+    });
+    ro.observe(stage);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      ro.disconnect();
+    };
+  }, [prefs.widthMode, tocOpen, loadingInfo]);
 
   // 拉取单批分页（严格串行、防重入）
   const fetchChunk = useCallback(
@@ -508,6 +719,24 @@ export function EbookReader(props: EbookReaderProps) {
             下一章
           </button>
 
+          <button
+            type="button"
+            data-testid="ebook-fullwidth-btn"
+            aria-pressed={prefs.widthMode === "full"}
+            className={`sip-btn sip-btn--ghost sip-btn--sm ${
+              prefs.widthMode === "full" ? "is-active" : ""
+            }`}
+            title={
+              prefs.widthMode === "full"
+                ? "恢复适中版心（当前已全面撑开阅读区）"
+                : "全面撑开阅读区 / 恢复适中版心"
+            }
+            onClick={toggleFullWidth}
+          >
+            {prefs.widthMode === "full" ? <Minimize2 size={13.5} /> : <Maximize2 size={13.5} />}
+            <span>全面撑开</span>
+          </button>
+
           <div ref={settingsAnchorRef} className="dd-popover-anchor">
             <button
               type="button"
@@ -525,10 +754,34 @@ export function EbookReader(props: EbookReaderProps) {
                   <button
                     type="button"
                     className="dd-aa-reset"
-                    onClick={() => setPrefs(DEFAULT_PREFS)}
+                    onClick={() => {
+                      hasExplicitWidthModeRef.current = true;
+                      setPrefs((p) => ({
+                        ...DEFAULT_PREFS,
+                        widthMode: globalReaderWidth === 0 ? "full" : "standard",
+                        tocWidth: p.tocWidth,
+                      }));
+                    }}
                   >
                     恢复默认
                   </button>
+                </div>
+
+                <div className="dd-aa-row">
+                  <span className="dd-aa-label">版心宽度</span>
+                  <div className="dd-seg">
+                    {WIDTH_MODE_OPTIONS.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        data-testid={`ebook-width-${m.id}`}
+                        className={`dd-seg-btn ${prefs.widthMode === m.id ? "is-active" : ""}`}
+                        onClick={() => updateWidthMode(m.id)}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div className="dd-aa-row">
@@ -637,34 +890,87 @@ export function EbookReader(props: EbookReaderProps) {
       </header>
 
       <div className="dd-ebook-workspace">
-        {/* 左侧章节目录 */}
+        {/* 左侧章节目录 + Splitter 可拖拽调宽（200px ~ 440px，默认 268px） */}
         {tocOpen ? (
-          <aside className="dd-ebook-toc" data-testid="ebook-toc">
-            <div className="dd-ebook-toc-head">章节目录（{chapters.length}）</div>
-            <div className="dd-ebook-toc-list">
-              {loadingInfo ? (
-                <div style={{ padding: 12, fontSize: 12, color: "var(--muted)" }}>正在加载目录…</div>
-              ) : (
-                chapters.map((ch, idx) => (
-                  <button
-                    key={ch.chapterId}
-                    type="button"
-                    className={`dd-ebook-toc-btn ${idx === chapterIdx ? "is-active" : ""}`}
-                    title={ch.title}
-                    onClick={() => selectChapter(idx)}
-                  >
-                    {ch.title || `第 ${idx + 1} 章`}
-                  </button>
-                ))
-              )}
-            </div>
-          </aside>
+          <>
+            <aside
+              className="dd-ebook-toc"
+              data-testid="ebook-toc"
+              style={{ width: tocWidth, minWidth: tocWidth, maxWidth: tocWidth }}
+            >
+              <div className="dd-ebook-toc-head">
+                <span>章节目录（{chapters.length}）</span>
+              </div>
+              {chapters.length > 12 ? (
+                <div className="dd-ebook-toc-filter">
+                  <Search size={12.5} className="dd-ebook-toc-filter-icon" />
+                  <input
+                    type="text"
+                    data-testid="ebook-toc-filter"
+                    className="dd-ebook-toc-filter-input"
+                    value={tocQuery}
+                    onChange={(e) => setTocQuery(e.target.value)}
+                    placeholder="过滤章节标题…"
+                    aria-label="过滤章节标题"
+                  />
+                  {tocQuery ? (
+                    <button
+                      type="button"
+                      className="dd-ebook-toc-filter-clear"
+                      title="清空筛选"
+                      aria-label="清空筛选"
+                      onClick={() => setTocQuery("")}
+                    >
+                      <X size={12} />
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              <div className="dd-ebook-toc-list" data-testid="ebook-toc-list">
+                {loadingInfo ? (
+                  <div style={{ padding: 12, fontSize: 12, color: "var(--muted)" }}>正在加载目录…</div>
+                ) : filteredTocItems.length === 0 ? (
+                  <div style={{ padding: 12, fontSize: 12, color: "var(--muted)" }}>无匹配章节</div>
+                ) : (
+                  filteredTocItems.map(({ ch, idx, level }) => {
+                    const isActive = idx === chapterIdx;
+                    const titleText = ch.title || `第 ${idx + 1} 章`;
+                    return (
+                      <button
+                        key={`${ch.chapterId}-${idx}`}
+                        ref={isActive ? activeTocBtnRef : undefined}
+                        type="button"
+                        data-testid={`ebook-toc-item-${idx}`}
+                        data-level={level}
+                        className={`dd-ebook-toc-btn ${isActive ? "is-active" : ""}`}
+                        title={titleText}
+                        onClick={() => selectChapter(idx)}
+                      >
+                        <span className="dd-ebook-toc-btn-text">{titleText}</span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </aside>
+            <Splitter
+              testId="ebook-toc-splitter"
+              value={tocWidth}
+              min={EBOOK_TOC_MIN_W}
+              max={EBOOK_TOC_MAX_W}
+              defaultValue={EBOOK_TOC_DEFAULT_W}
+              edge="right"
+              onChange={setTocWidth}
+              onCommit={(w) => setPrefs((p) => ({ ...p, tocWidth: w }))}
+            />
+          </>
         ) : null}
 
         {/* 主 SVG 阅读舞台 */}
         <div
           ref={stageRef}
-          className="dd-ebook-stage"
+          data-testid="ebook-stage"
+          className={`dd-ebook-stage ${prefs.widthMode === "full" ? "is-full" : ""}`}
           onScroll={(e) => {
             lastActivityRef.current = Date.now();
             if (prefs.pageMode !== "scroll" || loadingPages || isEnd || error || nextIndex <= 0) {
@@ -678,7 +984,16 @@ export function EbookReader(props: EbookReaderProps) {
             }
           }}
         >
-          <div className="dd-ebook-column">
+          <div
+            data-testid="ebook-column"
+            className={`dd-ebook-column ${
+              prefs.widthMode === "full"
+                ? "is-full"
+                : prefs.widthMode === "wide"
+                  ? "is-wide"
+                  : ""
+            }`}
+          >
             {error && pages.length === 0 ? (
               <div
                 className="dd-state-box"

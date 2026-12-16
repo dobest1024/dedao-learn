@@ -338,13 +338,52 @@ export function SettingsView() {
                 value={settings.readerLineHeight}
                 onChange={(v) => void updateSettings({ readerLineHeight: Number(v.toFixed(2)) })}
               />
+
+              {/* 版心宽度四档预设：窄版 / 标准 / 宽屏 / 全面撑开 */}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                <span style={{ fontSize: 13, fontWeight: 500 }}>版心宽度</span>
+                <div style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}>
+                  {[
+                    { w: 600, label: "窄版" },
+                    { w: 680, label: "标准" },
+                    { w: 820, label: "宽屏" },
+                    { w: 0, label: "全面撑开" },
+                  ].map((opt) => {
+                    const active =
+                      opt.w === 0
+                        ? settings.readerWidth === 0
+                        : settings.readerWidth > 0 && Math.abs(settings.readerWidth - opt.w) <= 35;
+                    return (
+                      <button
+                        key={opt.w}
+                        type="button"
+                        data-testid={`settings-width-${opt.w}`}
+                        onClick={() => void updateSettings({ readerWidth: opt.w })}
+                        style={{
+                          height: 30,
+                          padding: "0 12px",
+                          borderRadius: 7,
+                          fontSize: 13,
+                          fontWeight: active ? 600 : 400,
+                          background: active ? "var(--card)" : "var(--paper)",
+                          border: `1px solid ${active ? "var(--accent-dot)" : "var(--border)"}`,
+                          color: "var(--ink)",
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <SliderRow
-                label="版心最大宽度"
-                valueText={`${settings.readerWidth} px`}
+                label="自定义版心最大宽度"
+                valueText={settings.readerWidth === 0 ? "全面撑开 (100%)" : `${settings.readerWidth} px`}
                 min={540}
                 max={860}
                 step={20}
-                value={settings.readerWidth}
+                value={settings.readerWidth === 0 ? 860 : settings.readerWidth}
                 onChange={(v) => void updateSettings({ readerWidth: v })}
               />
 
