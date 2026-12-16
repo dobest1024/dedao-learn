@@ -325,12 +325,19 @@ export function CommandModal() {
         icon: <Highlighter size={14} />,
         run: () => {
           close();
+          if (h.lessonKind === "ebook" || h.lessonEnid.startsWith("ebook:")) {
+            navigate({
+              view: "ebookReader",
+              enid: h.productEnid,
+            });
+            return;
+          }
           navigate({
             view: "lesson",
             kind: h.lessonKind,
             enid: h.lessonEnid,
             productEnid: h.productEnid,
-            blockIndex: h.blockIndex,
+            blockIndex: h.blockIndex >= 0 ? h.blockIndex : undefined,
             highlightId: h.id,
           });
         },

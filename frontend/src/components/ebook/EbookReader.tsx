@@ -2,17 +2,23 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  Copy,
+  Feather,
+  Image as ImageIcon,
   List,
   Loader2,
   Lock,
   LogIn,
   Maximize2,
   Minimize2,
+  PanelRight,
+  PenLine,
   RefreshCw,
   Search,
   X,
 } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   api,
   ApiError,
@@ -23,7 +29,9 @@ import {
 } from "../../api/client";
 import { useAppStore } from "../../stores/app";
 import { Splitter } from "../common";
+import { CompanionPanel } from "../companion";
 import { sanitizeEbookSvg } from "./svgSanitize";
+import { extractEbookPagesText } from "./svgText";
 import "./ebook.css";
 
 type EbookPaperTheme = "default" | "paper" | "celadon" | "dark";
@@ -227,6 +235,11 @@ export function EbookReader(props: EbookReaderProps) {
   const route = useAppStore((s) => s.route);
   const loggedIn = useAppStore((s) => s.loggedIn);
   const globalReaderWidth = useAppStore((s) => s.settings.readerWidth);
+  const companionOpen = useAppStore((s) => s.companionOpen);
+  const toggleCompanion = useAppStore((s) => s.toggleCompanion);
+  const askAiWithSelection = useAppStore((s) => s.askAiWithSelection);
+  const openNoteWithSelection = useAppStore((s) => s.openNoteWithSelection);
+  const openPoster = useAppStore((s) => s.openPoster);
   const navigate = useAppStore((s) => s.navigate);
   const setLoginModalOpen = useAppStore((s) => s.setLoginModalOpen);
   const toast = useAppStore((s) => s.toast);
@@ -309,6 +322,9 @@ export function EbookReader(props: EbookReaderProps) {
   const [loadingPages, setLoadingPages] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [permDenied, setPermDenied] = useState(false);
+  const [svgSelection, setSvgSelection] = useState<{ text: string; top: number; left: number } | null>(
+    null,
+  );
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const activeTocBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -478,7 +494,7 @@ export function EbookReader(props: EbookReaderProps) {
       if (timer !== undefined) window.clearTimeout(timer);
       ro.disconnect();
     };
-  }, [prefs.widthMode, tocOpen, loadingInfo]);
+  }, [prefs.widthMode, tocOpen, companionOpen, loadingInfo]);
 
   // 拉取单批分页（严格串行、防重入）
   const fetchChunk = useCallback(
@@ -618,6 +634,35 @@ export function EbookReader(props: EbookReaderProps) {
   }, [prefs.pageMode, turnPage]);
 
   const currentPage = useMemo(() => pages[pageCursor] || null, [pages, pageCursor]);
+  const chapterContextText = useMemo(() => extractEbookPagesText(pages), [pages]);
+
+  const inspectSvgSelection = useCallback(() => {
+    const stage = stageRef.current;
+    if (!stage || typeof window === "undefined") return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
+      setSvgSelection(null);
+      return;
+    }
+    const text = sel.toString().replace(/\s+/g, " ").trim();
+    if (text.length < 2) {
+      setSvgSelection(null);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    if (!stage.contains(range.commonAncestorContainer)) {
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return;
+    const top = rect.top > 56 ? rect.top - 42 : rect.bottom + 8;
+    const left = Math.max(120, Math.min(window.innerWidth - 120, rect.left + rect.width / 2));
+    setSvgSelection({ text: text.slice(0, 600), top, left });
+  }, []);
+
+  useEffect(() => {
+    setSvgSelection(null);
+  }, [chapterIdx, pageCursor]);
 
   return (
     <div className="dd-ebook-reader" data-testid="ebook-reader">
@@ -886,6 +931,18 @@ export function EbookReader(props: EbookReaderProps) {
               </div>
             ) : null}
           </div>
+
+          <button
+            type="button"
+            data-testid="ebook-companion-btn"
+            aria-pressed={companionOpen}
+            className={`sip-btn sip-btn--ghost sip-btn--sm ${companionOpen ? "is-active" : ""}`}
+            title={companionOpen ? "收起右侧 AI 伴读工作台" : "展开右侧 AI 伴读工作台（对话 / 卡片 / 导读 / 笔记）"}
+            onClick={toggleCompanion}
+          >
+            <PanelRight size={14} />
+            <span>伴读</span>
+          </button>
         </div>
       </header>
 
@@ -971,8 +1028,10 @@ export function EbookReader(props: EbookReaderProps) {
           ref={stageRef}
           data-testid="ebook-stage"
           className={`dd-ebook-stage ${prefs.widthMode === "full" ? "is-full" : ""}`}
+          onMouseUp={inspectSvgSelection}
           onScroll={(e) => {
             lastActivityRef.current = Date.now();
+            if (svgSelection) setSvgSelection(null);
             if (prefs.pageMode !== "scroll" || loadingPages || isEnd || error || nextIndex <= 0) {
               return;
             }
@@ -1141,7 +1200,90 @@ export function EbookReader(props: EbookReaderProps) {
             )}
           </div>
         </div>
+
+        {/* 右侧可拖拽调宽（340~440px）四标签伴读工作台 */}
+        {companionOpen ? (
+          <CompanionPanel
+            ebookContext={{
+              enid,
+              bookTitle: info?.title || "电子书",
+              author: info?.author || "",
+              chapterId: activeChapter?.chapterId || "",
+              chapterTitle: activeChapter?.title || `第 ${chapterIdx + 1} 章`,
+              chapterIndex: chapterIdx,
+              contextText: chapterContextText,
+              loadingPages,
+            }}
+          />
+        ) : null}
       </div>
+
+      {/* 电子书 SVG 文本选区浮条：支持引用问 AI、记笔记、做金句海报与复制 */}
+      {svgSelection && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className="dd-ebook-sel-bar"
+              data-testid="ebook-selection-bar"
+              style={{ top: svgSelection.top, left: svgSelection.left }}
+              onMouseDown={(e) => e.preventDefault()}
+            >
+              <button
+                type="button"
+                data-testid="ebook-sel-ask-ai"
+                className="sip-btn sip-btn--ghost sip-btn--sm"
+                onClick={() => {
+                  askAiWithSelection(svgSelection.text);
+                  setSvgSelection(null);
+                  window.getSelection()?.removeAllRanges();
+                }}
+              >
+                <Feather size={12} style={{ color: "var(--accent)" }} /> 问 AI
+              </button>
+              <button
+                type="button"
+                data-testid="ebook-sel-note"
+                className="sip-btn sip-btn--ghost sip-btn--sm"
+                onClick={() => {
+                  openNoteWithSelection(svgSelection.text);
+                  setSvgSelection(null);
+                  window.getSelection()?.removeAllRanges();
+                }}
+              >
+                <PenLine size={12} /> 记笔记
+              </button>
+              <button
+                type="button"
+                data-testid="ebook-sel-poster"
+                className="sip-btn sip-btn--ghost sip-btn--sm"
+                onClick={() => {
+                  openPoster({
+                    text: svgSelection.text,
+                    productTitle: info?.title || "电子书",
+                    lessonTitle: activeChapter?.title || "",
+                    author: info?.author || "",
+                  });
+                  setSvgSelection(null);
+                  window.getSelection()?.removeAllRanges();
+                }}
+              >
+                <ImageIcon size={12} /> 海报
+              </button>
+              <button
+                type="button"
+                className="sip-btn sip-btn--ghost sip-btn--sm"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(svgSelection.text);
+                  toast("已复制选文", "success");
+                  setSvgSelection(null);
+                  window.getSelection()?.removeAllRanges();
+                }}
+              >
+                <Copy size={12} /> 复制
+              </button>
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }

@@ -359,16 +359,23 @@ export function KnowledgeView() {
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        if (h.lessonKind === "ebook" || h.lessonEnid.startsWith("ebook:")) {
+                          navigate({
+                            view: "ebookReader",
+                            enid: h.productEnid,
+                          });
+                          return;
+                        }
                         navigate({
                           view: "lesson",
                           kind: h.lessonKind,
                           enid: h.lessonEnid,
                           productEnid: h.productEnid,
-                          blockIndex: h.blockIndex,
+                          blockIndex: h.blockIndex >= 0 ? h.blockIndex : undefined,
                           highlightId: h.id,
-                        })
-                      }
+                        });
+                      }}
                       style={{
                         display: "inline-flex",
                         alignItems: "center",
@@ -538,18 +545,25 @@ export function KnowledgeView() {
                         variant="ghost"
                         size="sm"
                         icon={<ExternalLink size={12.5} />}
-                        onClick={() =>
+                        onClick={() => {
+                          if (h.lessonKind === "ebook" || h.lessonEnid.startsWith("ebook:")) {
+                            navigate({
+                              view: "ebookReader",
+                              enid: h.productEnid,
+                            });
+                            return;
+                          }
                           navigate({
                             view: "lesson",
                             kind: h.lessonKind,
                             enid: h.lessonEnid,
                             productEnid: h.productEnid,
-                            blockIndex: h.blockIndex,
+                            blockIndex: h.blockIndex >= 0 ? h.blockIndex : undefined,
                             highlightId: h.id,
-                          })
-                        }
+                          });
+                        }}
                       >
-                        原讲
+                        {h.lessonKind === "ebook" || h.lessonEnid.startsWith("ebook:") ? "原书" : "原讲"}
                       </Button>
                       <Button
                         variant="ghost"

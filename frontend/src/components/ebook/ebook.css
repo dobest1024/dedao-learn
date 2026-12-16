@@ -424,3 +424,19 @@ html[data-mode="dark"] .dd-ebook-surface:not([data-eb-theme="light"]) .dd-svg-pa
   gap: 12px;
   padding: 10px 0 4px;
 }
+
+/* 电子书 SVG 文本划选轻纸浮条 */
+.dd-ebook-sel-bar {
+  position: fixed;
+  z-index: 1080;
+  transform: translateX(-50%);
+  padding: 4px 6px;
+  border-radius: 9px;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  animation: sip-fade-in 100ms ease-out;
+}

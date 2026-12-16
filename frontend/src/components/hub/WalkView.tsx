@@ -149,12 +149,23 @@ export function WalkView() {
 
   const handleJumpOrigin = () => {
     if (!resolved) return;
+    if (resolved.lessonKind === "ebook" || resolved.lessonEnid.startsWith("ebook:")) {
+      navigate({
+        view: "ebookReader",
+        enid: resolved.productEnid,
+        fromWalk: true,
+      });
+      return;
+    }
     navigate({
       view: "lesson",
       kind: resolved.lessonKind,
       enid: resolved.lessonEnid,
       productEnid: resolved.productEnid,
-      blockIndex: resolved.blockIndex,
+      blockIndex:
+        typeof resolved.blockIndex === "number" && resolved.blockIndex >= 0
+          ? resolved.blockIndex
+          : undefined,
       highlightId: resolved.highlightId,
       fromWalk: true,
     });

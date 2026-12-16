@@ -1,12 +1,21 @@
 import {
   BookmarkPlus,
+  BookOpen,
+  Check,
+  Clock,
   Compass,
+  Copy,
+  Download,
+  Edit3,
   Feather,
   Heart,
+  Image as ImageIcon,
   Loader2,
   MessageSquare,
   Play,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Send,
   Settings as SettingsIcon,
   Sparkles,
@@ -19,68 +28,289 @@ import {
   api,
   fmtDuration,
   isMock,
+  type AiTargetKind,
   type ChatMessage,
   type Comment,
+  type EbookComment,
+  type EbookNote,
   type Highlight,
+  type HighlightColor,
 } from "../../api/client";
+import { hasAnyAiAvailable, resolveScenarioEngine, useAiStore } from "../../stores/ai";
 import { useAppStore, type CompanionTab } from "../../stores/app";
 import { trackFromDetail, usePlayerStore } from "../../stores/player";
+import { Splitter } from "../common";
 import { useReaderBridge } from "../reader/bridge";
 import { runeLength } from "../reader/offsets";
 import { HIGHLIGHT_COLORS } from "../reader/palette";
+import { CardDeckPanel } from "./CardDeckPanel";
+import { ChatModelPicker } from "./ChatModelPicker";
 import { MarkdownBody } from "./markdown";
 import "./companion.css";
+
+export interface EbookCompanionContext {
+  enid: string;
+  bookTitle: string;
+  author: string;
+  chapterId: string;
+  chapterTitle: string;
+  chapterIndex: number;
+  contextText: string;
+  loadingPages?: boolean;
+}
+
+export interface CompanionPanelProps {
+  /** 传入 ebookContext 时切换为电子书章节伴读模式；未传时默认服务课程/听书单讲 */
+  ebookContext?: EbookCompanionContext;
+  onClose?: () => void;
+}
 
 interface ChatTurn {
   id: string;
   role: "user" | "assistant";
   content: string;
+  questionForReply?: string;
   selection?: string;
+  modelLabel?: string;
   streaming?: boolean;
 }
 
 const QUICK_PROMPTS = [
-  "提炼本讲最核心的 3 个观点",
-  "用一个生活中的例子解释这段话",
-  "这一讲可以怎样应用到日常决策？",
+  "提炼核心论点与逻辑链",
+  "找出最反常识的 3 个洞察",
+  "结合现实工作举 2 个应用例子",
+  "帮我出 3 道自测思考题",
+  "用通俗语言解释核心概念",
+  "梳理可直接落地的行动清单",
 ];
 
-// 会话级内存缓存（切换标签不丢失已生成的导读与多轮对话）
+// 会话级内存缓存（切换标签或章节不丢失已生成的导读与多轮对话）
 const guideCache = new Map<string, string>();
 const chatCache = new Map<string, ChatTurn[]>();
 
-export function CompanionPanel() {
+function stripMarkdownForPoster(md: string): string {
+  const cleaned = (md || "")
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/^#{1,4}\s+/gm, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^\s*[-*•]\s+/gm, "• ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return cleaned.length > 210 ? cleaned.slice(0, 208) + "…" : cleaned;
+}
+
+function buildLocalMarkdownExport(
+  list: Highlight[],
+  productTitle: string,
+  author?: string,
+): string {
+  const date = new Date().toISOString().slice(0, 10);
+  const lines = [
+    "---",
+    `title: "${(productTitle || "细品得到笔记").replace(/"/g, '\\"')}"`,
+    ...(author ? [`author: "${author.replace(/"/g, '\\"')}"`] : []),
+    `exported_at: "${date}"`,
+    `count: ${list.length}`,
+    "---",
+    "",
+    `# 《${productTitle || "细品得到"}》笔记与划线`,
+    "",
+  ];
+  for (const h of list) {
+    lines.push(`## ${h.lessonTitle || productTitle}`);
+    lines.push(`> ${h.text}`);
+    if (h.audioTime >= 0) lines.push(`- 音频锚点：\`${fmtDuration(h.audioTime)}\``);
+    if (h.note) lines.push("", h.note);
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
+export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = {}) {
   const companionOpen = useAppStore((s) => s.companionOpen);
   const setCompanionOpen = useAppStore((s) => s.setCompanionOpen);
+  const companionWidth = useAppStore((s) => s.companionWidth);
+  const setCompanionWidth = useAppStore((s) => s.setCompanionWidth);
   const tab = useAppStore((s) => s.companionTab);
   const setTab = useAppStore((s) => s.setCompanionTab);
   const settings = useAppStore((s) => s.settings);
   const appInfo = useAppStore((s) => s.appInfo);
   const aiSelectionDraft = useAppStore((s) => s.aiSelectionDraft);
   const clearAiSelectionDraft = useAppStore((s) => s.clearAiSelectionDraft);
+  const noteSelectionDraft = useAppStore((s) => s.noteSelectionDraft);
+  const clearNoteSelectionDraft = useAppStore((s) => s.clearNoteSelectionDraft);
+  const highlightVersion = useAppStore((s) => s.highlightVersion);
   const navigate = useAppStore((s) => s.navigate);
   const openPoster = useAppStore((s) => s.openPoster);
   const bumpHighlights = useAppStore((s) => s.bumpHighlights);
   const toast = useAppStore((s) => s.toast);
 
+  // 全局 AI 引擎状态
+  const agents = useAiStore((s) => s.agents);
+  const providers = useAiStore((s) => s.providers);
+  const defaultProvider = useAiStore((s) => s.defaultProvider);
+  const defaultModel = useAiStore((s) => s.defaultModel);
+  const scenarios = useAiStore((s) => s.scenarios);
+  const chatOverride = useAiStore((s) => s.chatOverride);
+  const ensureAiLoaded = useAiStore((s) => s.ensureLoaded);
+
+  useEffect(() => {
+    void ensureAiLoaded();
+  }, [ensureAiLoaded]);
+
+  // 单讲实时桥
   const detail = useReaderBridge((s) => s.detail);
-  const highlights = useReaderBridge((s) => s.highlights);
-  const upsertHighlight = useReaderBridge((s) => s.upsertHighlight);
-  const removeHighlight = useReaderBridge((s) => s.removeHighlight);
+  const lessonHighlights = useReaderBridge((s) => s.highlights);
+  const upsertBridgeHighlight = useReaderBridge((s) => s.upsertHighlight);
+  const removeBridgeHighlight = useReaderBridge((s) => s.removeHighlight);
   const requestFocusBlock = useReaderBridge((s) => s.requestFocusBlock);
 
+  // 音频播放器锚点
   const loadLesson = usePlayerStore((s) => s.loadLesson);
   const playerLesson = usePlayerStore((s) => s.lesson);
+  const playerPlaying = usePlayerStore((s) => s.playing);
+  const playerCurrentTime = usePlayerStore((s) => s.currentTime);
   const seek = usePlayerStore((s) => s.seek);
   const play = usePlayerStore((s) => s.play);
 
-  const lessonKey = detail ? `${detail.lesson.kind}:${detail.lesson.enid}` : "";
-  const aiConfigured = Boolean(settings.ai?.hasKey || appInfo?.aiConfigured);
+  const isEbook = Boolean(ebookContext);
+  const hasContext = isEbook ? Boolean(ebookContext?.enid) : Boolean(detail);
+
+  const targetKind: AiTargetKind = isEbook
+    ? "ebook"
+    : detail?.lesson.kind === "odob"
+      ? "odob"
+      : "course";
+
+  const targetId = isEbook
+    ? `${ebookContext!.enid}:${ebookContext!.chapterId || ebookContext!.chapterIndex}`
+    : detail?.lesson.enid || "";
+
+  const contextKey = hasContext ? `${targetKind}:${targetId}` : "";
+  const productEnid = isEbook ? ebookContext!.enid : detail?.productEnid || "";
+  const productTitle = isEbook ? ebookContext!.bookTitle : detail?.productTitle || "";
+  const itemTitle = isEbook
+    ? ebookContext!.chapterTitle || `第 ${ebookContext!.chapterIndex + 1} 章`
+    : detail?.lesson.title || "";
+  const author = isEbook ? ebookContext!.author : detail?.author || "";
+
+  const effectiveContextText = useMemo(() => {
+    if (isEbook) return ebookContext?.contextText || "";
+    if (!detail) return "";
+    return detail.blocks
+      .map((b) => b.text)
+      .filter(Boolean)
+      .join("\n\n")
+      .slice(0, 24000);
+  }, [isEbook, ebookContext?.contextText, detail]);
+
+  const aiReady = hasAnyAiAvailable(
+    { agents, providers },
+    Boolean(settings.ai?.hasKey || appInfo?.aiConfigured),
+  );
+
+  const activeChatEngine = useMemo(
+    () =>
+      resolveScenarioEngine("chat", {
+        agents,
+        providers,
+        defaultProvider,
+        defaultModel,
+        scenarios,
+        chatOverride,
+      }),
+    [agents, providers, defaultProvider, defaultModel, scenarios, chatOverride],
+  );
+
+  const activeGuideEngine = useMemo(
+    () =>
+      resolveScenarioEngine("guide", {
+        agents,
+        providers,
+        defaultProvider,
+        defaultModel,
+        scenarios,
+        chatOverride: null,
+      }),
+    [agents, providers, defaultProvider, defaultModel, scenarios],
+  );
+
+  // ── 电子书专属本地笔记、云端书摘与书评状态 ──
+  const [ebookHighlights, setEbookHighlights] = useState<Highlight[]>([]);
+  const [ebookCloudNotes, setEbookCloudNotes] = useState<EbookNote[]>([]);
+  const [ebookComments, setEbookComments] = useState<EbookComment[]>([]);
+  const [ebookMetaLoadedFor, setEbookMetaLoadedFor] = useState<string>("");
+
+  const loadEbookHighlights = useCallback(async (ebEnid: string) => {
+    if (!ebEnid) return;
+    try {
+      const res = await api.highlights({ product: ebEnid, limit: 500 });
+      setEbookHighlights(res.list || []);
+    } catch {
+      setEbookHighlights([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isEbook || !ebookContext?.enid) return;
+    void loadEbookHighlights(ebookContext.enid);
+  }, [isEbook, ebookContext?.enid, highlightVersion, loadEbookHighlights]);
+
+  useEffect(() => {
+    if (!isEbook || !ebookContext?.enid || tab !== "notes") return;
+    const ebEnid = ebookContext.enid;
+    if (ebookMetaLoadedFor === ebEnid) return;
+    setEbookMetaLoadedFor(ebEnid);
+    void Promise.all([
+      api.ebookNotes(ebEnid).catch(() => [] as EbookNote[]),
+      api.ebookDetail(ebEnid).catch(() => null),
+    ]).then(([notes, d]) => {
+      setEbookCloudNotes(Array.isArray(notes) ? notes : []);
+      setEbookComments(Array.isArray(d?.comments) ? d!.comments : []);
+    });
+  }, [isEbook, ebookContext?.enid, tab, ebookMetaLoadedFor]);
+
+  const activeHighlights = isEbook ? ebookHighlights : lessonHighlights;
+
+  const upsertLocalHighlight = useCallback(
+    (h: Highlight) => {
+      if (isEbook) {
+        setEbookHighlights((prev) => {
+          const idx = prev.findIndex((x) => x.id === h.id);
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = h;
+            return next;
+          }
+          return [h, ...prev];
+        });
+      } else {
+        upsertBridgeHighlight(h);
+      }
+      bumpHighlights();
+    },
+    [isEbook, upsertBridgeHighlight, bumpHighlights],
+  );
+
+  const removeLocalHighlight = useCallback(
+    (id: string) => {
+      if (isEbook) {
+        setEbookHighlights((prev) => prev.filter((x) => x.id !== id));
+      } else {
+        removeBridgeHighlight(id);
+      }
+      bumpHighlights();
+    },
+    [isEbook, removeBridgeHighlight, bumpHighlights],
+  );
 
   // ── 导读状态 ──
   const [guideText, setGuideText] = useState("");
   const [guideBusy, setGuideBusy] = useState(false);
   const [guideError, setGuideError] = useState<string | null>(null);
+  const [guideSavedNote, setGuideSavedNote] = useState(false);
   const guideAbortRef = useRef<AbortController | null>(null);
 
   // ── AI 对话状态 ──
@@ -88,31 +318,46 @@ export function CompanionPanel() {
   const [quotedSelection, setQuotedSelection] = useState<string>("");
   const [question, setQuestion] = useState("");
   const [chatBusy, setChatBusy] = useState(false);
+  const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
+  const [savedTurnIds, setSavedTurnIds] = useState<Record<string, boolean>>({});
   const chatAbortRef = useRef<AbortController | null>(null);
   const chatListRef = useRef<HTMLDivElement | null>(null);
   const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // ── 热门留言状态 ──
+  // ── 快捷新建笔记与行内编辑状态 ──
+  const [quickNoteQuote, setQuickNoteQuote] = useState("");
+  const [quickNoteText, setQuickNoteText] = useState("");
+  const [quickNoteColor, setQuickNoteColor] = useState<HighlightColor>("amber");
+  const [attachAudioAnchor, setAttachAudioAnchor] = useState(true);
+  const [savingQuickNote, setSavingQuickNote] = useState(false);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editingNoteDraft, setEditingNoteDraft] = useState("");
+  const quickNoteInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // ── 课程热门留言状态 ──
   const [comments, setComments] = useState<Comment[]>([]);
   const [commentPage, setCommentPage] = useState(1);
   const [commentsHasMore, setCommentsHasMore] = useState(false);
   const [commentsLoading, setCommentsLoading] = useState(false);
 
-  // 切换单讲时同步缓存
+  // 切换单讲或电子书章节时同步缓存
   useEffect(() => {
     guideAbortRef.current?.abort();
     chatAbortRef.current?.abort();
     setGuideBusy(false);
     setChatBusy(false);
     setGuideError(null);
-    setGuideText(lessonKey ? guideCache.get(lessonKey) || "" : "");
-    setTurns(lessonKey ? chatCache.get(lessonKey) || [] : []);
-    setComments([]);
-    setCommentPage(1);
-    setCommentsHasMore(false);
-  }, [lessonKey]);
+    setGuideSavedNote(false);
+    setGuideText(contextKey ? guideCache.get(contextKey) || "" : "");
+    setTurns(contextKey ? chatCache.get(contextKey) || [] : []);
+    if (!isEbook) {
+      setComments([]);
+      setCommentPage(1);
+      setCommentsHasMore(false);
+    }
+  }, [contextKey, isEbook]);
 
-  // 接收来自正文的「问 AI」选文草稿
+  // 接收来自正文或电子书选文的「问 AI」草稿
   useEffect(() => {
     if (!aiSelectionDraft) return;
     setQuotedSelection(aiSelectionDraft.selection);
@@ -123,10 +368,18 @@ export function CompanionPanel() {
     window.setTimeout(() => chatInputRef.current?.focus(), 40);
   }, [aiSelectionDraft, clearAiSelectionDraft]);
 
-  // 切到「笔记·留言」时自动加载热门留言
+  // 接收来自电子书选文的「记笔记」草稿
+  useEffect(() => {
+    if (!noteSelectionDraft) return;
+    setQuickNoteQuote(noteSelectionDraft.selection);
+    clearNoteSelectionDraft();
+    window.setTimeout(() => quickNoteInputRef.current?.focus(), 40);
+  }, [noteSelectionDraft, clearNoteSelectionDraft]);
+
+  // 课程模式下切到「笔记」时加载热门留言
   const loadComments = useCallback(
     async (page: number, append: boolean) => {
-      if (!detail || commentsLoading) return;
+      if (isEbook || !detail || commentsLoading) return;
       setCommentsLoading(true);
       try {
         const res = await api.comments(detail.lesson.kind, detail.lesson.enid, page);
@@ -139,52 +392,120 @@ export function CompanionPanel() {
         setCommentsLoading(false);
       }
     },
-    [detail, commentsLoading],
+    [isEbook, detail, commentsLoading],
   );
 
   useEffect(() => {
-    if (companionOpen && tab === "notes" && detail && comments.length === 0 && !commentsLoading) {
+    if (companionOpen && tab === "notes" && !isEbook && detail && comments.length === 0 && !commentsLoading) {
       void loadComments(1, false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [companionOpen, tab, lessonKey]);
+  }, [companionOpen, tab, contextKey, isEbook]);
 
-  // 汇总本讲官方 elite 划重点
   const eliteBlocks = useMemo(() => {
-    if (!detail) return [];
+    if (isEbook || !detail) return [];
     return detail.blocks
       .map((b, index) => ({ block: b, index }))
       .filter((x) => x.block.type === "elite" && x.block.text.trim());
-  }, [detail]);
+  }, [isEbook, detail]);
 
-  // 按段落顺序排列本讲划线
   const sortedHighlights = useMemo(() => {
-    return [...highlights].sort((a, b) =>
-      a.blockIndex !== b.blockIndex ? a.blockIndex - b.blockIndex : a.startOffset - b.startOffset,
-    );
-  }, [highlights]);
+    return [...activeHighlights].sort((a, b) => {
+      if (a.blockIndex < 0 || b.blockIndex < 0) {
+        return b.createdAt - a.createdAt;
+      }
+      return a.blockIndex !== b.blockIndex ? a.blockIndex - b.blockIndex : a.startOffset - b.startOffset;
+    });
+  }, [activeHighlights]);
+
+  const liveAudioSeconds = useMemo(() => {
+    if (isEbook || !detail || !playerLesson) return -1;
+    if (
+      playerLesson.enid === detail.lesson.enid &&
+      playerLesson.kind === detail.lesson.kind &&
+      (playerPlaying || playerCurrentTime > 0)
+    ) {
+      return Math.floor(playerCurrentTime);
+    }
+    return -1;
+  }, [isEbook, detail, playerLesson, playerPlaying, playerCurrentTime]);
+
+  // 通用写入本地 highlights 表方法（支持课程单讲与电子书自由笔记/AI 回答/导读收录）
+  const persistHighlightRecord = async (opts: {
+    text: string;
+    note?: string;
+    blockIndex?: number;
+    endOffset?: number;
+    color?: HighlightColor;
+    isQuote?: boolean;
+    audioTime?: number;
+    successToast?: string;
+  }): Promise<Highlight | null> => {
+    if (!hasContext) return null;
+    const cleanText = opts.text.trim();
+    if (!cleanText) return null;
+    const lessonEnidVal = isEbook
+      ? `ebook:${ebookContext!.enid}${ebookContext!.chapterId ? `:${ebookContext!.chapterId}` : ""}`
+      : detail!.lesson.enid;
+    const lessonKindVal = isEbook ? ("ebook" as const) : detail!.lesson.kind;
+    try {
+      const created = await api.createHighlight({
+        productEnid,
+        productTitle,
+        lessonEnid: lessonEnidVal,
+        lessonKind: lessonKindVal,
+        lessonTitle: itemTitle,
+        author,
+        blockIndex: opts.blockIndex ?? -1,
+        startOffset: 0,
+        endOffset: opts.endOffset ?? 0,
+        text: cleanText,
+        note: (opts.note || "").trim(),
+        audioTime: opts.audioTime ?? -1,
+        color: opts.color || "amber",
+        isQuote: Boolean(opts.isQuote),
+      });
+      upsertLocalHighlight(created);
+      if (opts.successToast) toast(opts.successToast, "success");
+      return created;
+    } catch (e) {
+      toast((e as Error).message || "保存笔记失败", "error");
+      return null;
+    }
+  };
 
   // 生成 AI 导读（SSE 流式）
   const runAiGuide = async (refresh = false) => {
-    if (!detail || guideBusy) return;
+    if (!hasContext || guideBusy) return;
     const ctrl = new AbortController();
     guideAbortRef.current = ctrl;
     setGuideBusy(true);
     setGuideError(null);
+    setGuideSavedNote(false);
     setGuideText("");
     try {
       const full = await api.aiGuide(
-        { lessonKind: detail.lesson.kind, lessonEnid: detail.lesson.enid, refresh },
+        {
+          targetKind,
+          lessonKind: isEbook ? "course" : detail!.lesson.kind,
+          lessonEnid: isEbook ? ebookContext!.enid : detail!.lesson.enid,
+          chapterId: isEbook ? ebookContext!.chapterId : undefined,
+          title: productTitle && itemTitle ? `${productTitle} · ${itemTitle}` : itemTitle,
+          contextText: isEbook ? effectiveContextText : undefined,
+          providerId: activeGuideEngine.providerId || undefined,
+          model: activeGuideEngine.model || undefined,
+          refresh,
+        },
         (_delta, acc) => {
           setGuideText(acc);
         },
         ctrl.signal,
       );
       setGuideText(full);
-      if (lessonKey) guideCache.set(lessonKey, full);
+      if (contextKey) guideCache.set(contextKey, full);
     } catch (e) {
       if ((e as Error).name !== "AbortError") {
-        setGuideError((e as Error).message || "导读生成失败");
+        setGuideError((e as Error).message || "导读生成失败，请检查 AI 模型设置");
       }
     } finally {
       setGuideBusy(false);
@@ -193,7 +514,7 @@ export function CompanionPanel() {
 
   // 发送多轮 AI 伴读提问（SSE 流式）
   const sendChat = async (overrideQuestion?: string) => {
-    if (!detail || chatBusy) return;
+    if (!hasContext || chatBusy) return;
     const q = (overrideQuestion ?? question).trim();
     if (!q) return;
 
@@ -216,6 +537,9 @@ export function CompanionPanel() {
       id: botId,
       role: "assistant",
       content: "",
+      questionForReply: q,
+      selection: sel,
+      modelLabel: activeChatEngine.label,
       streaming: true,
     };
 
@@ -240,8 +564,14 @@ export function CompanionPanel() {
     try {
       const full = await api.aiChat(
         {
-          lessonKind: detail.lesson.kind,
-          lessonEnid: detail.lesson.enid,
+          targetKind,
+          lessonKind: isEbook ? "course" : detail!.lesson.kind,
+          lessonEnid: isEbook ? ebookContext!.enid : detail!.lesson.enid,
+          chapterId: isEbook ? ebookContext!.chapterId : undefined,
+          title: productTitle && itemTitle ? `${productTitle} · ${itemTitle}` : itemTitle,
+          contextText: isEbook ? effectiveContextText : undefined,
+          providerId: activeChatEngine.providerId || undefined,
+          model: activeChatEngine.model || undefined,
           question: q,
           selection: sel,
           history,
@@ -256,7 +586,7 @@ export function CompanionPanel() {
       );
       setTurns((cur) => {
         const fin = cur.map((t) => (t.id === botId ? { ...t, content: full, streaming: false } : t));
-        if (lessonKey) chatCache.set(lessonKey, fin);
+        if (contextKey) chatCache.set(contextKey, fin);
         return fin;
       });
     } catch (e) {
@@ -268,12 +598,12 @@ export function CompanionPanel() {
                 ...t,
                 content: aborted
                   ? t.content || "（已停止生成）"
-                  : `请求失败：${(e as Error).message || "请检查 AI 设置"}`,
+                  : `请求失败：${(e as Error).message || "请检查 AI 模型或本机 Agent 状态"}`,
                 streaming: false,
               }
             : t,
         );
-        if (lessonKey) chatCache.set(lessonKey, fin);
+        if (contextKey) chatCache.set(contextKey, fin);
         return fin;
       });
     } finally {
@@ -281,37 +611,116 @@ export function CompanionPanel() {
     }
   };
 
-  // 将划重点或热门留言收录到金句库
-  const collectToQuote = async (text: string, blockIndex: number, endOffset: number, note = "") => {
-    if (!detail) return;
-    try {
-      const created = await api.createHighlight({
-        productEnid: detail.productEnid,
-        productTitle: detail.productTitle,
-        lessonEnid: detail.lesson.enid,
-        lessonKind: detail.lesson.kind,
-        lessonTitle: detail.lesson.title,
-        author: detail.author,
-        blockIndex,
-        startOffset: 0,
-        endOffset,
-        text,
-        note,
-        audioTime: -1,
-        color: "amber",
-        isQuote: true,
-      });
-      upsertHighlight(created);
-      bumpHighlights();
-      toast("已收录到金句库", "success");
-    } catch (e) {
-      toast((e as Error).message || "收录失败", "error");
+  const handleSaveTurnAsNote = async (turn: ChatTurn) => {
+    if (!turn.content.trim() || savedTurnIds[turn.id]) return;
+    const anchorQuote = turn.selection
+      ? turn.selection
+      : turn.questionForReply
+        ? `AI 问答：${turn.questionForReply}`
+        : `AI 伴读笔记 · ${itemTitle}`;
+    const saved = await persistHighlightRecord({
+      text: anchorQuote,
+      note: turn.content,
+      blockIndex: -1,
+      color: "indigo",
+      isQuote: false,
+      successToast: "已存入本地笔记（可在「笔记」标签查看）",
+    });
+    if (saved) {
+      setSavedTurnIds((prev) => ({ ...prev, [turn.id]: true }));
     }
   };
 
+  const handleCopyTurn = async (turn: ChatTurn) => {
+    try {
+      await navigator.clipboard.writeText(turn.content);
+      setCopiedTurnId(turn.id);
+      toast("回答已复制到剪贴板", "success");
+      window.setTimeout(() => {
+        setCopiedTurnId((cur) => (cur === turn.id ? null : cur));
+      }, 2000);
+    } catch {
+      toast("复制失败", "error");
+    }
+  };
+
+  const handleCreateQuickNote = async () => {
+    const thought = quickNoteText.trim();
+    const quote = quickNoteQuote.trim();
+    if ((!thought && !quote) || savingQuickNote) return;
+    setSavingQuickNote(true);
+    try {
+      const audioTime =
+        !isEbook && attachAudioAnchor && liveAudioSeconds >= 0 ? liveAudioSeconds : -1;
+      const saved = await persistHighlightRecord({
+        text: quote || thought,
+        note: quote ? thought : "",
+        blockIndex: -1,
+        color: quickNoteColor,
+        isQuote: false,
+        audioTime,
+        successToast: isEbook ? "已记入本章笔记" : "已记入本讲笔记",
+      });
+      if (saved) {
+        setQuickNoteText("");
+        setQuickNoteQuote("");
+      }
+    } finally {
+      setSavingQuickNote(false);
+    }
+  };
+
+  const handleSaveEditedNote = async (h: Highlight) => {
+    try {
+      const updated = await api.updateHighlight(h.id, { note: editingNoteDraft.trim() });
+      upsertLocalHighlight(updated);
+      setEditingNoteId(null);
+      toast("笔记已更新", "success");
+    } catch (e) {
+      toast((e as Error).message || "更新笔记失败", "error");
+    }
+  };
+
+  const handleChangeHighlightColor = async (h: Highlight, color: HighlightColor) => {
+    if (h.color === color) return;
+    try {
+      const updated = await api.updateHighlight(h.id, { color });
+      upsertLocalHighlight(updated);
+    } catch (e) {
+      toast((e as Error).message || "切换颜色失败", "error");
+    }
+  };
+
+  const handleExportMarkdown = () => {
+    if (isMock) {
+      const md = buildLocalMarkdownExport(sortedHighlights, productTitle, author);
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${productTitle || "dedao-notes"}.md`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      toast("已导出 Markdown 笔记", "success");
+      return;
+    }
+    const url = api.exportMarkdownUrl(productEnid);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${productTitle || "dedao-notes"}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    toast("已开始导出 Markdown 笔记", "success");
+  };
+
   const handleJumpPlay = (h: Highlight) => {
-    requestFocusBlock(h.blockIndex, h.id);
-    if (h.audioTime >= 0 && detail) {
+    if (!isEbook && h.blockIndex >= 0) {
+      requestFocusBlock(h.blockIndex, h.id);
+    }
+    if (!isEbook && h.audioTime >= 0 && detail) {
       const isSame =
         playerLesson &&
         playerLesson.enid === detail.lesson.enid &&
@@ -328,455 +737,816 @@ export function CompanionPanel() {
 
   if (!companionOpen) return null;
 
+  const handleClose = () => {
+    if (onClose) onClose();
+    else setCompanionOpen(false);
+  };
+
   return (
-    <aside className="dd-companion" data-testid="companion-panel">
-      {/* 48px 顶栏：三标签切换 + 关闭 */}
-      <div className="sip-topbar wails-drag" style={{ padding: "0 10px", gap: 6 }}>
-        <div className="dd-companion-tabs wails-no-drag" role="tablist" aria-label="伴读栏标签">
-          {(
-            [
-              { id: "guide", label: "导读·重点" },
-              { id: "ai", label: "AI 伴读" },
-              { id: "notes", label: `笔记·留言${highlights.length ? ` (${highlights.length})` : ""}` },
-            ] as { id: CompanionTab; label: string }[]
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === t.id}
-              data-testid={`companion-tab-${t.id}`}
-              className={`dd-companion-tab ${tab === t.id ? "is-active" : ""}`}
-              onClick={() => setTab(t.id)}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-        <button
-          type="button"
-          className="sip-btn sip-btn--ghost sip-btn--icon wails-no-drag"
-          aria-label="收起伴读栏"
-          title="收起伴读栏"
-          onClick={() => setCompanionOpen(false)}
-        >
-          <X size={14} />
-        </button>
-      </div>
+    <>
+      <Splitter
+        testId={isEbook ? "ebook-companion-splitter" : "lesson-companion-splitter"}
+        value={companionWidth}
+        min={340}
+        max={440}
+        defaultValue={380}
+        edge="left"
+        onChange={setCompanionWidth}
+      />
 
-      {!detail ? (
-        <div className="dd-companion-body" style={{ justifyContent: "center", alignItems: "center", textAlign: "center" }}>
-          <Compass size={26} style={{ color: "var(--muted)", opacity: 0.6 }} />
-          <div style={{ fontSize: 13, color: "var(--muted)", lineHeight: 1.6 }}>
-            打开任意一讲文稿后，这里会展示本讲划重点、AI 伴读问答与热门留言。
-          </div>
-        </div>
-      ) : tab === "guide" ? (
-        /* ─────────────── 标签一：导读·重点 ─────────────── */
-        <div className="dd-companion-body">
-          <section className="dd-section-card">
-            <div className="dd-section-head">
-              <span className="dd-section-title">
-                <Sparkles size={13} /> AI 本讲导读
-              </span>
-              <div style={{ display: "flex", gap: 4 }}>
-                {guideBusy ? (
-                  <button
-                    type="button"
-                    className="sip-btn sip-btn--ghost sip-btn--sm"
-                    onClick={() => guideAbortRef.current?.abort()}
-                  >
-                    <Square size={11} /> 停止
-                  </button>
-                ) : guideText ? (
-                  <button
-                    type="button"
-                    className="sip-btn sip-btn--ghost sip-btn--sm"
-                    onClick={() => void runAiGuide(true)}
-                  >
-                    <RefreshCw size={12} /> 重新生成
-                  </button>
-                ) : null}
-              </div>
-            </div>
-
-            {!aiConfigured ? (
-              <div
-                style={{
-                  padding: "8px 10px",
-                  borderRadius: "var(--radius-md)",
-                  background: "var(--list)",
-                  border: "1px solid var(--border)",
-                  fontSize: 12,
-                  color: "var(--muted)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                }}
+      <aside
+        className="dd-companion"
+        data-testid="companion-panel"
+        style={{ width: companionWidth, minWidth: companionWidth, maxWidth: companionWidth }}
+      >
+        {/* 48px 顶栏：四个清爽下划线 Tab（对话 | 卡片 | 导读 | 笔记）+ 关闭 */}
+        <div className="dd-companion-topbar wails-drag">
+          <div className="dd-companion-tabs wails-no-drag" role="tablist" aria-label="伴读工作台标签">
+            {(
+              [
+                { id: "ai", label: "对话" },
+                { id: "cards", label: "卡片" },
+                { id: "guide", label: "导读" },
+                { id: "notes", label: "笔记", count: activeHighlights.length },
+              ] as { id: CompanionTab; label: string; count?: number }[]
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.id}
+                data-testid={`companion-tab-${t.id}`}
+                className={`dd-companion-tab ${tab === t.id ? "is-active" : ""}`}
+                onClick={() => setTab(t.id)}
               >
-                <span>尚未配置 AI 模型密钥{isMock ? "（当前可体验演示导读）" : ""}</span>
-                <button
-                  type="button"
-                  className="sip-btn sip-btn--secondary sip-btn--sm"
-                  onClick={() => navigate({ view: "settings", tab: "ai" })}
-                >
-                  <SettingsIcon size={12} /> 去设置
-                </button>
-              </div>
-            ) : null}
-
-            {guideText || guideBusy ? (
-              <MarkdownBody content={guideText} streaming={guideBusy} />
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {guideError ? (
-                  <div style={{ fontSize: 12, color: "var(--hl-crimson-line)" }}>{guideError}</div>
-                ) : (
-                  <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.55 }}>
-                    一键提炼《{detail.lesson.title}》的核心论点、逻辑脉络与行动建议。
-                  </div>
-                )}
-                {(aiConfigured || isMock) && (
-                  <button
-                    type="button"
-                    data-testid="generate-ai-guide"
-                    className="sip-btn sip-btn--primary"
-                    onClick={() => void runAiGuide(false)}
-                  >
-                    <Sparkles size={13} /> 生成 AI 导读
-                  </button>
-                )}
-              </div>
-            )}
-          </section>
-
-          <section className="dd-section-card">
-            <div className="dd-section-head">
-              <span className="dd-section-title">本讲划重点（{eliteBlocks.length}）</span>
-            </div>
-            {eliteBlocks.length === 0 ? (
-              <div style={{ fontSize: 12.5, color: "var(--muted)" }}>本讲暂无官方划重点段落。</div>
-            ) : (
-              eliteBlocks.map(({ block, index }) => {
-                const cleanText = block.text.replace(/^划重点[：:]\s*/, "");
-                return (
-                  <div key={index} className="dd-elite-item">
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      style={{ cursor: "pointer" }}
-                      title="点击定位到正文段落"
-                      onClick={() => requestFocusBlock(index)}
-                      onKeyDown={(e) => e.key === "Enter" && requestFocusBlock(index)}
-                    >
-                      {cleanText}
-                    </div>
-                    <div className="dd-elite-item-actions">
-                      <button
-                        type="button"
-                        className="sip-btn sip-btn--ghost sip-btn--sm"
-                        onClick={() =>
-                          void collectToQuote(block.text, index, runeLength(block.text))
-                        }
-                      >
-                        <BookmarkPlus size={12} /> 收金句
-                      </button>
-                      <button
-                        type="button"
-                        className="sip-btn sip-btn--ghost sip-btn--sm"
-                        onClick={() =>
-                          openPoster({
-                            text: cleanText,
-                            productTitle: detail.productTitle,
-                            lessonTitle: detail.lesson.title,
-                            author: detail.author,
-                          })
-                        }
-                      >
-                        海报
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </section>
-        </div>
-      ) : tab === "ai" ? (
-        /* ─────────────── 标签二：AI 伴读 ─────────────── */
-        <div className="dd-chat-wrap">
-          {!aiConfigured ? (
-            <div style={{ padding: "12px 14px 0" }}>
-              <div className="dd-section-card">
-                <div style={{ fontSize: 12.5, fontWeight: 600 }}>配置 AI 伴读助手</div>
-                <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.55 }}>
-                  在设置中填写兼容 OpenAI 的接口地址与 API Key（如 DeepSeek / OpenRouter / 本地 Ollama），即可结合当前课程全文多轮追问。
-                  {isMock ? "（当前处于演示模式，可直接发送提问体验流式回答）" : ""}
-                </div>
-                <button
-                  type="button"
-                  data-testid="ai-goto-settings"
-                  className="sip-btn sip-btn--secondary"
-                  onClick={() => navigate({ view: "settings", tab: "ai" })}
-                >
-                  <SettingsIcon size={13} /> 前往设置配置 AI
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          <div ref={chatListRef} className="dd-chat-list">
-            {turns.length === 0 ? (
-              <div style={{ margin: "auto 0", display: "flex", flexDirection: "column", gap: 10 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--muted)" }}>
-                  <Feather size={14} /> 围绕《{detail.lesson.title}》自由提问，或在正文中划选句子点「问 AI」：
-                </div>
-                <div className="dd-quick-prompts">
-                  {QUICK_PROMPTS.map((p) => (
-                    <button
-                      key={p}
-                      type="button"
-                      className="dd-prompt-chip"
-                      disabled={!aiConfigured && !isMock}
-                      onClick={() => void sendChat(p)}
-                    >
-                      {p}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              turns.map((t) => (
-                <div
-                  key={t.id}
-                  className={`dd-chat-msg ${t.role === "user" ? "is-user" : "is-assistant"}`}
-                >
-                  {t.selection ? (
-                    <div
-                      style={{
-                        fontSize: 11.5,
-                        color: "var(--muted)",
-                        fontFamily: "var(--font-serif)",
-                        paddingBottom: 6,
-                        marginBottom: 6,
-                        borderBottom: "1px solid var(--border)",
-                      }}
-                    >
-                      「{t.selection}」
-                    </div>
-                  ) : null}
-                  {t.role === "assistant" ? (
-                    <MarkdownBody content={t.content} streaming={t.streaming} />
-                  ) : (
-                    <div>{t.content}</div>
-                  )}
-                </div>
-              ))
-            )}
+                <span>{t.label}</span>
+                {t.count && t.count > 0 ? (
+                  <span className="dd-companion-tab-badge">{t.count}</span>
+                ) : null}
+              </button>
+            ))}
           </div>
 
-          <div className="dd-chat-compose">
-            {quotedSelection ? (
-              <div className="dd-chat-quote">
-                <div className="dd-chat-quote-text">引用：「{quotedSelection}」</div>
-                <button
-                  type="button"
-                  className="sip-btn sip-btn--ghost sip-btn--icon sip-btn--sm"
-                  aria-label="移除引用"
-                  onClick={() => setQuotedSelection("")}
-                >
-                  <X size={12} />
-                </button>
+          <div style={{ display: "flex", alignItems: "center" }} className="wails-no-drag">
+            <button
+              type="button"
+              data-testid="companion-close-btn"
+              className="sip-btn sip-btn--ghost sip-btn--icon"
+              aria-label="收起伴读栏"
+              title="收起伴读栏"
+              onClick={handleClose}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+
+        {!hasContext ? (
+          <div
+            className="dd-companion-body"
+            style={{ justifyContent: "center", alignItems: "center", textAlign: "center" }}
+          >
+            <Compass size={26} style={{ color: "var(--muted)", opacity: 0.6 }} />
+            <div style={{ fontSize: 13, color: "var(--muted)", lineHeight: 1.6 }}>
+              打开任意课程单讲、听书或电子书章节后，这里提供 AI 伴读对话、3:4 知识卡片组生成、重点导读与随手笔记。
+            </div>
+          </div>
+        ) : tab === "ai" ? (
+          /* ═══════════════════════ 标签一：对话（AI 伴读问答） ═══════════════════════ */
+          <div className="dd-chat-wrap">
+            {!aiReady && !isMock ? (
+              <div style={{ padding: "12px 13px 0" }}>
+                <div className="dd-section-card">
+                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>启用本机 AI Agent 或模型服务</div>
+                  <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.55 }}>
+                    可在左下角选择器直接选用已登录的本机 CLI Agent（如 Codex / Claude Code / Antigravity）或本地 Ollama，也可前往设置配置云端密钥。
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="ai-goto-settings"
+                    className="sip-btn sip-btn--secondary sip-btn--sm"
+                    style={{ alignSelf: "flex-start" }}
+                    onClick={() => navigate({ view: "settings", tab: "ai" })}
+                  >
+                    <SettingsIcon size={12.5} /> 前往 AI 模型与路由设置
+                  </button>
+                </div>
               </div>
             ) : null}
 
-            <div className="dd-chat-input-row">
-              <textarea
-                ref={chatInputRef}
-                data-testid="ai-chat-input"
-                className="dd-chat-textarea"
-                rows={2}
-                disabled={!aiConfigured && !isMock}
-                placeholder={
-                  aiConfigured || isMock
-                    ? "向 AI 伴读提问（Enter 发送，Shift+Enter 换行）…"
-                    : "请先在设置中配置 AI API Key"
-                }
-                value={question}
-                onChange={(e) => setQuestion(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    void sendChat();
-                  }
-                }}
-              />
-              {chatBusy ? (
-                <button
-                  type="button"
-                  className="sip-btn sip-btn--secondary sip-btn--icon"
-                  style={{ height: 36, width: 36 }}
-                  title="停止回答"
-                  onClick={() => chatAbortRef.current?.abort()}
-                >
-                  <Square size={14} />
-                </button>
+            <div ref={chatListRef} className="dd-chat-list" data-testid="ai-chat-list">
+              {turns.length === 0 ? (
+                <div className="dd-chat-empty">
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "flex-start",
+                      gap: 7,
+                      fontSize: 12.5,
+                      color: "var(--muted)",
+                      lineHeight: 1.55,
+                    }}
+                  >
+                    <Feather size={14} style={{ color: "var(--accent)", marginTop: 2, flexShrink: 0 }} />
+                    <span>
+                      围绕《{itemTitle}》自由追问，或在{isEbook ? "书页" : "正文"}中划选句子引用提问：
+                    </span>
+                  </div>
+
+                  <div className="dd-quick-prompts" data-testid="ai-quick-prompts">
+                    {QUICK_PROMPTS.map((p, idx) => (
+                      <button
+                        key={p}
+                        type="button"
+                        data-testid={`ai-quick-prompt-${idx}`}
+                        className="dd-prompt-chip"
+                        disabled={isEbook && Boolean(ebookContext?.loadingPages) && !effectiveContextText}
+                        onClick={() => void sendChat(p)}
+                      >
+                        {p}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ) : (
-                <button
-                  type="button"
-                  data-testid="ai-chat-send"
-                  className="sip-btn sip-btn--primary sip-btn--icon"
-                  style={{ height: 36, width: 36 }}
-                  title="发送"
-                  disabled={(!aiConfigured && !isMock) || !question.trim()}
-                  onClick={() => void sendChat()}
-                >
-                  <Send size={14} />
-                </button>
+                turns.map((t) => (
+                  <div
+                    key={t.id}
+                    data-testid={`ai-chat-turn-${t.role}`}
+                    className={`dd-chat-msg ${t.role === "user" ? "is-user" : "is-assistant"}`}
+                  >
+                    {t.role === "user" && t.selection ? (
+                      <div
+                        style={{
+                          fontSize: 11.5,
+                          color: "var(--muted)",
+                          fontFamily: "var(--font-serif)",
+                          paddingBottom: 6,
+                          borderBottom: "1px solid var(--border)",
+                        }}
+                      >
+                        「{t.selection}」
+                      </div>
+                    ) : null}
+
+                    {t.role === "assistant" ? (
+                      <>
+                        <MarkdownBody content={t.content} streaming={t.streaming} />
+                        {!t.streaming && t.content.trim() ? (
+                          <div className="dd-chat-answer-actions">
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                              <button
+                                type="button"
+                                data-testid="ai-answer-copy-btn"
+                                className={`dd-chat-action-btn ${copiedTurnId === t.id ? "is-done" : ""}`}
+                                onClick={() => void handleCopyTurn(t)}
+                              >
+                                {copiedTurnId === t.id ? <Check size={11.5} /> : <Copy size={11.5} />}
+                                <span>{copiedTurnId === t.id ? "已复制" : "复制"}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                data-testid="ai-answer-save-note-btn"
+                                className={`dd-chat-action-btn ${savedTurnIds[t.id] ? "is-done" : ""}`}
+                                onClick={() => void handleSaveTurnAsNote(t)}
+                              >
+                                {savedTurnIds[t.id] ? <Check size={11.5} /> : <BookmarkPlus size={11.5} />}
+                                <span>{savedTurnIds[t.id] ? "已存笔记" : "存为笔记"}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                data-testid="ai-answer-poster-btn"
+                                className="dd-chat-action-btn"
+                                onClick={() =>
+                                  openPoster({
+                                    text: stripMarkdownForPoster(t.content),
+                                    productTitle,
+                                    lessonTitle: itemTitle,
+                                    author: author ? `${author} · AI 伴读提炼` : "AI 伴读提炼",
+                                  })
+                                }
+                              >
+                                <ImageIcon size={11.5} />
+                                <span>做金句海报</span>
+                              </button>
+                            </div>
+
+                            {t.modelLabel ? (
+                              <span
+                                style={{
+                                  fontSize: 10.5,
+                                  fontFamily: "var(--font-mono)",
+                                  color: "var(--muted)",
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                  maxWidth: 110,
+                                }}
+                                title={t.modelLabel}
+                              >
+                                {t.modelLabel}
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </>
+                    ) : (
+                      <div>{t.content}</div>
+                    )}
+                  </div>
+                ))
               )}
             </div>
-          </div>
-        </div>
-      ) : (
-        /* ─────────────── 标签三：笔记·留言 ─────────────── */
-        <div className="dd-companion-body">
-          <section className="dd-section-card">
-            <div className="dd-section-head">
-              <span className="dd-section-title">本讲划线与笔记（{sortedHighlights.length}）</span>
-            </div>
-            {sortedHighlights.length === 0 ? (
-              <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.55 }}>
-                在正文中划选任意句子即可添加 4 色划线、个人想法或音频时间锚点。
+
+            <div className="dd-chat-compose">
+              {quotedSelection ? (
+                <div className="dd-chat-quote" data-testid="ai-chat-quote-card">
+                  <div className="dd-chat-quote-text">引用：「{quotedSelection}」</div>
+                  <button
+                    type="button"
+                    data-testid="ai-remove-quote-btn"
+                    className="sip-btn sip-btn--ghost sip-btn--icon sip-btn--sm"
+                    aria-label="移除引用"
+                    onClick={() => setQuotedSelection("")}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ) : null}
+
+              <div className="dd-chat-composer-box">
+                <textarea
+                  ref={chatInputRef}
+                  data-testid="ai-chat-input"
+                  className="dd-chat-textarea"
+                  rows={2}
+                  placeholder={`围绕《${itemTitle}》提问（Enter 发送，Shift+Enter 换行）…`}
+                  value={question}
+                  onChange={(e) => setQuestion(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void sendChat();
+                    }
+                  }}
+                />
+
+                <div className="dd-chat-composer-foot">
+                  <ChatModelPicker />
+
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                    {turns.length > 0 && !chatBusy ? (
+                      <button
+                        type="button"
+                        className="sip-btn sip-btn--ghost sip-btn--sm"
+                        title="清空当前对话"
+                        onClick={() => {
+                          setTurns([]);
+                          if (contextKey) chatCache.delete(contextKey);
+                        }}
+                      >
+                        <RotateCcw size={11.5} />
+                      </button>
+                    ) : null}
+
+                    {chatBusy ? (
+                      <button
+                        type="button"
+                        data-testid="ai-chat-stop"
+                        className="sip-btn sip-btn--secondary sip-btn--sm"
+                        title="停止回答"
+                        onClick={() => chatAbortRef.current?.abort()}
+                      >
+                        <Square size={11.5} /> 停止
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="ai-chat-send"
+                        className="sip-btn sip-btn--primary sip-btn--sm"
+                        title="发送"
+                        disabled={!question.trim()}
+                        onClick={() => void sendChat()}
+                      >
+                        <Send size={12} /> 发送
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
-            ) : (
-              sortedHighlights.map((h) => {
-                const sw = HIGHLIGHT_COLORS.find((c) => c.id === h.color) || HIGHLIGHT_COLORS[0];
-                return (
-                  <div key={h.id} className="dd-note-card">
-                    <div
-                      className="dd-note-quote"
-                      title="点击定位到正文段落"
-                      onClick={() => requestFocusBlock(h.blockIndex, h.id)}
+            </div>
+          </div>
+        ) : tab === "cards" ? (
+          /* ═══════════════════════ 标签二：卡片（3:4 知识卡片生成） ═══════════════════════ */
+          <CardDeckPanel
+            targetKind={targetKind}
+            targetId={targetId}
+            title={itemTitle}
+            sourceTitle={productTitle}
+            author={author}
+            contextText={effectiveContextText}
+          />
+        ) : tab === "guide" ? (
+          /* ═══════════════════════ 标签三：导读（重点与 AI 导读） ═══════════════════════ */
+          <div className="dd-companion-body">
+            <section className="dd-section-card" data-testid="companion-guide-section">
+              <div className="dd-section-head">
+                <span className="dd-section-title">
+                  <Sparkles size={13} style={{ color: "var(--accent)" }} />
+                  <span>{isEbook ? "AI 本章导读" : "AI 本讲导读"}</span>
+                </span>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  {guideText && !guideBusy ? (
+                    <button
+                      type="button"
+                      data-testid="guide-save-note-btn"
+                      className="sip-btn sip-btn--ghost sip-btn--sm"
+                      disabled={guideSavedNote}
+                      onClick={async () => {
+                        const saved = await persistHighlightRecord({
+                          text: `AI 导读 · 《${itemTitle}》`,
+                          note: guideText,
+                          blockIndex: -1,
+                          color: "celadon",
+                          successToast: "已将导读存入本地笔记",
+                        });
+                        if (saved) setGuideSavedNote(true);
+                      }}
                     >
-                      {h.text}
+                      {guideSavedNote ? <Check size={12} /> : <BookmarkPlus size={12} />}
+                      <span>{guideSavedNote ? "已存笔记" : "存为笔记"}</span>
+                    </button>
+                  ) : null}
+
+                  {guideBusy ? (
+                    <button
+                      type="button"
+                      className="sip-btn sip-btn--ghost sip-btn--sm"
+                      onClick={() => guideAbortRef.current?.abort()}
+                    >
+                      <Square size={11} /> 停止
+                    </button>
+                  ) : guideText ? (
+                    <button
+                      type="button"
+                      className="sip-btn sip-btn--ghost sip-btn--sm"
+                      onClick={() => void runAiGuide(true)}
+                    >
+                      <RefreshCw size={12} /> 重新生成
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {guideText || guideBusy ? (
+                <MarkdownBody content={guideText} streaming={guideBusy} />
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+                  {guideError ? (
+                    <div style={{ fontSize: 12, color: "var(--hl-crimson-line)" }}>{guideError}</div>
+                  ) : (
+                    <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.58 }}>
+                      一键提炼《{itemTitle}》的核心论点、结构脉络与行动建议（使用 {activeGuideEngine.label}）。
                     </div>
-                    {h.note ? <div className="dd-note-thought">{h.note}</div> : null}
-                    <div className="dd-note-foot">
-                      <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                        <span className="dd-note-color-dot" style={{ background: sw.dotVar }} />
-                        {h.audioTime >= 0 ? (
+                  )}
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <button
+                      type="button"
+                      data-testid="generate-ai-guide"
+                      className="sip-btn sip-btn--primary"
+                      disabled={isEbook && !effectiveContextText.trim()}
+                      onClick={() => void runAiGuide(false)}
+                    >
+                      <Sparkles size={13} /> {isEbook ? "生成本章导读" : "生成 AI 导读"}
+                    </button>
+                    {!aiReady && !isMock ? (
+                      <button
+                        type="button"
+                        className="sip-btn sip-btn--secondary"
+                        onClick={() => navigate({ view: "settings", tab: "ai" })}
+                      >
+                        <SettingsIcon size={12.5} /> AI 设置
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {isEbook ? (
+              <section className="dd-section-card">
+                <div className="dd-section-head">
+                  <span className="dd-section-title">
+                    <BookOpen size={13} /> 当前章节脉络摘录
+                  </span>
+                  <span style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--muted)" }}>
+                    {effectiveContextText ? `已提取 ${effectiveContextText.length} 字` : "等待书页加载"}
+                  </span>
+                </div>
+                {!effectiveContextText.trim() ? (
+                  <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
+                    正在从当前章节矢量 SVG 书页提取正文文本…
+                  </div>
+                ) : (
+                  effectiveContextText
+                    .split(/\n+/)
+                    .map((line) => line.trim())
+                    .filter((line) => line.length >= 18)
+                    .slice(0, 4)
+                    .map((para, idx) => (
+                      <div key={idx} className="dd-elite-item">
+                        <div>{para.length > 140 ? `${para.slice(0, 140)}…` : para}</div>
+                        <div className="dd-elite-item-actions">
                           <button
                             type="button"
                             className="sip-btn sip-btn--ghost sip-btn--sm"
-                            style={{ height: 20, padding: "0 6px", color: "var(--accent)" }}
-                            title="跳转到该音频位置播放"
-                            onClick={() => handleJumpPlay(h)}
+                            onClick={() => {
+                              setQuotedSelection(para.slice(0, 220));
+                              setTab("ai");
+                            }}
                           >
-                            <Play size={10} /> {fmtDuration(h.audioTime)}
+                            问 AI
                           </button>
-                        ) : null}
-                      </div>
-                      <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                        <button
-                          type="button"
-                          className="sip-btn sip-btn--ghost sip-btn--sm"
-                          style={{ height: 22, padding: "0 6px" }}
-                          onClick={() =>
-                            openPoster({
-                              text: h.text,
-                              productTitle: detail.productTitle,
-                              lessonTitle: detail.lesson.title,
-                              author: detail.author,
-                              note: h.note,
-                            })
-                          }
-                        >
-                          海报
-                        </button>
-                        <button
-                          type="button"
-                          className="sip-btn sip-btn--ghost sip-btn--icon"
-                          style={{ width: 22, height: 22 }}
-                          title="删除划线"
-                          onClick={async () => {
-                            try {
-                              await api.deleteHighlight(h.id);
-                              removeHighlight(h.id);
-                              bumpHighlights();
-                              toast("已删除划线", "info");
-                            } catch (e) {
-                              toast((e as Error).message || "删除失败", "error");
+                          <button
+                            type="button"
+                            className="sip-btn sip-btn--ghost sip-btn--sm"
+                            onClick={() =>
+                              openPoster({
+                                text: para.slice(0, 180),
+                                productTitle,
+                                lessonTitle: itemTitle,
+                                author,
+                              })
                             }
-                          }}
+                          >
+                            海报
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                )}
+              </section>
+            ) : (
+              <section className="dd-section-card">
+                <div className="dd-section-head">
+                  <span className="dd-section-title">本讲划重点（{eliteBlocks.length}）</span>
+                </div>
+                {eliteBlocks.length === 0 ? (
+                  <div style={{ fontSize: 12.5, color: "var(--muted)" }}>本讲暂无官方划重点段落。</div>
+                ) : (
+                  eliteBlocks.map(({ block, index }) => {
+                    const cleanText = block.text.replace(/^划重点[：:]\s*/, "");
+                    return (
+                      <div key={index} className="dd-elite-item">
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          style={{ cursor: "pointer" }}
+                          title="点击定位到正文段落"
+                          onClick={() => requestFocusBlock(index)}
+                          onKeyDown={(e) => e.key === "Enter" && requestFocusBlock(index)}
                         >
-                          <Trash2 size={12} />
-                        </button>
+                          {cleanText}
+                        </div>
+                        <div className="dd-elite-item-actions">
+                          <button
+                            type="button"
+                            className="sip-btn sip-btn--ghost sip-btn--sm"
+                            onClick={() =>
+                              void persistHighlightRecord({
+                                text: block.text,
+                                blockIndex: index,
+                                endOffset: runeLength(block.text),
+                                isQuote: true,
+                                successToast: "已收录到金句库",
+                              })
+                            }
+                          >
+                            <BookmarkPlus size={12} /> 收金句
+                          </button>
+                          <button
+                            type="button"
+                            className="sip-btn sip-btn--ghost sip-btn--sm"
+                            onClick={() =>
+                              openPoster({
+                                text: cleanText,
+                                productTitle,
+                                lessonTitle: itemTitle,
+                                author,
+                              })
+                            }
+                          >
+                            海报
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </section>
+            )}
+          </div>
+        ) : (
+          /* ═══════════════════════ 标签四：笔记（新建自由笔记 + 划线 + 书摘/留言） ═══════════════════════ */
+          <div className="dd-companion-body">
+            {/* 顶部「+ 记一条笔记」快捷输入区（无需强制先在正文划词） */}
+            <section className="dd-quick-note-box" data-testid="quick-note-composer">
+              <div className="dd-section-head">
+                <span className="dd-section-title" style={{ color: "var(--ink)" }}>
+                  <Plus size={13.5} style={{ color: "var(--accent)" }} />
+                  <span>记一条笔记</span>
+                </span>
+
+                {isEbook ? (
+                  <span
+                    style={{
+                      fontSize: 11,
+                      color: "var(--muted)",
+                      maxWidth: 180,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                    title={itemTitle}
+                  >
+                    {itemTitle}
+                  </span>
+                ) : liveAudioSeconds >= 0 ? (
+                  <button
+                    type="button"
+                    className={`dd-ai-pill ${attachAudioAnchor ? "is-ready" : ""}`}
+                    onClick={() => setAttachAudioAnchor((v) => !v)}
+                    title="点击切换是否附带当前音频秒数锚点"
+                  >
+                    <Clock size={10.5} />
+                    <span>{attachAudioAnchor ? fmtDuration(liveAudioSeconds) : "不附时间"}</span>
+                  </button>
+                ) : null}
+              </div>
+
+              {quickNoteQuote ? (
+                <div className="dd-chat-quote">
+                  <div className="dd-chat-quote-text">摘录：「{quickNoteQuote}」</div>
+                  <button
+                    type="button"
+                    className="sip-btn sip-btn--ghost sip-btn--icon sip-btn--sm"
+                    onClick={() => setQuickNoteQuote("")}
+                  >
+                    <X size={11.5} />
+                  </button>
+                </div>
+              ) : null}
+
+              <textarea
+                ref={quickNoteInputRef}
+                data-testid="quick-note-input"
+                className="dd-quick-note-textarea"
+                rows={2}
+                placeholder={
+                  isEbook
+                    ? `随手记下读《${itemTitle}》的想法或摘录（⌘+Enter 保存）…`
+                    : "无需先在正文划词，随手记下启发、疑问或行动项（⌘+Enter 保存）…"
+                }
+                value={quickNoteText}
+                onChange={(e) => setQuickNoteText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                    e.preventDefault();
+                    void handleCreateQuickNote();
+                  }
+                }}
+              />
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  {HIGHLIGHT_COLORS.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      title={c.label}
+                      onClick={() => setQuickNoteColor(c.id)}
+                      style={{
+                        width: 13,
+                        height: 13,
+                        borderRadius: "50%",
+                        background: c.dotVar,
+                        opacity: quickNoteColor === c.id ? 1 : 0.36,
+                        outline: quickNoteColor === c.id ? "2px solid var(--ink)" : "none",
+                        outlineOffset: 1,
+                      }}
+                    />
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="quick-note-submit"
+                  className="sip-btn sip-btn--primary sip-btn--sm"
+                  disabled={savingQuickNote || (!quickNoteText.trim() && !quickNoteQuote.trim())}
+                  onClick={() => void handleCreateQuickNote()}
+                >
+                  保存笔记
+                </button>
+              </div>
+            </section>
+
+            {/* 本讲 / 本书个人笔记与划线 */}
+            <section className="dd-section-card" data-testid="companion-local-notes">
+              <div className="dd-section-head">
+                <span className="dd-section-title">
+                  {isEbook ? "本书个人笔记" : "本讲笔记与划线"}（{sortedHighlights.length}）
+                </span>
+                {sortedHighlights.length > 0 ? (
+                  <button
+                    type="button"
+                    data-testid="notes-export-md-btn"
+                    className="sip-btn sip-btn--ghost sip-btn--sm"
+                    onClick={handleExportMarkdown}
+                    title="导出为 Obsidian 友好 Markdown"
+                  >
+                    <Download size={11.5} /> 导出 MD
+                  </button>
+                ) : null}
+              </div>
+
+              {sortedHighlights.length === 0 ? (
+                <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.55 }}>
+                  上方可直接新建随手笔记，也可在阅读区划选句子或从 AI 对话一键「存为笔记」。
+                </div>
+              ) : (
+                sortedHighlights.map((h) => {
+                  const isFreeNote = h.blockIndex < 0;
+                  const canJump = !isEbook && h.blockIndex >= 0;
+                  const isEditing = editingNoteId === h.id;
+
+                  return (
+                    <div key={h.id} className="dd-note-card" data-testid="companion-note-item">
+                      {isEbook && h.lessonTitle ? (
+                        <div style={{ fontSize: 11, fontWeight: 500, color: "var(--accent)" }}>
+                          {h.lessonTitle}
+                        </div>
+                      ) : null}
+
+                      <div
+                        className={`dd-note-quote ${canJump ? "is-clickable" : ""}`}
+                        title={canJump ? "点击定位到正文段落" : undefined}
+                        onClick={() => {
+                          if (canJump) requestFocusBlock(h.blockIndex, h.id);
+                        }}
+                      >
+                        {h.text}
+                      </div>
+
+                      {isEditing ? (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                          <textarea
+                            value={editingNoteDraft}
+                            onChange={(e) => setEditingNoteDraft(e.target.value)}
+                            placeholder="补充你的想法…"
+                            rows={2}
+                            className="dd-quick-note-textarea"
+                            autoFocus
+                          />
+                          <div style={{ display: "flex", justifyContent: "flex-end", gap: 5 }}>
+                            <button
+                              type="button"
+                              className="sip-btn sip-btn--ghost sip-btn--sm"
+                              onClick={() => setEditingNoteId(null)}
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              className="sip-btn sip-btn--primary sip-btn--sm"
+                              onClick={() => void handleSaveEditedNote(h)}
+                            >
+                              保存
+                            </button>
+                          </div>
+                        </div>
+                      ) : h.note ? (
+                        <div className="dd-note-thought">
+                          <MarkdownBody content={h.note} />
+                        </div>
+                      ) : null}
+
+                      <div className="dd-note-foot">
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                          {HIGHLIGHT_COLORS.map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              title={`改为${c.label}`}
+                              className="dd-note-color-dot"
+                              style={{
+                                background: c.dotVar,
+                                opacity: h.color === c.id ? 1 : 0.3,
+                                transform: h.color === c.id ? "scale(1.1)" : "scale(0.92)",
+                              }}
+                              onClick={() => void handleChangeHighlightColor(h, c.id)}
+                            />
+                          ))}
+                          {isFreeNote ? (
+                            <span style={{ fontSize: 10.5, color: "var(--muted)", marginLeft: 3 }}>
+                              笔记
+                            </span>
+                          ) : null}
+                          {!isEbook && h.audioTime >= 0 ? (
+                            <button
+                              type="button"
+                              className="sip-btn sip-btn--ghost sip-btn--sm"
+                              style={{ height: 20, padding: "0 6px", color: "var(--accent)" }}
+                              title="跳转到该音频位置播放"
+                              onClick={() => handleJumpPlay(h)}
+                            >
+                              <Play size={10} /> {fmtDuration(h.audioTime)}
+                            </button>
+                          ) : null}
+                        </div>
+
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+                          <button
+                            type="button"
+                            data-testid={`note-edit-btn-${h.id}`}
+                            className="sip-btn sip-btn--ghost sip-btn--icon"
+                            style={{ width: 22, height: 22 }}
+                            title="编辑想法"
+                            onClick={() => {
+                              setEditingNoteId(h.id);
+                              setEditingNoteDraft(h.note || "");
+                            }}
+                          >
+                            <Edit3 size={11.5} />
+                          </button>
+                          <button
+                            type="button"
+                            className="sip-btn sip-btn--ghost sip-btn--sm"
+                            style={{ height: 22, padding: "0 6px" }}
+                            onClick={() =>
+                              openPoster({
+                                text: h.text,
+                                productTitle,
+                                lessonTitle: h.lessonTitle || itemTitle,
+                                author,
+                                note: h.note,
+                              })
+                            }
+                          >
+                            海报
+                          </button>
+                          <button
+                            type="button"
+                            className="sip-btn sip-btn--ghost sip-btn--icon"
+                            style={{ width: 22, height: 22 }}
+                            title="删除笔记"
+                            onClick={async () => {
+                              try {
+                                await api.deleteHighlight(h.id);
+                                removeLocalHighlight(h.id);
+                                toast("已删除笔记", "info");
+                              } catch (e) {
+                                toast((e as Error).message || "删除失败", "error");
+                              }
+                            }}
+                          >
+                            <Trash2 size={11.5} />
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })
-            )}
-          </section>
+                  );
+                })
+              )}
+            </section>
 
-          <section className="dd-section-card">
-            <div className="dd-section-head">
-              <span className="dd-section-title">
-                <MessageSquare size={13} /> 热门留言
-              </span>
-              <button
-                type="button"
-                className="sip-btn sip-btn--ghost sip-btn--icon sip-btn--sm"
-                title="刷新留言"
-                disabled={commentsLoading}
-                onClick={() => void loadComments(1, false)}
-              >
-                <RefreshCw
-                  size={12}
-                  style={commentsLoading ? { animation: "sip-spin 0.9s linear infinite" } : undefined}
-                />
-              </button>
-            </div>
-
-            {commentsLoading && comments.length === 0 ? (
-              <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--muted)" }}>
-                <Loader2 size={14} style={{ animation: "sip-spin 0.9s linear infinite" }} /> 正在拉取留言…
-              </div>
-            ) : comments.length === 0 ? (
-              <div style={{ fontSize: 12.5, color: "var(--muted)" }}>暂无热门留言。</div>
-            ) : (
-              <>
-                {comments.map((c) => (
-                  <div key={c.id} className="dd-comment-card">
-                    <div className="dd-comment-head">
-                      <span className="dd-comment-author">{c.author}</span>
-                      {c.likes > 0 ? (
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
-                          <Heart size={11} /> {c.likes}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="dd-comment-body">{c.content}</div>
-                    {c.reply ? (
-                      <div className="dd-comment-reply">
-                        <strong style={{ color: "var(--ink)" }}>{c.replyAuthor || "作者"}：</strong>
-                        {c.reply}
+            {/* 电子书云端书摘 */}
+            {isEbook && ebookCloudNotes.length > 0 ? (
+              <section className="dd-section-card">
+                <div className="dd-section-head">
+                  <span className="dd-section-title">云端同步书摘（{ebookCloudNotes.length}）</span>
+                </div>
+                {ebookCloudNotes.map((n, idx) => (
+                  <div key={idx} className="dd-note-card">
+                    {n.chapterTitle ? (
+                      <div style={{ fontSize: 11, color: "var(--accent)", fontWeight: 500 }}>
+                        {n.chapterTitle}
                       </div>
                     ) : null}
+                    <div className="dd-note-quote">{n.text}</div>
+                    {n.note ? <div className="dd-note-thought">{n.note}</div> : null}
                     <div style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
                       <button
                         type="button"
                         className="sip-btn sip-btn--ghost sip-btn--sm"
                         onClick={() =>
-                          void collectToQuote(
-                            c.content,
-                            0,
-                            0,
-                            c.reply
-                              ? `${c.replyAuthor || "作者"}回复：${c.reply}`
-                              : `来自学员「${c.author}」留言`,
-                          )
+                          void persistHighlightRecord({
+                            text: n.text,
+                            note: n.note,
+                            isQuote: true,
+                            successToast: "已转存至本地知识库",
+                          })
                         }
                       >
                         <BookmarkPlus size={12} /> 收金句
@@ -786,10 +1556,11 @@ export function CompanionPanel() {
                         className="sip-btn sip-btn--ghost sip-btn--sm"
                         onClick={() =>
                           openPoster({
-                            text: c.content,
-                            productTitle: detail.productTitle,
-                            lessonTitle: detail.lesson.title,
-                            author: `${c.author} · 留言`,
+                            text: n.text,
+                            productTitle,
+                            lessonTitle: n.chapterTitle || itemTitle,
+                            author,
+                            note: n.note,
                           })
                         }
                       >
@@ -798,21 +1569,161 @@ export function CompanionPanel() {
                     </div>
                   </div>
                 ))}
-                {commentsHasMore ? (
+              </section>
+            ) : null}
+
+            {/* 课程热门留言 / 电子书热门书评 */}
+            {isEbook ? (
+              <section className="dd-section-card">
+                <div className="dd-section-head">
+                  <span className="dd-section-title">
+                    <MessageSquare size={13} /> 热门书评（{ebookComments.length}）
+                  </span>
+                </div>
+                {ebookComments.length === 0 ? (
+                  <div style={{ fontSize: 12.5, color: "var(--muted)" }}>暂无热门书评。</div>
+                ) : (
+                  ebookComments.map((c) => (
+                    <div key={c.id} className="dd-comment-card">
+                      <div className="dd-comment-head">
+                        <span className="dd-comment-author">{c.author}</span>
+                        {c.likes > 0 ? (
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+                            <Heart size={11} /> {c.likes}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="dd-comment-body">{c.content}</div>
+                      <div style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
+                        <button
+                          type="button"
+                          className="sip-btn sip-btn--ghost sip-btn--sm"
+                          onClick={() =>
+                            void persistHighlightRecord({
+                              text: c.content,
+                              note: `来自读者「${c.author}」书评`,
+                              isQuote: true,
+                              successToast: "已收录到金句库",
+                            })
+                          }
+                        >
+                          <BookmarkPlus size={12} /> 收金句
+                        </button>
+                        <button
+                          type="button"
+                          className="sip-btn sip-btn--ghost sip-btn--sm"
+                          onClick={() =>
+                            openPoster({
+                              text: c.content,
+                              productTitle,
+                              lessonTitle: itemTitle,
+                              author: `${c.author} · 书评`,
+                            })
+                          }
+                        >
+                          海报
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </section>
+            ) : (
+              <section className="dd-section-card">
+                <div className="dd-section-head">
+                  <span className="dd-section-title">
+                    <MessageSquare size={13} /> 热门留言
+                  </span>
                   <button
                     type="button"
-                    className="sip-btn sip-btn--secondary sip-btn--sm"
+                    className="sip-btn sip-btn--ghost sip-btn--icon sip-btn--sm"
+                    title="刷新留言"
                     disabled={commentsLoading}
-                    onClick={() => void loadComments(commentPage + 1, true)}
+                    onClick={() => void loadComments(1, false)}
                   >
-                    {commentsLoading ? "加载中…" : "加载更多留言"}
+                    <RefreshCw
+                      size={12}
+                      style={commentsLoading ? { animation: "sip-spin 0.9s linear infinite" } : undefined}
+                    />
                   </button>
-                ) : null}
-              </>
+                </div>
+
+                {commentsLoading && comments.length === 0 ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--muted)" }}>
+                    <Loader2 size={14} style={{ animation: "sip-spin 0.9s linear infinite" }} /> 正在拉取留言…
+                  </div>
+                ) : comments.length === 0 ? (
+                  <div style={{ fontSize: 12.5, color: "var(--muted)" }}>暂无热门留言。</div>
+                ) : (
+                  <>
+                    {comments.map((c) => (
+                      <div key={c.id} className="dd-comment-card">
+                        <div className="dd-comment-head">
+                          <span className="dd-comment-author">{c.author}</span>
+                          {c.likes > 0 ? (
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+                              <Heart size={11} /> {c.likes}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="dd-comment-body">{c.content}</div>
+                        {c.reply ? (
+                          <div className="dd-comment-reply">
+                            <strong style={{ color: "var(--ink)" }}>{c.replyAuthor || "作者"}：</strong>
+                            {c.reply}
+                          </div>
+                        ) : null}
+                        <div style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
+                          <button
+                            type="button"
+                            className="sip-btn sip-btn--ghost sip-btn--sm"
+                            onClick={() =>
+                              void persistHighlightRecord({
+                                text: c.content,
+                                note: c.reply
+                                  ? `${c.replyAuthor || "作者"}回复：${c.reply}`
+                                  : `来自学员「${c.author}」留言`,
+                                isQuote: true,
+                                successToast: "已收录到金句库",
+                              })
+                            }
+                          >
+                            <BookmarkPlus size={12} /> 收金句
+                          </button>
+                          <button
+                            type="button"
+                            className="sip-btn sip-btn--ghost sip-btn--sm"
+                            onClick={() =>
+                              openPoster({
+                                text: c.content,
+                                productTitle,
+                                lessonTitle: itemTitle,
+                                author: `${c.author} · 留言`,
+                              })
+                            }
+                          >
+                            海报
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    {commentsHasMore ? (
+                      <button
+                        type="button"
+                        className="sip-btn sip-btn--secondary"
+                        disabled={commentsLoading}
+                        onClick={() => void loadComments(commentPage + 1, true)}
+                      >
+                        {commentsLoading ? "加载中…" : "加载更多留言"}
+                      </button>
+                    ) : null}
+                  </>
+                )}
+              </section>
             )}
-          </section>
-        </div>
-      )}
-    </aside>
+          </div>
+        )}
+      </aside>
+    </>
   );
 }

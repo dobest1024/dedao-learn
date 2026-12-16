@@ -378,11 +378,12 @@ export function LessonView(props: LessonViewProps) {
     };
   }, [detail, loading, markLessonRead]);
 
-  // 按 blockIndex 归组划线（按创建时间升序，后划的覆盖重叠区）
+  // 按 blockIndex 归组划线（按创建时间升序，后划的覆盖重叠区；blockIndex < 0 为整讲自由笔记跳过正文内联染色）
   const marksByBlock = useMemo(() => {
     const map = new Map<number, Highlight[]>();
     const sorted = [...highlights].sort((a, b) => a.createdAt - b.createdAt);
     for (const h of sorted) {
+      if (h.blockIndex < 0) continue;
       const arr = map.get(h.blockIndex) || [];
       arr.push(h);
       map.set(h.blockIndex, arr);

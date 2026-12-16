@@ -1,11 +1,13 @@
 /**
- * 右侧 340px 伴读栏（CompanionPanel）与 Markdown 样式。
+ * 右侧四标签伴读工作台（CompanionPanel：对话 | 卡片 | 导读 | 笔记）
+ * 以及 ChatModelPicker、CardDeckPanel 与 Markdown 样式。
+ * 严格遵循 Sip 三阶纸感 CSS 变量（--paper / --list / --card / --accent / --accent-dot）。
  */
 
 .dd-companion {
-  width: var(--companion-w, 340px);
-  min-width: var(--companion-w, 340px);
-  max-width: var(--companion-w, 340px);
+  width: var(--companion-w, 380px);
+  min-width: 340px;
+  max-width: 440px;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -16,29 +18,39 @@
   flex-shrink: 0;
 }
 
+/* 清爽下划线四标签顶栏 */
+.dd-companion-topbar {
+  height: var(--topbar-h);
+  min-height: var(--topbar-h);
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .dd-companion-tabs {
   display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--radius-md);
-  background: var(--list);
-  border: 1px solid var(--border);
+  align-items: stretch;
+  gap: 14px;
   flex: 1;
   min-width: 0;
 }
 
 .dd-companion-tab {
-  flex: 1;
-  height: 26px;
-  padding: 0 6px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
+  position: relative;
+  padding: 0 2px;
+  font-size: 12.5px;
+  font-weight: 500;
   color: var(--muted);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: background-color 120ms ease, color 120ms ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: color 120ms ease;
 }
 
 .dd-companion-tab:hover {
@@ -46,20 +58,49 @@
 }
 
 .dd-companion-tab.is-active {
-  background: var(--paper);
   color: var(--ink);
   font-weight: 600;
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent);
+}
+
+.dd-companion-tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent-dot);
+}
+
+.dd-companion-tab-badge {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--list);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dd-companion-tab.is-active .dd-companion-tab-badge {
+  background: color-mix(in srgb, var(--accent-dot) 14%, var(--paper));
+  border-color: color-mix(in srgb, var(--accent-dot) 40%, var(--border));
+  color: var(--accent);
 }
 
 .dd-companion-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px;
+  padding: 13px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .dd-companion-body > * {
@@ -73,7 +114,7 @@
   background: var(--paper);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
   flex-shrink: 0;
 }
 
@@ -115,7 +156,7 @@
   font-family: var(--font-sans);
 }
 
-/* AI 对话 */
+/* ─────────────────── Tab 1: AI 对话 ─────────────────── */
 .dd-chat-wrap {
   flex: 1;
   min-height: 0;
@@ -127,14 +168,22 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px;
+  padding: 13px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 11px;
 }
 
 .dd-chat-list > * {
   flex-shrink: 0;
+}
+
+.dd-chat-empty {
+  margin: auto 0;
+  padding: 8px 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .dd-chat-msg {
@@ -142,15 +191,18 @@
   border-radius: var(--radius-lg);
   border: 1px solid var(--border);
   font-size: 13px;
-  line-height: 1.62;
+  line-height: 1.64;
   word-break: break-word;
   flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .dd-chat-msg.is-user {
   background: var(--list);
   align-self: flex-end;
-  max-width: 90%;
+  max-width: 92%;
 }
 
 .dd-chat-msg.is-assistant {
@@ -158,8 +210,42 @@
   align-self: stretch;
 }
 
+.dd-chat-answer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+
+.dd-chat-action-btn {
+  height: 23px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.dd-chat-action-btn:hover {
+  background: var(--list);
+  color: var(--ink);
+}
+
+.dd-chat-action-btn.is-done {
+  color: var(--accent);
+  font-weight: 500;
+}
+
 .dd-chat-quote {
-  padding: 8px 10px;
+  padding: 7px 10px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: var(--paper);
@@ -187,31 +273,48 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex-shrink: 0;
 }
 
-.dd-chat-input-row {
+.dd-chat-composer-box {
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  padding: 8px 9px 7px;
   display: flex;
-  align-items: flex-end;
+  flex-direction: column;
   gap: 6px;
+  transition: border-color 120ms ease;
+}
+
+.dd-chat-composer-box:focus-within {
+  border-color: var(--accent-dot);
 }
 
 .dd-chat-textarea {
-  flex: 1;
-  min-height: 36px;
-  max-height: 112px;
+  width: 100%;
+  min-height: 40px;
+  max-height: 116px;
   resize: none;
-  padding: 7px 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--paper);
+  padding: 0 2px;
+  border: none;
+  background: transparent;
   color: var(--ink);
   font-size: 12.5px;
-  line-height: 1.5;
+  line-height: 1.52;
   outline: none;
 }
 
-.dd-chat-textarea:focus {
-  border-color: var(--accent-dot);
+.dd-chat-textarea::placeholder {
+  color: var(--muted);
+  opacity: 0.72;
+}
+
+.dd-chat-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 
 .dd-quick-prompts {
@@ -221,20 +324,597 @@
 }
 
 .dd-prompt-chip {
-  padding: 4px 9px;
+  padding: 5px 10px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--paper);
   font-size: 11.5px;
-  color: var(--muted);
+  color: var(--ink);
+  text-align: left;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
-.dd-prompt-chip:hover {
-  color: var(--ink);
+.dd-prompt-chip:hover:not(:disabled) {
+  background: var(--list);
   border-color: var(--accent-dot);
 }
 
-/* 笔记与热门留言列表 */
+/* ─────────────────── ChatModelPicker 弹出选择器 ─────────────────── */
+.dd-model-picker-trigger {
+  height: 25px;
+  max-width: 210px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.dd-model-picker-trigger:hover {
+  background: var(--card);
+  border-color: color-mix(in srgb, var(--accent-dot) 50%, var(--border));
+}
+
+.dd-model-picker-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dd-model-picker-menu {
+  margin: -12px;
+  display: flex;
+  flex-direction: column;
+  max-height: 380px;
+  overflow: hidden;
+  border-radius: 10px;
+}
+
+.dd-model-picker-search {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--list);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.dd-model-picker-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  outline: none;
+}
+
+.dd-model-picker-scan {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.dd-model-picker-scan:hover {
+  color: var(--ink);
+  background: var(--card);
+}
+
+.dd-model-picker-scroll {
+  flex: 1;
+  min-height: 0;
+  max-height: 290px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dd-model-picker-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dd-model-picker-group-head {
+  padding: 4px 8px 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.dd-model-picker-item {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  transition: background-color 100ms ease;
+  flex-shrink: 0;
+}
+
+.dd-model-picker-item:hover {
+  background: var(--list);
+}
+
+.dd-model-picker-item.is-selected {
+  background: color-mix(in srgb, var(--accent-dot) 11%, var(--list));
+}
+
+.dd-model-picker-item-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dd-model-picker-item-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dd-model-picker-item-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dd-model-picker-foot {
+  padding: 7px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--list);
+  flex-shrink: 0;
+}
+
+.dd-model-picker-settings-link {
+  width: 100%;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dd-model-picker-settings-link:hover {
+  background: var(--card);
+  color: var(--ink);
+}
+
+/* ─────────────────── Tab 2: 知识卡片组 CardDeckPanel ─────────────────── */
+.dd-card-deck {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--list);
+}
+
+.dd-card-toolbar {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.dd-card-toolbar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dd-card-ratio-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.dd-card-mini-pill {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+}
+
+.dd-card-mini-pill:hover {
+  color: var(--ink);
+}
+
+.dd-card-mini-pill.is-active {
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  border-color: var(--btn-bg);
+  font-weight: 600;
+}
+
+.dd-card-theme-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.dd-card-theme-pill {
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--muted);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.dd-card-theme-pill:hover {
+  color: var(--ink);
+  background: var(--card);
+}
+
+.dd-card-theme-pill.is-active {
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  border-color: var(--btn-bg);
+  font-weight: 500;
+}
+
+.dd-card-theme-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.dd-card-stage-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.dd-card-empty {
+  margin: auto 0;
+  padding: 24px 14px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.dd-card-canvas-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.dd-card-fallback-bar {
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--hl-amber-bg);
+  border: 1px solid color-mix(in srgb, var(--hl-amber-line) 35%, var(--border));
+  font-size: 11.5px;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dd-card-frame {
+  width: 100%;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.10);
+  background: var(--paper);
+  position: relative;
+}
+
+.dd-card-image-btn {
+  width: 100%;
+  height: 100%;
+  display: block;
+  position: relative;
+}
+
+.dd-card-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.dd-card-zoom-pill {
+  position: absolute;
+  bottom: 12px;
+  right: 12px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(20, 22, 26, 0.68);
+  color: #FFFFFF;
+  font-size: 10.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 140ms ease;
+  pointer-events: none;
+}
+
+.dd-card-image-btn:hover .dd-card-zoom-pill,
+.dd-card-image-btn:focus-visible .dd-card-zoom-pill {
+  opacity: 1;
+}
+
+.dd-card-pager {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dd-card-page-dots {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex: 1;
+}
+
+.dd-card-page-dot {
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dd-card-page-dot.is-active {
+  background: var(--accent-dot);
+  border-color: var(--accent-dot);
+  color: #FFFFFF;
+  font-weight: 600;
+}
+
+.dd-card-footer {
+  padding: 9px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.dd-card-footer-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.dd-card-engine-badge {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 230px;
+}
+
+.dd-card-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+/* 全屏灯箱预览 */
+.dd-card-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  background: rgba(10, 11, 14, 0.92);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 20px 28px;
+  animation: sip-fade-in 140ms ease-out;
+}
+
+.dd-card-lightbox-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-shrink: 0;
+}
+
+.dd-lightbox-btn {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.12);
+  color: #FFFFFF;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dd-lightbox-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.dd-lightbox-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dd-lightbox-close:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.dd-card-lightbox-stage {
+  flex: 1;
+  min-height: 0;
+  padding: 16px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+}
+
+.dd-card-lightbox-img {
+  max-height: 100%;
+  max-width: min(82vw, 680px);
+  border-radius: 16px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  object-fit: contain;
+}
+
+.dd-lightbox-nav {
+  width: 42px;
+  height: 42px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.12);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.dd-lightbox-nav:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.dd-card-lightbox-bottom {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.dd-lightbox-theme-pill {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dd-lightbox-theme-pill.is-active {
+  background: #FFFFFF;
+  color: #14161A;
+  font-weight: 600;
+}
+
+/* ─────────────────── Tab 4: 笔记快捷新建与卡片列表 ─────────────────── */
+.dd-quick-note-box {
+  padding: 11px 12px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.dd-quick-note-textarea {
+  width: 100%;
+  min-height: 62px;
+  max-height: 140px;
+  resize: vertical;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.55;
+  outline: none;
+}
+
+.dd-quick-note-textarea:focus {
+  border-color: var(--accent-dot);
+  background: var(--paper);
+}
+
 .dd-note-card {
   padding: 10px 12px;
   border-radius: var(--radius-md);
@@ -242,7 +922,8 @@
   background: var(--paper);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
+  flex-shrink: 0;
 }
 
 .dd-note-quote {
@@ -250,10 +931,14 @@
   font-size: 13px;
   line-height: 1.62;
   color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.dd-note-quote.is-clickable {
   cursor: pointer;
 }
 
-.dd-note-quote:hover {
+.dd-note-quote.is-clickable:hover {
   color: var(--accent);
 }
 
@@ -264,6 +949,7 @@
   font-size: 12px;
   line-height: 1.55;
   color: var(--ink);
+  white-space: pre-wrap;
 }
 
 .dd-note-foot {
@@ -276,10 +962,11 @@
 }
 
 .dd-note-color-dot {
-  width: 8px;
-  height: 8px;
+  width: 11px;
+  height: 11px;
   border-radius: 999px;
   display: inline-block;
+  transition: transform 100ms ease, opacity 100ms ease;
 }
 
 .dd-comment-card {
@@ -290,6 +977,7 @@
   display: flex;
   flex-direction: column;
   gap: 7px;
+  flex-shrink: 0;
 }
 
 .dd-comment-head {

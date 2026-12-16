@@ -83,11 +83,16 @@ export type PosterDraftInput = {
   note?: string;
 };
 
-export type CompanionTab = "guide" | "ai" | "notes";
+export type CompanionTab = "ai" | "cards" | "guide" | "notes";
 
 export interface AiSelectionDraft {
   selection: string;
   question?: string;
+  nonce: number;
+}
+
+export interface NoteSelectionDraft {
+  selection: string;
   nonce: number;
 }
 
@@ -152,12 +157,14 @@ export interface AppState {
   sidebarCollapsed: boolean;
   middleWidth: number;
   companionOpen: boolean;
+  companionWidth: number;
   companionTab: CompanionTab;
 
   commandOpen: boolean;
   loginModalOpen: boolean;
   posterDraft: PosterDraft | null;
   aiSelectionDraft: AiSelectionDraft | null;
+  noteSelectionDraft: NoteSelectionDraft | null;
 
   highlightVersion: number;
   libraryVersion: number;
@@ -174,6 +181,7 @@ export interface AppState {
   toggleSidebar: () => void;
   setMiddleWidth: (w: number) => void;
   setCompanionOpen: (open: boolean) => void;
+  setCompanionWidth: (w: number) => void;
   toggleCompanion: () => void;
   setCompanionTab: (tab: CompanionTab) => void;
 
@@ -183,6 +191,8 @@ export interface AppState {
   closePoster: () => void;
   askAiWithSelection: (selection: string, question?: string) => void;
   clearAiSelectionDraft: () => void;
+  openNoteWithSelection: (selection: string) => void;
+  clearNoteSelectionDraft: () => void;
 
   updateSettings: (patch: Partial<Settings>) => Promise<Settings>;
   setTheme: (theme: ThemeId) => Promise<void>;
@@ -219,12 +229,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   sidebarCollapsed: false,
   middleWidth: SIP_LAYOUT.MIDDLE_DEFAULT_W,
   companionOpen: false,
-  companionTab: "guide",
+  companionWidth: 380,
+  companionTab: "ai",
 
   commandOpen: false,
   loginModalOpen: false,
   posterDraft: null,
   aiSelectionDraft: null,
+  noteSelectionDraft: null,
 
   highlightVersion: 0,
   libraryVersion: 0,
@@ -361,6 +373,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setMiddleWidth: (w) => set({ middleWidth: w }),
   setCompanionOpen: (open) => set({ companionOpen: open }),
+  setCompanionWidth: (w) => set({ companionWidth: Math.round(Math.min(440, Math.max(340, w))) }),
   toggleCompanion: () => set((s) => ({ companionOpen: !s.companionOpen })),
   setCompanionTab: (tab) => set({ companionTab: tab }),
 
@@ -385,6 +398,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       aiSelectionDraft: { selection, question, nonce: Date.now() },
     }),
   clearAiSelectionDraft: () => set({ aiSelectionDraft: null }),
+  openNoteWithSelection: (selection) =>
+    set({
+      companionOpen: true,
+      companionTab: "notes",
+      noteSelectionDraft: { selection, nonce: Date.now() },
+    }),
+  clearNoteSelectionDraft: () => set({ noteSelectionDraft: null }),
 
   updateSettings: async (patch) => {
     const prev = get().settings;
