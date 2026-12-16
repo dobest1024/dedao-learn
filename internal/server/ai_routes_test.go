@@ -283,4 +283,46 @@ exit 1
 	if code != 200 {
 		t.Fatalf("create ebook free note highlight failed: %d %+v", code, ebNote)
 	}
+
+	// 8. 回归测试：默认服务商（deepseek）保存 API Key 后执行 clearKey:true，
+	// 必须同时清除 ai_provider_key_v1:deepseek 与旧槽位 ai_api_key_v1，两个 GET 接口均返回 hasKey:false, ready:false
+	_, stBeforeClear, _ := apiCall(t, ts.URL, http.MethodGet, "/api/settings", nil)
+	if stBeforeClear["data"].(map[string]any)["ai"].(map[string]any)["hasKey"] != true {
+		t.Fatalf("expected GET /api/settings ai.hasKey=true before clearKey, got %+v", stBeforeClear)
+	}
+
+	code, clearedProv, _ := apiCall(t, ts.URL, http.MethodPut, "/api/ai/providers", map[string]any{
+		"providerUpdate": map[string]any{
+			"id":       "deepseek",
+			"clearKey": true,
+		},
+	})
+	if code != 200 {
+		t.Fatalf("PUT clearKey failed: %d %+v", code, clearedProv)
+	}
+	findProv := func(resp map[string]any, id string) map[string]any {
+		for _, item := range resp["data"].(map[string]any)["providers"].([]any) {
+			m := item.(map[string]any)
+			if m["id"] == id {
+				return m
+			}
+		}
+		t.Fatalf("provider %s not found", id)
+		return nil
+	}
+	dsAfterPut := findProv(clearedProv, "deepseek")
+	if dsAfterPut["hasKey"] != false || dsAfterPut["ready"] != false {
+		t.Fatalf("expected deepseek hasKey=false ready=false in PUT response, got %+v", dsAfterPut)
+	}
+
+	_, getProvAfterClear, _ := apiCall(t, ts.URL, http.MethodGet, "/api/ai/providers", nil)
+	dsAfterGet := findProv(getProvAfterClear, "deepseek")
+	if dsAfterGet["hasKey"] != false || dsAfterGet["ready"] != false {
+		t.Fatalf("expected deepseek hasKey=false ready=false in GET /api/ai/providers, got %+v", dsAfterGet)
+	}
+
+	_, stAfterClear, _ := apiCall(t, ts.URL, http.MethodGet, "/api/settings", nil)
+	if stAfterClear["data"].(map[string]any)["ai"].(map[string]any)["hasKey"] != false {
+		t.Fatalf("expected GET /api/settings ai.hasKey=false after clearKey, got %+v", stAfterClear)
+	}
 }

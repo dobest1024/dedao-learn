@@ -395,6 +395,18 @@ func (s *Server) handlePutAIProviders(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusInternalServerError, "internal", "清理 API Key 失败")
 				return
 			}
+			legacySt, _ := s.loadSettings()
+			legacyProv := ai.InferProviderIDFromBaseURL(legacySt.AI.BaseURL)
+			if pid == legacyProv || pid == state.DefaultProvider {
+				if err := s.db.SetSetting(aiAPIKeySlot, ""); err != nil {
+					writeErr(w, http.StatusInternalServerError, "internal", "清理旧版 AI 密钥槽位失败")
+					return
+				}
+				legacySt.AI.HasKey = false
+				if rawLegacy, err := json.Marshal(legacySt); err == nil {
+					_ = s.db.SetSetting(settingsJSONKey, string(rawLegacy))
+				}
+			}
 		} else if req.ProviderUpdate.APIKey != nil && strings.TrimSpace(*req.ProviderUpdate.APIKey) != "" {
 			if err := s.db.SetProviderAPIKey(pid, strings.TrimSpace(*req.ProviderUpdate.APIKey)); err != nil {
 				writeErr(w, http.StatusInternalServerError, "internal", "保存 API Key 失败")
@@ -570,7 +582,7 @@ func (s *Server) handleTestAI(w http.ResponseWriter, r *http.Request) {
 		if m := strings.TrimSpace(req.Model); m != "" {
 			target.Model = ai.NormalizeModelID(target.ProviderID, target.BaseURL, m)
 		}
-		if strings.HasPrefix(strings.ToLower(target.BaseURL), "http://127.0.0.1") || strings.HasPrefix(strings.ToLower(target.BaseURL), "http://localhost") {
+		if target.ProviderID == "custom" && (strings.HasPrefix(strings.ToLower(target.BaseURL), "http://127.0.0.1") || strings.HasPrefix(strings.ToLower(target.BaseURL), "http://localhost")) {
 			target.IsLocal = true
 			target.FreeNoKey = true
 		}

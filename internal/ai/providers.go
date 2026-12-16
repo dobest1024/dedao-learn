@@ -472,8 +472,8 @@ func BuildProvidersCatalog(state RoutingState, keyOf KeyReader, httpClient *http
 			key = strings.TrimSpace(keyOf(preset.ID))
 		}
 		hasKey := key != ""
-		isLocal := preset.IsLocal || isLocalBaseURL(baseURL)
-		freeNoKey := preset.FreeNoKey || isLocal
+		isLocal := preset.IsLocal || (preset.ID == "custom" && isLocalBaseURL(baseURL))
+		freeNoKey := preset.FreeNoKey || (preset.ID == "custom" && isLocal)
 
 		var ready bool
 		if preset.IsLocal && isLocalBaseURL(baseURL) {
@@ -656,8 +656,8 @@ func resolveSingleTarget(
 	if keyOf != nil {
 		key = strings.TrimSpace(keyOf(preset.ID))
 	}
-	isLocal := preset.IsLocal || isLocalBaseURL(baseURL)
-	freeNoKey := preset.FreeNoKey || isLocal
+	isLocal := preset.IsLocal || (preset.ID == "custom" && isLocalBaseURL(baseURL))
+	freeNoKey := preset.FreeNoKey || (preset.ID == "custom" && isLocal)
 
 	var ready bool
 	if preset.IsLocal && isLocalBaseURL(baseURL) {
