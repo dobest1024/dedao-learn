@@ -1,0 +1,328 @@
+/**
+ * 细品得到 · 终身学习大脑设置面板样式（纯 Sip 三阶纸感变量，零左竖线、零杂色徽章）。
+ */
+
+.dd-brain-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dd-brain-textarea {
+  width: 100%;
+  min-height: 260px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+  resize: vertical;
+  outline: none;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.dd-brain-textarea:focus {
+  border-color: var(--accent);
+  background: var(--paper);
+}
+
+.dd-brain-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.dd-brain-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--ink);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.dd-brain-input:focus {
+  border-color: var(--accent);
+  background: var(--paper);
+}
+
+.dd-brain-input--mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.dd-brain-select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--ink);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.dd-brain-select:focus {
+  border-color: var(--accent);
+}
+
+.dd-brain-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dd-brain-field-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.dd-brain-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .dd-brain-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 筛选栏与胶囊 */
+.dd-brain-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dd-brain-search-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 180px;
+}
+
+.dd-brain-search-icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.dd-brain-search-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 28px 0 30px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--ink);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.dd-brain-search-input:focus {
+  border-color: var(--accent);
+  background: var(--paper);
+}
+
+.dd-brain-search-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.dd-brain-search-clear:hover {
+  background: var(--card);
+  color: var(--ink);
+}
+
+.dd-brain-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dd-brain-pill {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.dd-brain-pill:hover {
+  background: var(--card);
+  color: var(--ink);
+}
+
+.dd-brain-pill.is-active {
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  border-color: var(--btn-bg);
+}
+
+/* 列表与条目 */
+.dd-brain-list {
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.dd-brain-list-row {
+  padding: 12px 14px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--border);
+  background: var(--paper);
+  transition: background-color 120ms ease;
+}
+
+.dd-brain-list-row:first-child {
+  border-top: none;
+}
+
+.dd-brain-list-row:hover {
+  background: var(--list);
+}
+
+.dd-brain-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.dd-brain-tag--mono {
+  font-family: var(--font-mono);
+  color: var(--accent);
+}
+
+.dd-brain-editor-box {
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+/* 开关行 */
+.dd-brain-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--list);
+}
+
+.dd-brain-switch {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--border);
+  transition: background-color 140ms ease;
+  flex-shrink: 0;
+}
+
+.dd-brain-switch.is-on {
+  background: var(--accent-dot);
+}
+
+.dd-brain-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--paper);
+  transition: transform 140ms ease;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+.dd-brain-switch.is-on .dd-brain-switch-thumb {
+  transform: translateX(16px);
+}
+
+.dd-brain-kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  font-size: 12px;
+}
+
+.dd-brain-kv-label {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.dd-brain-kv-val {
+  font-family: var(--font-mono);
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dd-brain-status-note {
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
