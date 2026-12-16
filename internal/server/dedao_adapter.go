@@ -590,6 +590,7 @@ func (b *DedaoBackend) Course(enid string, cached *db.Product) (*CourseBundle, e
 		}
 	}
 
+	inLib := cached != nil && cached.InLibrary
 	rows := make([]db.ArticleRow, 0, len(arts))
 	for i, a := range arts {
 		aliasID := ""
@@ -615,7 +616,7 @@ func (b *DedaoBackend) Course(enid string, cached *db.Product) (*CourseBundle, e
 			Duration:     a.Duration(),
 			HasVideo:     a.HasVideo(),
 			IsRead:       a.IsRead,
-			IsFreeTry:    a.IsFreeTry || a.IsUserFreeTry || bool(a.IsBuy),
+			IsFreeTry:    !inLib && !bool(a.IsBuy) && (a.IsFreeTry || a.IsUserFreeTry),
 			AudioAliasID: aliasID,
 		})
 	}
@@ -665,6 +666,7 @@ func (b *DedaoBackend) fetchSingleOdob(cli *dedao.Client, enid string, cached *d
 		if cached != nil {
 			prod.CustomGroup = cached.CustomGroup
 			prod.Pinned = cached.Pinned
+			prod.InLibrary = cached.InLibrary
 			prod.RemoteGroup = cached.RemoteGroup
 			prod.Progress = cached.Progress
 			prod.LastStudiedAt = cached.LastStudiedAt
@@ -687,7 +689,7 @@ func (b *DedaoBackend) fetchSingleOdob(cli *dedao.Client, enid string, cached *d
 				Summary:      nz(od.Summary, prod.Intro),
 				PublishTime:  normUnixSec(od.PublishTime),
 				Duration:     od.Duration,
-				IsFreeTry:    od.HasPlayAuth || od.IsLimitFree || od.TrialDuration > 0,
+				IsFreeTry:    !od.IsBuy && !od.InShelf && (cached == nil || !cached.InLibrary) && (od.IsLimitFree || od.TrialDuration > 0),
 				AudioAliasID: aliasID,
 			}},
 		}, nil
@@ -753,6 +755,7 @@ func buildCourseProductFromClassInfo(enid string, ci dedao.ClassInfo, rowsLen in
 		prod.Category = nz(cached.Category, prod.Category)
 		prod.CustomGroup = cached.CustomGroup
 		prod.Pinned = cached.Pinned
+		prod.InLibrary = cached.InLibrary
 		prod.RemoteGroup = cached.RemoteGroup
 		prod.Progress = cached.Progress
 		prod.LastStudiedAt = cached.LastStudiedAt
@@ -815,6 +818,7 @@ func (b *DedaoBackend) fetchOutsideGroup(cli *dedao.Client, enid string, cached 
 	if cached != nil {
 		prod.CustomGroup = cached.CustomGroup
 		prod.Pinned = cached.Pinned
+		prod.InLibrary = cached.InLibrary
 		prod.RemoteGroup = cached.RemoteGroup
 		prod.Progress = cached.Progress
 		prod.LastStudiedAt = cached.LastStudiedAt
@@ -905,11 +909,12 @@ func (b *DedaoBackend) Lesson(kind, enid string) (*LessonBundle, error) {
 	if len(lc.Blocks) == 0 && !hasMedia && !isAllowed {
 		return nil, &UpstreamError{Kind: "forbidden", Code: 403, Msg: lockedLessonMsg}
 	}
+	isFreeTry := lc.Info != nil && !bool(lc.Info.IsBuy) && (lc.Info.IsFreeTry || lc.Info.IsUserFreeTry)
 
 	lb := &LessonBundle{
 		Kind:              kind,
 		Enid:              enid,
-		IsFreeTry:         isAllowed,
+		IsFreeTry:         isFreeTry,
 		Blocks:            convertDedaoBlocks(lc.Blocks),
 		PlainText:         lc.PlainText,
 		Cover:             lc.Cover,

@@ -148,7 +148,7 @@ ON CONFLICT(kind,enid) DO UPDATE SET
  duration=CASE WHEN excluded.duration<>0 THEN excluded.duration ELSE articles.duration END,
  has_video=MAX(articles.has_video, excluded.has_video),
  is_read=MAX(articles.is_read, excluded.is_read),
- is_free_try=MAX(articles.is_free_try, excluded.is_free_try),
+ is_free_try=excluded.is_free_try,
  audio_alias_id=CASE WHEN excluded.audio_alias_id<>'' THEN excluded.audio_alias_id ELSE articles.audio_alias_id END,
  updated_at=excluded.updated_at`,
 			kind, a.Enid, productEnid, a.ChapterID, a.OrderNum, i, a.Title, a.Summary, a.PublishTime, a.Duration, b2i(a.HasVideo), b2i(a.IsRead), b2i(a.IsFreeTry), a.AudioAliasID, now)
@@ -181,7 +181,7 @@ ON CONFLICT(kind,enid) DO UPDATE SET
  publish_time=CASE WHEN excluded.publish_time<>0 THEN excluded.publish_time ELSE articles.publish_time END,
  duration=CASE WHEN excluded.duration<>0 THEN excluded.duration ELSE articles.duration END,
  has_video=MAX(articles.has_video, excluded.has_video),
- is_free_try=MAX(articles.is_free_try, excluded.is_free_try),
+ is_free_try=excluded.is_free_try,
  audio_alias_id=CASE WHEN excluded.audio_alias_id<>'' THEN excluded.audio_alias_id ELSE articles.audio_alias_id END,
  blocks_json=excluded.blocks_json,
  plain_text=excluded.plain_text,

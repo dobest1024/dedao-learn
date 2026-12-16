@@ -561,7 +561,7 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
                                 color: "var(--muted)",
                               }}
                             >
-                              {lesson.isFreeTry && (
+                              {lesson.isFreeTry && !detail?.product.inLibrary && (
                                 <span
                                   style={{
                                     padding: "0 5px",

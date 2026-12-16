@@ -95,6 +95,7 @@ COURSE_TITLES.forEach(([title, author, group], i) => {
     remoteGroup: i < 7 ? group : "",
     customGroup: i === 1 ? "本月在学" : "",
     pinned: i === 0,
+    inLibrary: true,
     lastStudiedAt: now() - i * DAY * 2,
     kind: "course",
   });
@@ -114,6 +115,7 @@ ODOB_TITLES.forEach(([title, author], i) => {
     remoteGroup: i < 3 ? "社科经典" : "",
     customGroup: "",
     pinned: false,
+    inLibrary: true,
     lastStudiedAt: now() - (i + 3) * DAY,
     kind: i === 5 ? "odobGroup" : "odob",
     aliasId: `alias${i + 1}`,
@@ -134,6 +136,7 @@ EBOOK_TITLES.forEach(([title, author], i) => {
     remoteGroup: "",
     customGroup: "",
     pinned: false,
+    inLibrary: true,
     lastStudiedAt: now() - (i + 5) * DAY,
     kind: "ebook",
   });

@@ -1217,6 +1217,13 @@ func (s *Server) handleCourse(w http.ResponseWriter, r *http.Request) {
 	}
 
 	chapters := assembleChapters(meta.Chapters, articles)
+	if cachedProd != nil && cachedProd.InLibrary {
+		for i := range chapters {
+			for j := range chapters[i].Lessons {
+				chapters[i].Lessons[j].IsFreeTry = false
+			}
+		}
+	}
 	writeOK(w, courseDetailDTO{
 		Product:  *cachedProd,
 		Intro:    nz(meta.Intro, cachedProd.Intro),
@@ -1570,8 +1577,10 @@ func (s *Server) handleLesson(w http.ResponseWriter, r *http.Request) {
 	prodEnid := nz(meta.ProductEnid, ar.ProductEnid)
 	prodTitle := meta.ProductTitle
 	author := meta.Author
-	if prodEnid != "" && (prodTitle == "" || author == "") {
+	var cachedProd *db.Product
+	if prodEnid != "" {
 		if p, err := s.db.GetProduct(prodEnid); err == nil {
+			cachedProd = &p
 			if prodTitle == "" {
 				prodTitle = p.Title
 			}
@@ -1579,8 +1588,6 @@ func (s *Server) handleLesson(w http.ResponseWriter, r *http.Request) {
 				author = p.Author
 			}
 		}
-	}
-	if prodEnid != "" {
 		_ = s.db.TouchProduct(prodEnid, time.Now().Unix())
 	}
 
@@ -1632,6 +1639,9 @@ func (s *Server) handleLesson(w http.ResponseWriter, r *http.Request) {
 	prev, next := s.db.Neighbors(kind, canonicalLessonEnid)
 	lessonDTO := ar.ToLesson()
 	lessonDTO.AudioCached = hasOfflineMP3
+	if cachedProd != nil && cachedProd.InLibrary {
+		lessonDTO.IsFreeTry = false
+	}
 
 	writeOK(w, lessonDetailDTO{
 		Lesson:            lessonDTO,

@@ -71,6 +71,7 @@ export interface Product {
   remoteGroup: string;
   customGroup: string;
   pinned: boolean;
+  inLibrary?: boolean;
   lastStudiedAt: number;
   kind: ProductKind;
   aliasId?: string;

@@ -21,19 +21,20 @@ type Product struct {
 	RemoteGroup   string `json:"remoteGroup"`
 	CustomGroup   string `json:"customGroup"`
 	Pinned        bool   `json:"pinned"`
+	InLibrary     bool   `json:"inLibrary"`
 	LastStudiedAt int64  `json:"lastStudiedAt"`
 	Kind          string `json:"kind"`
 	AliasID       string `json:"aliasId,omitempty"`
 	ClassID       int64  `json:"-"`
 }
 
-const productCols = `enid,category,title,author,intro,cover_url,progress,total_count,publish_count,is_finished,remote_group,custom_group,is_pinned,last_studied_at,kind,alias_id,class_id`
+const productCols = `enid,category,title,author,intro,cover_url,progress,total_count,publish_count,is_finished,remote_group,custom_group,is_pinned,in_library,last_studied_at,kind,alias_id,class_id`
 
 func scanProduct(sc interface{ Scan(...any) error }) (Product, error) {
 	var p Product
-	var fin, pin int
-	err := sc.Scan(&p.Enid, &p.Category, &p.Title, &p.Author, &p.Intro, &p.Cover, &p.Progress, &p.TotalCount, &p.PublishCount, &fin, &p.RemoteGroup, &p.CustomGroup, &pin, &p.LastStudiedAt, &p.Kind, &p.AliasID, &p.ClassID)
-	p.IsFinished, p.Pinned = fin == 1, pin == 1
+	var fin, pin, inLib int
+	err := sc.Scan(&p.Enid, &p.Category, &p.Title, &p.Author, &p.Intro, &p.Cover, &p.Progress, &p.TotalCount, &p.PublishCount, &fin, &p.RemoteGroup, &p.CustomGroup, &pin, &inLib, &p.LastStudiedAt, &p.Kind, &p.AliasID, &p.ClassID)
+	p.IsFinished, p.Pinned, p.InLibrary = fin == 1, pin == 1, inLib == 1
 	return p, err
 }
 

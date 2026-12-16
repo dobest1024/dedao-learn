@@ -45,7 +45,7 @@ export function CourseOverviewView({ detail, onDetailPatch }: CourseOverviewView
 
   const nextLesson = useMemo<Lesson | null>(() => {
     if (!detail || !allLessons.length) return null;
-    if (fromCatalog && !detail.product.progress) {
+    if (fromCatalog && !detail.product.inLibrary && !detail.product.progress) {
       const freeFirst = allLessons.find((l) => l.isFreeTry);
       if (freeFirst) return freeFirst;
     }
@@ -169,7 +169,7 @@ export function CourseOverviewView({ detail, onDetailPatch }: CourseOverviewView
             >
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                  {nextLesson.isFreeTry ? "免费试读 / 试听" : "推荐继续"}
+                  {nextLesson.isFreeTry && !detail.product.inLibrary ? "免费试读 / 试听" : "推荐继续"}
                 </div>
                 <div
                   style={{
@@ -199,7 +199,11 @@ export function CourseOverviewView({ detail, onDetailPatch }: CourseOverviewView
                   })
                 }
               >
-                {nextLesson.isFreeTry ? "立即试读" : product.kind === "odobGroup" ? "阅读文稿" : "开始学习"}
+                {nextLesson.isFreeTry && !detail.product.inLibrary
+                  ? "立即试读"
+                  : product.kind === "odobGroup"
+                    ? "阅读文稿"
+                    : "开始学习"}
               </Button>
             </div>
           ) : (
