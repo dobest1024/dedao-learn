@@ -249,6 +249,13 @@ func normUnixSec(ts int64) int64 {
 	return ts
 }
 
+func clampLessonCounts(total, pub int) (int, int) {
+	if total < pub {
+		total = pub
+	}
+	return total, pub
+}
+
 func mapDedaoProduct(category string, p dedao.Product) db.Product {
 	cat := nz(p.Category, category)
 	kind := p.Kind
@@ -262,8 +269,7 @@ func mapDedaoProduct(category string, p dedao.Product) db.Product {
 			kind = "course"
 		}
 	}
-	total := nzInt(p.TotalCount, p.CourseNum)
-	pub := nzInt(p.PublishCount, p.PublishNum)
+	total, pub := clampLessonCounts(nzInt(p.TotalCount, p.CourseNum), nzInt(p.PublishCount, p.PublishNum))
 	alias := nz(p.AliasID, p.AudioDetail.AliasID)
 	return db.Product{
 		Enid:          p.Enid,
@@ -447,27 +453,7 @@ func (b *DedaoBackend) Course(enid string, cached *db.Product) (*CourseBundle, e
 		})
 	}
 
-	prod := db.Product{
-		Enid:         enid,
-		Category:     "bauhinia",
-		Kind:         "course",
-		ClassID:      int64(ci.ClassInfo.ID),
-		Title:        ci.ClassInfo.Name,
-		Author:       nz(ci.ClassInfo.LecturerName, ci.ClassInfo.LecturerNameAndTitle),
-		Intro:        nz(ci.ClassInfo.Intro, ci.ClassInfo.Highlight),
-		Cover:        nz(ci.ClassInfo.IndexImg, nz(ci.ClassInfo.SquareImg, ci.ClassInfo.Logo)),
-		TotalCount:   nzInt(ci.ClassInfo.PhaseNum, len(rows)),
-		PublishCount: nzInt(ci.ClassInfo.CurrentArticleCount, len(rows)),
-		IsFinished:   ci.ClassInfo.IsFinished == 1,
-	}
-	if cached != nil {
-		prod.Category = nz(cached.Category, prod.Category)
-		prod.CustomGroup = cached.CustomGroup
-		prod.Pinned = cached.Pinned
-		prod.RemoteGroup = cached.RemoteGroup
-		prod.Progress = cached.Progress
-		prod.LastStudiedAt = cached.LastStudiedAt
-	}
+	prod := buildCourseProductFromClassInfo(enid, ci.ClassInfo, len(rows), cached)
 
 	return &CourseBundle{
 		Product: prod,
@@ -480,6 +466,36 @@ func (b *DedaoBackend) Course(enid string, cached *db.Product) (*CourseBundle, e
 		Chapters: chapters,
 		Articles: rows,
 	}, nil
+}
+
+func buildCourseProductFromClassInfo(enid string, ci dedao.ClassInfo, rowsLen int, cached *db.Product) db.Product {
+	pubCount := nzInt(ci.CurrentArticleCount, rowsLen)
+	if rowsLen > pubCount {
+		pubCount = rowsLen
+	}
+	totalCount, pubCount := clampLessonCounts(nzInt(ci.PhaseNum, pubCount), pubCount)
+	prod := db.Product{
+		Enid:         enid,
+		Category:     "bauhinia",
+		Kind:         "course",
+		ClassID:      int64(ci.ID),
+		Title:        ci.Name,
+		Author:       nz(ci.LecturerName, ci.LecturerNameAndTitle),
+		Intro:        nz(ci.Intro, ci.Highlight),
+		Cover:        nz(ci.IndexImg, nz(ci.SquareImg, ci.Logo)),
+		TotalCount:   totalCount,
+		PublishCount: pubCount,
+		IsFinished:   ci.IsFinished == 1,
+	}
+	if cached != nil {
+		prod.Category = nz(cached.Category, prod.Category)
+		prod.CustomGroup = cached.CustomGroup
+		prod.Pinned = cached.Pinned
+		prod.RemoteGroup = cached.RemoteGroup
+		prod.Progress = cached.Progress
+		prod.LastStudiedAt = cached.LastStudiedAt
+	}
+	return prod
 }
 
 func (b *DedaoBackend) fetchOutsideGroup(cli *dedao.Client, enid string, cached *db.Product) (*CourseBundle, error) {
@@ -507,6 +523,7 @@ func (b *DedaoBackend) fetchOutsideGroup(cli *dedao.Client, enid string, cached 
 			AudioAliasID: alias,
 		})
 	}
+	totalCount, pubCount := clampLessonCounts(nzInt(od.Count, len(rows)), len(rows))
 	prod := db.Product{
 		Enid:         enid,
 		Category:     "odob",
@@ -515,8 +532,8 @@ func (b *DedaoBackend) fetchOutsideGroup(cli *dedao.Client, enid string, cached 
 		Author:       od.SPU.Extra.TeacherName,
 		Intro:        nz(od.SPU.Intro, od.SPU.Extra.IntroText),
 		Cover:        od.SPU.Icon,
-		TotalCount:   nzInt(od.Count, len(rows)),
-		PublishCount: len(rows),
+		TotalCount:   totalCount,
+		PublishCount: pubCount,
 	}
 	if cached != nil {
 		prod.CustomGroup = cached.CustomGroup

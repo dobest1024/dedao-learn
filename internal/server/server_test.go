@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"dedao-learn/internal/db"
+	"dedao-learn/internal/dedao"
 )
 
 // ───────────────────────── FakeBackend ─────────────────────────
@@ -672,5 +673,37 @@ func TestEndToEndAPIWorkflow(t *testing.T) {
 	offResp.Body.Close()
 	if offResp.StatusCode != http.StatusPartialContent || string(offBytes) != "OFFLINE" {
 		t.Fatalf("offline mp3 ServeContent failed: status=%d body=%q", offResp.StatusCode, string(offBytes))
+	}
+}
+
+func TestLessonCountClamping(t *testing.T) {
+	// 当正课数 PhaseNum/TotalCount=7 小于实际已发布讲数 PublishCount/CurrentArticleCount=9（含发刊词/答疑）时，totalCount 应钳制为 9（避免出现 9/7 讲）
+	mapped := mapDedaoProduct("bauhinia", dedao.Product{
+		Enid:         "LZ1RgB0EW3NK0wjsLbXkP7vj68pDeA",
+		Title:        "怎样成为高效学习的人",
+		TotalCount:   7,
+		PublishCount: 9,
+	})
+	if mapped.PublishCount != 9 || mapped.TotalCount != 9 {
+		t.Fatalf("mapDedaoProduct expected 9/9, got publish=%d total=%d", mapped.PublishCount, mapped.TotalCount)
+	}
+
+	courseProd := buildCourseProductFromClassInfo("LZ1RgB0EW3NK0wjsLbXkP7vj68pDeA", dedao.ClassInfo{
+		Name:                "怎样成为高效学习的人",
+		PhaseNum:            7,
+		CurrentArticleCount: 9,
+	}, 9, nil)
+	if courseProd.PublishCount != 9 || courseProd.TotalCount != 9 {
+		t.Fatalf("buildCourseProductFromClassInfo expected 9/9, got publish=%d total=%d", courseProd.PublishCount, courseProd.TotalCount)
+	}
+
+	// 连载中课程（PhaseNum=30, CurrentArticleCount=12）保持 12/30
+	serialProd := buildCourseProductFromClassInfo("prod_serial", dedao.ClassInfo{
+		Name:                "连载专栏",
+		PhaseNum:            30,
+		CurrentArticleCount: 12,
+	}, 12, nil)
+	if serialProd.PublishCount != 12 || serialProd.TotalCount != 30 {
+		t.Fatalf("serial course expected 12/30, got publish=%d total=%d", serialProd.PublishCount, serialProd.TotalCount)
 	}
 }
