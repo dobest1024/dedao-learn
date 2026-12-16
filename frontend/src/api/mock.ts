@@ -16,6 +16,7 @@ import type {
   Category,
   Chapter,
   CourseDetail,
+  CoursePrefetchStatus,
   EbookDetail,
   Highlight,
   HighlightColor,
@@ -195,6 +196,7 @@ const LESSON_NAMES = [
 ];
 
 function mkLesson(p: Product, i: number, enid: string, title: string, kind: LessonKind, isFreeTry?: boolean): Lesson {
+  const isRead = i < 5 && p.progress > 0;
   return {
     enid,
     kind,
@@ -203,12 +205,13 @@ function mkLesson(p: Product, i: number, enid: string, title: string, kind: Less
     orderNum: i + 1,
     duration: 600 + ((i * 97) % 900),
     publishTime: now() - (100 - i) * DAY,
-    isRead: i < 5 && p.progress > 0,
+    isRead,
     hasVideo: i === 2,
     highlightCount: i % 4 === 1 && p.progress > 0 ? 2 : 0,
     audioCached: i % 5 === 0 && p.progress > 0,
     listenPosition: i === 5 && p.progress > 0 ? 120 : 0,
     isFreeTry,
+    contentCached: isRead,
   };
 }
 
@@ -517,9 +520,18 @@ const catalogItems: MockCatalogRecord[] = [];
 }
 
 const lessonIndex = new Map<string, { p: Product; l: Lesson }>();
+const odobProductLessonIndex = new Map<string, { p: Product; l: Lesson }>();
+const mockCachedLessonEnids = new Set<string>();
+const mockCoursePrefetchStates = new Map<string, "idle" | "running" | "done" | "paused">();
 for (const p of products) {
   if (p.category === "ebook") continue;
-  for (const ch of lessonsFor(p)) for (const l of ch.lessons) lessonIndex.set(l.enid, { p, l });
+  for (const ch of lessonsFor(p)) {
+    for (const l of ch.lessons) {
+      lessonIndex.set(l.enid, { p, l });
+      if (l.contentCached) mockCachedLessonEnids.add(l.enid);
+      if (p.kind === "odob") odobProductLessonIndex.set(p.enid, { p, l });
+    }
+  }
 }
 
 const catalogProductMap = new Map<string, { product: Product; chapters: Chapter[]; lockedAfter: number }>();
@@ -577,6 +589,7 @@ for (const c of catalogItems) {
   for (const ch of chs) {
     for (const l of ch.lessons) {
       lessonIndex.set(l.enid, { p: fakeProd, l });
+      if (fakeProd.kind === "odob") odobProductLessonIndex.set(fakeProd.enid, { p: fakeProd, l });
     }
   }
 }
@@ -1020,14 +1033,8 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
       qrPolls++;
       return { status: "waiting" };
     case key === "POST /auth/cookie":
-    case key === "POST /auth/import":
       loggedIn = true;
       return me();
-    case key === "GET /auth/local-sessions":
-      return [
-        { uidHazy: "u_mock", name: "细品同学", avatar: "", source: "~/tools/dedao-dl/config.json" },
-        { uidHazy: "u_mock2", name: "备用账号", avatar: "", source: "~/tools/dedao-dl/config.json" },
-      ];
     case key === "POST /auth/switch":
       accounts = accounts.map((a) => ({ ...a, active: a.uidHazy === body?.uidHazy }));
       return me();
@@ -1113,14 +1120,22 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
       return { hot, list: hits };
     }
 
-    case seg[0] === "course" && method === "GET": {
+    case seg[0] === "course" && seg.length === 2 && method === "GET": {
       const p = products.find((x) => x.enid === seg[1]);
+      const stampCached = (chs: Chapter[]): Chapter[] =>
+        chs.map((ch) => ({
+          ...ch,
+          lessons: ch.lessons.map((l) => ({
+            ...l,
+            contentCached: Boolean(l.contentCached || mockCachedLessonEnids.has(l.enid)),
+          })),
+        }));
       if (p) {
         const d: CourseDetail = {
           product: p,
           intro: p.intro,
           lecturer: { name: p.author, title: "得到 App 主讲人", avatar: "" },
-          chapters: lessonsFor(p),
+          chapters: stampCached(lessonsFor(p)),
         };
         return d;
       }
@@ -1132,11 +1147,41 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
         product: catEntry.product,
         intro: `${catEntry.product.intro}\n\n本课程为你系统梳理学科底层逻辑，支持前两讲免费试读与音频试听，帮助你快速建立全局认知坐标系。`,
         lecturer: { name: lecName || catEntry.product.author, title: lecTitle, avatar: "" },
-        chapters: catEntry.chapters,
+        chapters: stampCached(catEntry.chapters),
       } satisfies CourseDetail;
     }
+    case seg[0] === "course" && seg[2] === "prefetch": {
+      const courseId = seg[1];
+      const p = products.find((x) => x.enid === courseId);
+      const catEntry = catalogProductMap.get(courseId);
+      if (!p && !catEntry) throw new ApiError("not_found", "课程不存在", 404);
+      const allLessons = (p ? lessonsFor(p) : catEntry!.chapters).flatMap((c) => c.lessons);
+      if (method === "DELETE") {
+        mockCoursePrefetchStates.set(courseId, "paused");
+        return { stopped: true };
+      }
+      if (method === "POST") {
+        for (const l of allLessons) mockCachedLessonEnids.add(l.enid);
+        mockCoursePrefetchStates.set(courseId, "done");
+      }
+      const doneLessonEnids = allLessons
+        .filter((l) => l.contentCached || mockCachedLessonEnids.has(l.enid))
+        .map((l) => l.enid);
+      const allDone = allLessons.length > 0 && doneLessonEnids.length >= allLessons.length;
+      const status: CoursePrefetchStatus["status"] = allDone
+        ? "done"
+        : mockCoursePrefetchStates.get(courseId) || "idle";
+      return {
+        enid: courseId,
+        status,
+        cachedLessons: doneLessonEnids.length,
+        totalLessons: allLessons.length,
+        doneLessonEnids,
+      } satisfies CoursePrefetchStatus;
+    }
     case seg[0] === "lesson" && seg.length === 3 && method === "GET": {
-      const hit = lessonIndex.get(seg[2]);
+      const hit =
+        lessonIndex.get(seg[2]) || (seg[1] === "odob" ? odobProductLessonIndex.get(seg[2]) : undefined);
       if (!hit) throw new ApiError("not_found", "单讲不存在", 404);
       const catEntry = catalogProductMap.get(hit.p.enid);
       if (catEntry && hit.l.orderNum > catEntry.lockedAfter && !loggedIn) {
@@ -1147,15 +1192,36 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
       }
       const all = (catEntry ? catEntry.chapters : lessonsFor(hit.p)).flatMap((c) => c.lessons);
       const idx = all.findIndex((l) => l.enid === hit.l.enid);
+      const isAnonUnownedOdob = Boolean(catEntry && hit.l.kind === "odob" && !loggedIn);
+      if (!isAnonUnownedOdob) {
+        mockCachedLessonEnids.add(hit.l.enid);
+      }
+      const blocks: Block[] = isAnonUnownedOdob
+        ? [
+            {
+              type: "header",
+              level: 2,
+              text: "音频导读提纲",
+              runs: [{ text: "音频导读提纲" }],
+            },
+            {
+              type: "paragraph",
+              text: hit.p.intro || "登录已购或开通每天听本书会员，即可查看完整万字逐字听书文稿。",
+              runs: [{ text: hit.p.intro || "登录已购或开通每天听本书会员，即可查看完整万字逐字听书文稿。" }],
+            },
+          ]
+        : blocksFor(hit.l);
       const d: LessonDetail = {
-        lesson: hit.l,
+        lesson: { ...hit.l, contentCached: !isAnonUnownedOdob },
         productEnid: hit.p.enid,
         productTitle: hit.p.title,
         author: hit.p.author,
-        blocks: blocksFor(hit.l),
+        blocks,
         audio: { src: "", duration: hit.l.duration, title: hit.l.title },
         prevEnid: all[idx - 1]?.enid,
         nextEnid: all[idx + 1]?.enid,
+        hasFullManuscript: !isAnonUnownedOdob,
+        isSummaryFallback: isAnonUnownedOdob,
       };
       return d;
     }

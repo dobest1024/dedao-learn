@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, Cookie, HardDriveDownload, QrCode, RefreshCw, ShieldCheck } from "lucide-react";
-import { api, imgUrl, type LocalSession, type QrSession } from "../../api/client";
+import { ArrowLeft, Cookie, QrCode, RefreshCw, ShieldCheck } from "lucide-react";
+import { api, type QrSession } from "../../api/client";
 import { detectWailsHost, useAppStore } from "../../stores/app";
 import { SIP_THEMES } from "../../theme/tokens";
-import { Button, EmptyState, Spinner } from "../common";
+import { Button, Spinner } from "../common";
 
 export interface LoginPanelProps {
   /** 作为弹窗嵌入（添加新账号）时隐藏外层全屏顶栏 */
@@ -11,22 +11,17 @@ export interface LoginPanelProps {
   onSuccess?: () => void;
 }
 
-type LoginTab = "local" | "qrcode" | "cookie";
+type LoginTab = "qrcode" | "cookie";
 
 /**
- * 登录面板：支持一键导入本机已登录会话、扫码登录（2 秒轮询）与 Cookie 登录。
+ * 登录面板：支持扫码登录（默认激活，2 秒轮询）与 Cookie 登录。
  * 严格遵守红线：绝不打印或持久化明文 Cookie，提交后立即清空输入内存。
  */
 export function LoginPanel({ embedded = false, onSuccess }: LoginPanelProps) {
   const refreshAuth = useAppStore((s) => s.refreshAuth);
   const toast = useAppStore((s) => s.toast);
 
-  const [tab, setTab] = useState<LoginTab>("local");
-
-  // 本机会话
-  const [localList, setLocalList] = useState<LocalSession[]>([]);
-  const [loadingLocal, setLoadingLocal] = useState(true);
-  const [importingId, setImportingId] = useState<string | null>(null);
+  const [tab, setTab] = useState<LoginTab>("qrcode");
 
   // 扫码登录
   const [qr, setQr] = useState<QrSession | null>(null);
@@ -46,26 +41,6 @@ export function LoginPanel({ embedded = false, onSuccess }: LoginPanelProps) {
     },
     [refreshAuth, toast, onSuccess],
   );
-
-  // 加载本机已有会话
-  const loadLocalSessions = useCallback(async () => {
-    setLoadingLocal(true);
-    try {
-      const list = await api.localSessions();
-      setLocalList(list || []);
-      if (!list || list.length === 0) {
-        setTab((prev) => (prev === "local" ? "qrcode" : prev));
-      }
-    } catch {
-      setLocalList([]);
-    } finally {
-      setLoadingLocal(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadLocalSessions();
-  }, [loadLocalSessions]);
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -126,22 +101,6 @@ export function LoginPanel({ embedded = false, onSuccess }: LoginPanelProps) {
     return () => stopPolling();
   }, [tab, qrStatus, qr, stopPolling, finishLogin]);
 
-  const handleImport = async (s: LocalSession) => {
-    setImportingId(s.uidHazy);
-    try {
-      const me = await api.importSession(s.uidHazy);
-      if (me.loggedIn) {
-        await finishLogin(me.user?.nickname || s.name);
-      } else {
-        toast("该会话已失效，请使用扫码或 Cookie 登录", "error");
-      }
-    } catch (e) {
-      toast((e as Error).message || "导入会话失败", "error");
-    } finally {
-      setImportingId(null);
-    }
-  };
-
   const handleCookieSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const raw = cookieInput.trim();
@@ -166,7 +125,6 @@ export function LoginPanel({ embedded = false, onSuccess }: LoginPanelProps) {
   };
 
   const tabs: { id: LoginTab; label: string; icon: React.ReactNode }[] = [
-    { id: "local", label: "本机账号导入", icon: <HardDriveDownload size={13.5} /> },
     { id: "qrcode", label: "扫码登录", icon: <QrCode size={13.5} /> },
     { id: "cookie", label: "Cookie 登录", icon: <Cookie size={13.5} /> },
   ];
@@ -175,9 +133,10 @@ export function LoginPanel({ embedded = false, onSuccess }: LoginPanelProps) {
     <div style={{ width: "100%", maxWidth: 440, margin: "0 auto" }}>
       {/* 登录方式切换 */}
       <div
+        data-testid="login-tab-switcher"
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(3, 1fr)",
+          gridTemplateColumns: "repeat(2, 1fr)",
           gap: 4,
           padding: 4,
           borderRadius: 8,
@@ -192,6 +151,7 @@ export function LoginPanel({ embedded = false, onSuccess }: LoginPanelProps) {
             <button
               key={t.id}
               type="button"
+              data-testid={`login-tab-${t.id}`}
               onClick={() => setTab(t.id)}
               style={{
                 height: 30,
@@ -214,126 +174,7 @@ export function LoginPanel({ embedded = false, onSuccess }: LoginPanelProps) {
         })}
       </div>
 
-      {/* 1. 本机已登录账号导入 */}
-      {tab === "local" && (
-        <div
-          style={{
-            background: "var(--list)",
-            border: "1px solid var(--border)",
-            borderRadius: 10,
-            padding: 16,
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-            <span style={{ fontSize: 12.5, color: "var(--muted)" }}>
-              自动扫描本机已有 dedao-dl 登录态（只读导入）
-            </span>
-            <Button variant="ghost" size="sm" icon={<RefreshCw size={12} />} onClick={() => void loadLocalSessions()}>
-              刷新
-            </Button>
-          </div>
-
-          {loadingLocal ? (
-            <div style={{ padding: "28px 0", display: "flex", justifyContent: "center" }}>
-              <Spinner label="正在检测本机会话…" />
-            </div>
-          ) : localList.length === 0 ? (
-            <EmptyState
-              compact
-              title="未发现本机已登录账号"
-              description="可切换到「扫码登录」使用得到 App 或微信扫码。"
-              action={
-                <Button variant="primary" onClick={() => setTab("qrcode")}>
-                  去扫码登录
-                </Button>
-              }
-            />
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {localList.map((item) => (
-                <div
-                  key={`${item.uidHazy}-${item.source}`}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 12,
-                    padding: "10px 12px",
-                    borderRadius: 8,
-                    background: "var(--paper)",
-                    border: "1px solid var(--border)",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                    {item.avatar ? (
-                      <img
-                        src={imgUrl(item.avatar)}
-                        alt={item.name}
-                        style={{ width: 34, height: 34, borderRadius: "50%", objectFit: "cover", flexShrink: 0 }}
-                      />
-                    ) : (
-                      <div
-                        style={{
-                          width: 34,
-                          height: 34,
-                          borderRadius: "50%",
-                          background: "var(--card)",
-                          border: "1px solid var(--border)",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          fontWeight: 600,
-                          fontSize: 13,
-                          color: "var(--ink)",
-                          flexShrink: 0,
-                        }}
-                      >
-                        {(item.name || "得").slice(0, 1)}
-                      </div>
-                    )}
-                    <div style={{ minWidth: 0 }}>
-                      <div
-                        style={{
-                          fontSize: 13.5,
-                          fontWeight: 600,
-                          color: "var(--ink)",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {item.name || item.uidHazy}
-                      </div>
-                      <div
-                        style={{
-                          fontSize: 11.5,
-                          color: "var(--muted)",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        来源：{item.source}
-                      </div>
-                    </div>
-                  </div>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    loading={importingId === item.uidHazy}
-                    disabled={importingId !== null}
-                    onClick={() => void handleImport(item)}
-                  >
-                    一键导入
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 2. 扫码登录 */}
+      {/* 1. 扫码登录 */}
       {tab === "qrcode" && (
         <div
           style={{

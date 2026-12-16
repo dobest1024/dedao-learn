@@ -43,7 +43,10 @@ function pickExport<P = any>(fileHint: string, exportName: string): React.Compon
 }
 
 const CatalogViewComp = pickExport<{}>("/CatalogView.tsx", "CatalogView");
-const LessonViewComp = pickExport<{ kind: LessonKind; enid: string }>("/LessonView.tsx", "LessonView");
+const LessonViewComp = pickExport<{ kind: LessonKind; enid: string; hasOutlinePane?: boolean }>(
+  "/LessonView.tsx",
+  "LessonView",
+);
 const MiniPlayerComp = pickExport<{}>("/MiniPlayer.tsx", "MiniPlayer");
 const CompanionPanelComp = pickExport<{}>("/CompanionPanel.tsx", "CompanionPanel");
 const PosterModalComp = pickExport<{}>("/PosterModal.tsx", "PosterModal");
@@ -70,6 +73,7 @@ export function SipShell() {
   const route = useAppStore((s) => s.route);
   const loggedIn = useAppStore((s) => s.loggedIn);
   const activeCourseEnid = useAppStore((s) => s.activeCourseEnid);
+  const activeCourseKind = useAppStore((s) => s.activeCourseKind);
   const middleWidth = useAppStore((s) => s.middleWidth);
   const setMiddleWidth = useAppStore((s) => s.setMiddleWidth);
   const companionOpen = useAppStore((s) => s.companionOpen);
@@ -112,7 +116,22 @@ export function SipShell() {
         ? route.productEnid || activeCourseEnid
         : null;
 
-  const showMiddleColumn = (route.view === "course" || route.view === "lesson") && Boolean(outlineCourseEnid);
+  const matchingCourseDetail =
+    courseDetail && outlineCourseEnid && courseDetail.product.enid === outlineCourseEnid
+      ? courseDetail
+      : null;
+
+  const isSingleOdobLesson =
+    route.view === "lesson" &&
+    route.kind === "odob" &&
+    (route.productKind === "odob" ||
+      activeCourseKind === "odob" ||
+      matchingCourseDetail?.product.kind === "odob");
+
+  const showMiddleColumn =
+    (route.view === "course" || route.view === "lesson") &&
+    Boolean(outlineCourseEnid) &&
+    !isSingleOdobLesson;
 
   return (
     <div
@@ -187,7 +206,11 @@ export function SipShell() {
             <>
               <div style={{ flex: 1, minWidth: 0, height: "100%", overflow: "hidden" }}>
                 {LessonViewComp ? (
-                  <LessonViewComp kind={route.kind || "course"} enid={route.enid || ""} />
+                  <LessonViewComp
+                    kind={route.kind || "course"}
+                    enid={route.enid || ""}
+                    hasOutlinePane={showMiddleColumn}
+                  />
                 ) : (
                   <PlaceholderStage title="文稿阅读器加载中" desc="正在接入 LessonView 组件…" />
                 )}

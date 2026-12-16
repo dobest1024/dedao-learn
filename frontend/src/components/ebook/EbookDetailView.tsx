@@ -119,36 +119,52 @@ export function EbookDetailView(props: EbookDetailViewProps) {
   const navigate = useAppStore((s) => s.navigate);
   const goBack = useAppStore((s) => s.goBack);
   const setLoginModalOpen = useAppStore((s) => s.setLoginModalOpen);
+  const toast = useAppStore((s) => s.toast);
 
   const enid = props.enid || route.enid || "";
   const fromCatalog = Boolean(route.fromCatalog);
 
   const [detail, setDetail] = useState<EbookDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tocExpanded, setTocExpanded] = useState(false);
   const [permPromptOpen, setPermPromptOpen] = useState(false);
   const [coverBroken, setCoverBroken] = useState(false);
 
-  const load = useCallback(async () => {
-    if (!enid) return;
-    setLoading(true);
-    setError(null);
-    setPermPromptOpen(false);
-    setCoverBroken(false);
-    try {
-      const res = await api.ebookDetail(enid);
-      setDetail(res);
-    } catch (e) {
-      setError((e as Error).message || "加载电子书详情失败");
-    } finally {
-      setLoading(false);
-    }
-  }, [enid]);
+  const load = useCallback(
+    async (refresh = false) => {
+      if (!enid) return;
+      const keepVisible = refresh && Boolean(detail);
+      if (keepVisible) setRefreshing(true);
+      else setLoading(true);
+      setError(null);
+      setPermPromptOpen(false);
+      if (!keepVisible) setCoverBroken(false);
+      try {
+        const res = await api.ebookDetail(enid, refresh);
+        setDetail(res);
+        if (refresh) {
+          toast("已刷新电子书详情", "success");
+        }
+      } catch (e) {
+        if (keepVisible) {
+          toast((e as Error).message || "刷新电子书详情失败", "error");
+        } else {
+          setError((e as Error).message || "加载电子书详情失败");
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [enid, toast],
+  );
 
   useEffect(() => {
     setTocExpanded(false);
-    void load();
+    void load(false);
   }, [load, loggedIn]);
 
   const handleBack = () => {
@@ -227,8 +243,18 @@ export function EbookDetailView(props: EbookDetailViewProps) {
         </div>
 
         <div className="wails-no-drag" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Button variant="ghost" size="icon" title="刷新详情" disabled={loading} onClick={() => void load()}>
-            <RefreshCw size={13.5} style={loading ? { animation: "sip-spin 760ms linear infinite" } : undefined} />
+          <Button
+            variant="ghost"
+            size="icon"
+            title="刷新详情"
+            data-testid="ebook-detail-refresh-btn"
+            disabled={loading || refreshing}
+            onClick={() => void load(true)}
+          >
+            <RefreshCw
+              size={13.5}
+              style={loading || refreshing ? { animation: "sip-spin 760ms linear infinite" } : undefined}
+            />
           </Button>
           {detail && (
             <Button
@@ -259,7 +285,7 @@ export function EbookDetailView(props: EbookDetailViewProps) {
                   <Button variant="secondary" onClick={handleBack}>
                     {fromCatalog ? "返回官方全库" : "返回"}
                   </Button>
-                  <Button variant="primary" onClick={() => void load()}>
+                  <Button variant="primary" onClick={() => void load(true)}>
                     重试
                   </Button>
                 </div>

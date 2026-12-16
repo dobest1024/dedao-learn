@@ -124,7 +124,7 @@ export interface CatalogState {
 
   // Actions
   ensureInitialized: () => Promise<void>;
-  reloadAll: () => Promise<void>;
+  reloadAll: (refresh?: boolean) => Promise<void>;
   selectProductType: (productType: string) => Promise<void>;
   selectNavigation: (option: CatalogOption) => Promise<void>;
   selectSubOption: (option: CatalogOption) => Promise<void>;
@@ -132,8 +132,8 @@ export interface CatalogState {
   loadMore: () => Promise<void>;
 
   setSearchInput: (val: string) => void;
-  loadHotWords: () => Promise<void>;
-  runSearch: (q: string) => Promise<void>;
+  loadHotWords: (refresh?: boolean) => Promise<void>;
+  runSearch: (q: string, refresh?: boolean) => Promise<void>;
   clearSearch: () => void;
   setScrollTop: (top: number) => void;
 }
@@ -153,6 +153,7 @@ export const useCatalogStore = create<CatalogState>((set, get) => {
       sort: string;
     },
     withFilter: boolean,
+    refresh = false,
   ) => {
     const gen = ++requestGen;
     loadMoreLock = false;
@@ -181,19 +182,22 @@ export const useCatalogStore = create<CatalogState>((set, get) => {
 
     try {
       const filterPromise = withFilter
-        ? api.catalogFilter(queryBase).catch((err) => {
+        ? api.catalogFilter(queryBase, refresh).catch((err) => {
             // 若仅 filter 偶发抖动但已有旧导航选项，不中断列表加载；若首次加载则向外抛出
             if (!get().filterData) throw err;
             return null;
           })
         : Promise.resolve(null);
 
-      const productsPromise = api.catalogProducts({
-        ...queryBase,
-        page: 0,
-        pageSize: PAGE_SIZE,
-        requestId: "",
-      });
+      const productsPromise = api.catalogProducts(
+        {
+          ...queryBase,
+          page: 0,
+          pageSize: PAGE_SIZE,
+          requestId: "",
+        },
+        refresh,
+      );
 
       const [filterRes, prodRes] = await Promise.all([filterPromise, productsPromise]);
       if (gen !== requestGen) return;
@@ -269,10 +273,10 @@ export const useCatalogStore = create<CatalogState>((set, get) => {
       );
     },
 
-    reloadAll: async () => {
+    reloadAll: async (refresh = false) => {
       const s = get();
       if (s.activeSearchQuery) {
-        await s.runSearch(s.activeSearchQuery);
+        await s.runSearch(s.activeSearchQuery, refresh);
         return;
       }
       await fetchCategoryFlow(
@@ -284,6 +288,7 @@ export const useCatalogStore = create<CatalogState>((set, get) => {
           sort: s.sort,
         },
         true,
+        refresh,
       );
     },
 
@@ -410,10 +415,10 @@ export const useCatalogStore = create<CatalogState>((set, get) => {
 
     setSearchInput: (val) => set({ searchInput: val }),
 
-    loadHotWords: async () => {
-      if (get().hotWords.length > 0) return;
+    loadHotWords: async (refresh = false) => {
+      if (!refresh && get().hotWords.length > 0) return;
       try {
-        const res = await api.catalogSearch("");
+        const res = await api.catalogSearch("", refresh);
         if (res.hot && res.hot.length > 0) {
           set({ hotWords: res.hot });
         }
@@ -422,7 +427,7 @@ export const useCatalogStore = create<CatalogState>((set, get) => {
       }
     },
 
-    runSearch: async (q) => {
+    runSearch: async (q, refresh = false) => {
       const kw = q.trim();
       if (!kw) {
         get().clearSearch();
@@ -437,7 +442,7 @@ export const useCatalogStore = create<CatalogState>((set, get) => {
         scrollTop: 0,
       });
       try {
-        const res = await api.catalogSearch(kw);
+        const res = await api.catalogSearch(kw, refresh);
         if (gen !== searchGen) return;
         const deduped = dedupeCatalogItems([], res.list || []);
         set((cur) => ({

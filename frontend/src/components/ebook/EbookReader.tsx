@@ -25,6 +25,7 @@ import {
   imgUrl,
   type EbookChapter,
   type EbookInfo,
+  type EbookNote,
   type EbookPage,
   type EbookPrefetchStatus,
 } from "../../api/client";
@@ -322,9 +323,12 @@ export function EbookReader(props: EbookReaderProps) {
 
   const [loadingInfo, setLoadingInfo] = useState(true);
   const [loadingPages, setLoadingPages] = useState(false);
+  const [refreshingBook, setRefreshingBook] = useState(false);
   const [firstChunkReady, setFirstChunkReady] = useState(false);
   const [prefetchStatus, setPrefetchStatus] = useState<EbookPrefetchStatus | null>(null);
   const [localDoneChapters, setLocalDoneChapters] = useState<Set<string>>(() => new Set());
+  const [cloudNotes, setCloudNotes] = useState<EbookNote[]>([]);
+  const [notesRefreshNonce, setNotesRefreshNonce] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [permDenied, setPermDenied] = useState(false);
   const [svgSelection, setSvgSelection] = useState<{ text: string; top: number; left: number } | null>(
@@ -402,8 +406,14 @@ export function EbookReader(props: EbookReaderProps) {
     setTocQuery("");
 
     const run = async () => {
+      void api
+        .ebookNotes(enid, false)
+        .then((notesList) => {
+          if (!cancelled) setCloudNotes(Array.isArray(notesList) ? notesList : []);
+        })
+        .catch(() => {});
       try {
-        const bookInfo = await api.ebookInfo(enid);
+        const bookInfo = await api.ebookInfo(enid, false);
         if (cancelled) return;
         setInfo(bookInfo);
         const chs = bookInfo.chapters || [];
@@ -520,22 +530,29 @@ export function EbookReader(props: EbookReaderProps) {
 
   // 拉取单批分页（严格串行、防重入）
   const fetchChunk = useCallback(
-    async (indexToLoad: number, token: number) => {
-      if (!enid || !activeChapter || !dims) return false;
-      if (inFlightRef.current || loadedIndicesRef.current.has(indexToLoad)) return false;
+    async (
+      indexToLoad: number,
+      token: number,
+      opts?: { refresh?: boolean; chapterOverride?: EbookChapter; dimsOverride?: { w: number; h: number } },
+    ) => {
+      const targetChapter = opts?.chapterOverride || activeChapter;
+      const targetDims = opts?.dimsOverride || dims;
+      if (!enid || !targetChapter || !targetDims) return false;
+      if (!opts?.refresh && (inFlightRef.current || loadedIndicesRef.current.has(indexToLoad))) return false;
 
       inFlightRef.current = true;
       setLoadingPages(true);
       setError(null);
       try {
         const res = await api.ebookPages(enid, {
-          chapterId: activeChapter.chapterId,
+          chapterId: targetChapter.chapterId,
           index: indexToLoad,
-          w: dims.w,
-          h: dims.h,
+          w: targetDims.w,
+          h: targetDims.h,
           fs: debouncedLayout.fs,
           fl: debouncedLayout.fl,
           ff: debouncedLayout.ff,
+          refresh: opts?.refresh,
         });
         if (token !== sessionTokenRef.current) return false;
         loadedIndicesRef.current.add(indexToLoad);
@@ -556,9 +573,9 @@ export function EbookReader(props: EbookReaderProps) {
         }
         if (reachedEnd) {
           setLocalDoneChapters((prev) => {
-            if (prev.has(activeChapter.chapterId)) return prev;
+            if (prev.has(targetChapter.chapterId)) return prev;
             const next = new Set(prev);
-            next.add(activeChapter.chapterId);
+            next.add(targetChapter.chapterId);
             return next;
           });
         }
@@ -579,6 +596,52 @@ export function EbookReader(props: EbookReaderProps) {
     },
     [enid, activeChapter, dims, debouncedLayout, toast],
   );
+
+  // 显式刷新当前电子书目录、当前章排版分片与云端书摘，并覆盖保存回本地 SQLite
+  const handleRefreshBook = useCallback(async () => {
+    if (!enid || refreshingBook) return;
+    setRefreshingBook(true);
+    const token = ++sessionTokenRef.current;
+    inFlightRef.current = false;
+    drainingRef.current = false;
+    loadedIndicesRef.current = new Set();
+    nextIndexRef.current = 0;
+    isEndRef.current = false;
+    setPageCursor(0);
+    setNextIndex(0);
+    setIsEnd(false);
+
+    try {
+      const [freshInfo, freshNotes] = await Promise.all([
+        api.ebookInfo(enid, true),
+        api.ebookNotes(enid, true).catch(() => [] as EbookNote[]),
+      ]);
+      if (token !== sessionTokenRef.current) return;
+      const nextChs = freshInfo.chapters || [];
+      setInfo(freshInfo);
+      setChapters(nextChs);
+      setCloudNotes(Array.isArray(freshNotes) ? freshNotes : []);
+      setNotesRefreshNonce((n) => n + 1);
+
+      const safeIdx = chapterIdx < nextChs.length ? chapterIdx : 0;
+      if (safeIdx !== chapterIdx) setChapterIdx(safeIdx);
+      const targetCh = nextChs[safeIdx] || activeChapter;
+      const targetDims = dims || computeEbookStageDims(stageRef.current, widthModeRef.current);
+      if (!dims) setDims(targetDims);
+      if (targetCh && targetDims) {
+        await fetchChunk(0, token, {
+          refresh: true,
+          chapterOverride: targetCh,
+          dimsOverride: targetDims,
+        });
+      }
+      toast("已刷新电子书目录与书摘", "success");
+    } catch (e) {
+      toast((e as Error).message || "刷新电子书失败", "error");
+    } finally {
+      setRefreshingBook(false);
+    }
+  }, [enid, refreshingBook, chapterIdx, activeChapter, dims, fetchChunk, toast]);
 
   // 当前章无缝静默续页：仅消费本地 SQLite 已缓存分片（onlyCached=true），零上游请求、零 loading 打扰
   const drainCachedChunks = useCallback(
@@ -978,6 +1041,21 @@ export function EbookReader(props: EbookReaderProps) {
               <span>{cacheBadgeLabel}</span>
             </span>
           ) : null}
+          <button
+            type="button"
+            data-testid="ebook-reader-refresh-btn"
+            className="sip-btn sip-btn--ghost sip-btn--icon"
+            title="刷新目录、当前章与云端书摘"
+            aria-label="刷新电子书"
+            disabled={loadingInfo || loadingPages || refreshingBook}
+            onClick={() => void handleRefreshBook()}
+          >
+            <RefreshCw
+              size={13.5}
+              style={refreshingBook ? { animation: "sip-spin 0.8s linear infinite" } : undefined}
+            />
+          </button>
+
           <button
             type="button"
             className="sip-btn sip-btn--ghost sip-btn--sm"
@@ -1472,6 +1550,8 @@ export function EbookReader(props: EbookReaderProps) {
               chapterIndex: chapterIdx,
               contextText: chapterContextText,
               loadingPages,
+              cloudNotes,
+              notesRefreshNonce,
             }}
           />
         ) : null}

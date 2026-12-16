@@ -9,6 +9,7 @@
 import Hls from "hls.js";
 import { create } from "zustand";
 import { api, apiUrl, isMock, type LessonDetail, type LessonKind } from "../api/client";
+import { useReaderBridge } from "../components/reader/bridge";
 
 export const PLAYER_RATES = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5] as const;
 export type SleepOption = null | 15 | 30 | 45 | 60 | "end";
@@ -94,6 +95,19 @@ let mockTimer: number | null = null;
 let tickTimer: number | null = null;
 let pendingSeek: number | null = null;
 let hlsFallbackTried = false;
+
+// 音频 CDN 签名 URL 过期无感自愈：记录已自动刷新过 1 次的单讲 key，严防死循环
+const autoRefreshedAudioKeys = new Set<string>();
+let autoRefreshingAudioKey: string | null = null;
+
+export function resetPlayerAudioHealCache(): void {
+  autoRefreshedAudioKeys.clear();
+  autoRefreshingAudioKey = null;
+}
+
+export function getPlayerAudioElementForTest(): HTMLAudioElement | null {
+  return audioEl;
+}
 
 let progressAccumSec = 0;
 let pulseAccumSec = 0;
@@ -266,11 +280,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     el.addEventListener("error", () => {
       const track = get().lesson;
       if (!track || isSyntheticTrack(track)) return;
+      const wasPlaying = get().playing || get().loading;
       const resolved = apiUrl(track.src || api.lessonMediaUrl(track.kind, track.enid));
       // 若代理流 302 到 m3u8 且浏览器原生不支持 HLS，自动回退 hls.js 重试一次
       if (!hlsFallbackTried && !hlsInstance && Hls.isSupported() && !canPlayNativeHls(el)) {
         hlsFallbackTried = true;
         attachHlsSource(el, resolved, get().playing);
+        return;
+      }
+      // 音频签名 URL 过期无感自愈（每讲限自动刷新 1 次）
+      if (trySelfHealAudioUrl(track, wasPlaying)) {
         return;
       }
       set({ playing: false, loading: false, error: "音频加载失败" });
@@ -283,6 +302,79 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
     audioEl = el;
     return el;
+  }
+
+  function trySelfHealAudioUrl(track: PlayerTrack, shouldAutoPlay: boolean): boolean {
+    if (!track || isSyntheticTrack(track)) return false;
+    const healKey = `${track.kind}:${track.enid}`;
+    if (autoRefreshedAudioKeys.has(healKey) || autoRefreshingAudioKey === healKey) {
+      return false;
+    }
+    autoRefreshedAudioKeys.add(healKey);
+    autoRefreshingAudioKey = healKey;
+    set({ loading: true, error: null });
+
+    void api
+      .lesson(track.kind, track.enid, true)
+      .then((freshDetail) => {
+        if (autoRefreshingAudioKey === healKey) autoRefreshingAudioKey = null;
+        const cur = get().lesson;
+        if (!cur || cur.enid !== track.enid || cur.kind !== track.kind) return;
+
+        const freshTrack = trackFromDetail(freshDetail);
+        const nextSrc =
+          freshTrack?.src || api.lessonMediaUrl(freshDetail.lesson.kind, freshDetail.lesson.enid);
+        if (!nextSrc) {
+          set({ playing: false, loading: false, error: "音频加载失败" });
+          return;
+        }
+
+        const bridge = useReaderBridge.getState();
+        if (
+          bridge.detail &&
+          (bridge.detail.lesson.enid === track.enid ||
+            bridge.detail.lesson.enid === freshDetail.lesson.enid)
+        ) {
+          bridge.setDetail(freshDetail, false);
+        }
+
+        const mergedTrack: PlayerTrack = {
+          ...cur,
+          ...(freshTrack || {}),
+          enid: cur.enid,
+          kind: cur.kind,
+          src: nextSrc,
+        };
+        const el = ensureAudio();
+        if (!el) return;
+        destroyHls();
+        hlsFallbackTried = false;
+        const resumeSec = get().currentTime;
+        pendingSeek = resumeSec > 0 ? resumeSec : null;
+        set({ lesson: mergedTrack, loading: shouldAutoPlay, error: null });
+
+        const resolvedUrl = apiUrl(nextSrc);
+        if (looksLikeHls(resolvedUrl) && !canPlayNativeHls(el) && Hls.isSupported()) {
+          attachHlsSource(el, resolvedUrl, shouldAutoPlay);
+        } else {
+          el.src = resolvedUrl;
+          el.load();
+          if (shouldAutoPlay) {
+            void el.play().catch(() => set({ playing: false, loading: false }));
+          } else {
+            set({ loading: false });
+          }
+        }
+      })
+      .catch(() => {
+        if (autoRefreshingAudioKey === healKey) autoRefreshingAudioKey = null;
+        const cur = get().lesson;
+        if (cur && cur.enid === track.enid && cur.kind === track.kind) {
+          set({ playing: false, loading: false, error: "音频加载失败" });
+        }
+      });
+
+    return true;
   }
 
   function attachHlsSource(el: HTMLAudioElement, url: string, autoPlay: boolean) {
@@ -307,6 +399,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     });
     hls.on(Hls.Events.ERROR, (_ev, data) => {
       if (data.fatal) {
+        const track = get().lesson;
+        const wasPlaying = get().playing || get().loading;
+        if (track && trySelfHealAudioUrl(track, wasPlaying)) {
+          return;
+        }
         set({ playing: false, loading: false, error: "音频流解析失败" });
       }
     });

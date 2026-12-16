@@ -57,6 +57,8 @@ export interface EbookCompanionContext {
   chapterIndex: number;
   contextText: string;
   loadingPages?: boolean;
+  cloudNotes?: EbookNote[];
+  notesRefreshNonce?: number;
 }
 
 export interface CompanionPanelProps {
@@ -259,18 +261,27 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   }, [isEbook, ebookContext?.enid, highlightVersion, loadEbookHighlights]);
 
   useEffect(() => {
+    if (isEbook && Array.isArray(ebookContext?.cloudNotes)) {
+      setEbookCloudNotes(ebookContext!.cloudNotes!);
+    }
+  }, [isEbook, ebookContext?.cloudNotes, ebookContext?.notesRefreshNonce]);
+
+  useEffect(() => {
     if (!isEbook || !ebookContext?.enid || tab !== "notes") return;
     const ebEnid = ebookContext.enid;
-    if (ebookMetaLoadedFor === ebEnid) return;
-    setEbookMetaLoadedFor(ebEnid);
-    void Promise.all([
-      api.ebookNotes(ebEnid).catch(() => [] as EbookNote[]),
-      api.ebookDetail(ebEnid).catch(() => null),
-    ]).then(([notes, d]) => {
-      setEbookCloudNotes(Array.isArray(notes) ? notes : []);
-      setEbookComments(Array.isArray(d?.comments) ? d!.comments : []);
-    });
-  }, [isEbook, ebookContext?.enid, tab, ebookMetaLoadedFor]);
+    const cacheTag = `${ebEnid}:${ebookContext.notesRefreshNonce || 0}`;
+    if (ebookMetaLoadedFor === cacheTag) return;
+    setEbookMetaLoadedFor(cacheTag);
+    const notesPromise = Array.isArray(ebookContext.cloudNotes)
+      ? Promise.resolve(ebookContext.cloudNotes)
+      : api.ebookNotes(ebEnid, false).catch(() => [] as EbookNote[]);
+    void Promise.all([notesPromise, api.ebookDetail(ebEnid, false).catch(() => null)]).then(
+      ([notes, d]) => {
+        setEbookCloudNotes(Array.isArray(notes) ? notes : []);
+        setEbookComments(Array.isArray(d?.comments) ? d!.comments : []);
+      },
+    );
+  }, [isEbook, ebookContext?.enid, ebookContext?.cloudNotes, ebookContext?.notesRefreshNonce, tab, ebookMetaLoadedFor]);
 
   const activeHighlights = isEbook ? ebookHighlights : lessonHighlights;
 
@@ -376,23 +387,26 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     window.setTimeout(() => quickNoteInputRef.current?.focus(), 40);
   }, [noteSelectionDraft, clearNoteSelectionDraft]);
 
-  // 课程模式下切到「笔记」时加载热门留言
+  // 课程模式下切到「笔记」时加载热门留言（默认走 SQLite 0ms 本地缓存，点刷新按钮时传 refresh=true）
   const loadComments = useCallback(
-    async (page: number, append: boolean) => {
+    async (page: number, append: boolean, refresh = false) => {
       if (isEbook || !detail || commentsLoading) return;
       setCommentsLoading(true);
       try {
-        const res = await api.comments(detail.lesson.kind, detail.lesson.enid, page);
+        const res = await api.comments(detail.lesson.kind, detail.lesson.enid, page, refresh);
         setComments((prev) => (append ? [...prev, ...(res.list || [])] : res.list || []));
         setCommentsHasMore(Boolean(res.hasMore));
         setCommentPage(page);
+        if (refresh) {
+          toast("已刷新热门留言", "success");
+        }
       } catch {
         if (!append) setComments([]);
       } finally {
         setCommentsLoading(false);
       }
     },
-    [isEbook, detail, commentsLoading],
+    [isEbook, detail, commentsLoading, toast],
   );
 
   useEffect(() => {
@@ -1636,10 +1650,11 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                   </span>
                   <button
                     type="button"
+                    data-testid="comments-refresh-btn"
                     className="sip-btn sip-btn--ghost sip-btn--icon sip-btn--sm"
                     title="刷新留言"
                     disabled={commentsLoading}
-                    onClick={() => void loadComments(1, false)}
+                    onClick={() => void loadComments(1, false, true)}
                   >
                     <RefreshCw
                       size={12}

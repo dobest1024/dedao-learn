@@ -44,6 +44,7 @@ async function copyText(text: string): Promise<boolean> {
 export function EbookShelf() {
   const route = useAppStore((s) => s.route);
   const navigate = useAppStore((s) => s.navigate);
+  const refreshLibraryCounts = useAppStore((s) => s.refreshLibraryCounts);
   const openPoster = useAppStore((s) => s.openPoster);
   const bumpHighlights = useAppStore((s) => s.bumpHighlights);
   const toast = useAppStore((s) => s.toast);
@@ -72,7 +73,14 @@ export function EbookShelf() {
           if (route.enid && list.some((b) => b.enid === route.enid)) return route.enid;
           return list[0]?.enid || "";
         });
-        if (refresh) toast(`已同步 ${list.length} 本电子书`, "success");
+        if (refresh) {
+          await refreshLibraryCounts(true);
+          if (selectedEnid) {
+            const freshNotes = await api.ebookNotes(selectedEnid, true).catch(() => null);
+            if (freshNotes) setNotes(freshNotes);
+          }
+          toast(`已同步 ${list.length} 本电子书`, "success");
+        }
       } catch (e) {
         setError((e as Error).message || "加载电子书架失败");
       } finally {
@@ -80,7 +88,7 @@ export function EbookShelf() {
         setSyncing(false);
       }
     },
-    [route.enid, toast],
+    [route.enid, refreshLibraryCounts, selectedEnid, toast],
   );
 
   useEffect(() => {

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BarChart3, BookOpen, Clock, Flame, GraduationCap, Headphones, Highlighter, RefreshCw } from "lucide-react";
 import { api, imgUrl, type Stats } from "../../api/client";
-import { useAppStore } from "../../stores/app";
+import { buildContentRoute, useAppStore } from "../../stores/app";
 import { Button, EmptyState, Spinner } from "../common";
 
 function formatSpan(seconds: number): string {
@@ -517,6 +517,8 @@ export function StatsView() {
                     return stats.topProducts.map((p, idx) => {
                       const isEbook = p.category === "ebook" || p.modality === "ebook";
                       const isOdob = !isEbook && (p.category === "odob" || p.modality === "listen");
+                      const isSingleOdob =
+                        !isEbook && (p.kind === "odob" || (p.category === "odob" && p.kind !== "odobGroup"));
                       const showCover = Boolean(p.cover && !brokenCovers[p.enid]);
                       return (
                         <button
@@ -527,7 +529,14 @@ export function StatsView() {
                             navigate(
                               isEbook
                                 ? { view: "ebookReader", enid: p.enid }
-                                : { view: "course", enid: p.enid },
+                                : isSingleOdob
+                                  ? buildContentRoute({
+                                      enid: p.enid,
+                                      kind: "odob",
+                                      category: "odob",
+                                      aliasId: p.aliasId,
+                                    })
+                                  : { view: "course", enid: p.enid, productKind: p.kind },
                             )
                           }
                           style={{

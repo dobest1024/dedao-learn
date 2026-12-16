@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Flame, Loader2, LogIn, RefreshCw, Search, X } from "lucide-react";
 import { imgUrl, type CatalogItem, type CatalogOption } from "../../api/client";
-import { useAppStore } from "../../stores/app";
+import { buildContentRoute, useAppStore } from "../../stores/app";
 import {
   catalogKindLabel,
   DEFAULT_PRODUCT_TYPES,
@@ -356,6 +356,7 @@ export function CatalogView() {
   const loggedIn = useAppStore((s) => s.loggedIn);
   const navigate = useAppStore((s) => s.navigate);
   const setLoginModalOpen = useAppStore((s) => s.setLoginModalOpen);
+  const toast = useAppStore((s) => s.toast);
 
   const initialized = useCatalogStore((s) => s.initialized);
   const productType = useCatalogStore((s) => s.productType);
@@ -494,20 +495,15 @@ export function CatalogView() {
     if (scrollRef.current) {
       setScrollTop(scrollRef.current.scrollTop);
     }
-    if (item.kind === "ebook") {
-      navigate({
-        view: "ebookDetail",
+    navigate(
+      buildContentRoute({
         enid: item.enid,
+        kind: item.kind,
+        aliasId: item.aliasId,
         fromCatalog: true,
-      });
-      return;
-    }
-    navigate({
-      view: "course",
-      enid: item.enid,
-      productKind: item.kind,
-      fromCatalog: true,
-    });
+        preferEbookDetail: true,
+      }),
+    );
   };
 
   const isSearchMode = Boolean(activeSearchQuery);
@@ -679,8 +675,19 @@ export function CatalogView() {
             variant="ghost"
             size="icon"
             title="刷新列表"
+            data-testid="catalog-refresh-btn"
             disabled={loadingProducts || searching}
-            onClick={() => void reloadAll()}
+            onClick={async () => {
+              if (activeSearchQuery) {
+                await runSearch(activeSearchQuery, true);
+              } else {
+                await reloadAll(true);
+              }
+              const st = useCatalogStore.getState();
+              if (!st.error && !st.searchError) {
+                toast("已刷新当前目录", "success");
+              }
+            }}
           >
             <RefreshCw
               size={13.5}

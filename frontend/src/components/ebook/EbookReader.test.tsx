@@ -30,6 +30,7 @@ describe("EbookReader helpers & full-width / 120-chapter TOC", () => {
       route: { view: "ebookReader", enid: "eb_autonomy" },
       settings: { ...DEFAULT_SETTINGS, readerWidth: 680 },
     });
+    vi.spyOn(api, "ebookNotes").mockResolvedValue([]);
     vi.spyOn(api, "startEbookPrefetch").mockImplementation(async (enid, req) => ({
       enid,
       layoutKey: `v2:w=${req.w}&h=${req.h}&fs=${req.fs ?? 16}&fl=${req.fl ?? 2}&ff=${req.ff ?? "pingfang"}`,
@@ -255,7 +256,6 @@ describe("EbookReader helpers & full-width / 120-chapter TOC", () => {
 
     // SettingsView 四档选项（窄版 / 标准 / 宽屏 / 全面撑开）切换
     vi.spyOn(api, "accounts").mockResolvedValue([]);
-    vi.spyOn(api, "localSessions").mockResolvedValue([]);
     vi.spyOn(api, "downloads").mockResolvedValue([]);
     vi.spyOn(api, "aiAgents").mockResolvedValue({ concurrency: 2, active: 0, queued: 0, agents: [] });
     vi.spyOn(api, "aiProviders").mockResolvedValue({

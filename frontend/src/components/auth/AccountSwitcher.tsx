@@ -81,7 +81,7 @@ export function AccountSwitcher({ collapsed = false }: AccountSwitcherProps) {
               登录同步已购
             </span>
             <span style={{ display: "block", fontSize: 10.5, color: "var(--muted)" }}>
-              本机导入 · 扫码 · Cookie
+              扫码登录 · Cookie 登录
             </span>
           </span>
         </span>
@@ -256,7 +256,7 @@ export function AccountSwitcher({ collapsed = false }: AccountSwitcherProps) {
                 setLoginModalOpen(true);
               }}
             >
-              添加 / 导入其他账号
+              添加其他账号
             </Button>
 
             <Button

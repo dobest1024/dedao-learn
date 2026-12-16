@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { api, type CatalogItem, type SearchResult } from "../../api/client";
-import { useAppStore } from "../../stores/app";
+import { buildContentRoute, useAppStore } from "../../stores/app";
 import { catalogKindLabel, formatCatalogScale, parseCatalogScore } from "../../stores/catalog";
 import { SIP_THEMES } from "../../theme/tokens";
 import { Spinner } from "../common";
@@ -127,7 +127,7 @@ export function CommandModal() {
       toast("正在同步已购书房…");
       try {
         await Promise.all([api.library("bauhinia", true), api.library("odob", true), api.library("ebook", true)]);
-        await refreshLibraryCounts();
+        await refreshLibraryCounts(true);
         bumpLibrary();
         toast("已同步全部已购课程、听书与电子书", "success");
       } catch (e) {
@@ -248,11 +248,24 @@ export function CommandModal() {
         group: "已购课程与书籍",
         title: p.title,
         subtitle: `${p.author}${p.category === "ebook" ? " · 已购电子书" : p.category === "odob" ? " · 已购听书" : " · 已购课程"}`,
-        icon: p.category === "ebook" ? <BookOpen size={14} /> : <GraduationCap size={14} />,
+        icon:
+          p.category === "ebook" ? (
+            <BookOpen size={14} />
+          ) : p.category === "odob" ? (
+            <Headphones size={14} />
+          ) : (
+            <GraduationCap size={14} />
+          ),
         run: () => {
           close();
-          if (p.category === "ebook") navigate({ view: "ebookReader", enid: p.enid });
-          else navigate({ view: "course", enid: p.enid });
+          navigate(
+            buildContentRoute({
+              enid: p.enid,
+              kind: p.kind,
+              category: p.category,
+              aliasId: p.aliasId,
+            }),
+          );
         },
       });
     }
@@ -287,23 +300,31 @@ export function CommandModal() {
           ),
         run: () => {
           close();
-          if (c.kind === "ebook") {
-            navigate({ view: "ebookDetail", enid: c.enid, fromCatalog: true });
-          } else {
-            navigate({ view: "course", enid: c.enid, productKind: c.kind, fromCatalog: true });
-          }
+          navigate(
+            buildContentRoute({
+              enid: c.enid,
+              kind: c.kind,
+              aliasId: c.aliasId,
+              fromCatalog: true,
+              preferEbookDetail: true,
+            }),
+          );
         },
       });
     }
 
+    const localProductByEnid = new Map((results?.products || []).map((p) => [p.enid, p]));
     for (const l of results?.lessons || []) {
+      const parentProduct = localProductByEnid.get(l.productEnid);
+      const inferredProductKind =
+        parentProduct?.kind || (l.kind === "odob" && l.enid === l.productEnid ? "odob" : undefined);
       list.push({
         id: `l-${l.enid}`,
         group: "单讲文稿",
         title: l.title,
         subtitle: `《${l.productTitle}》`,
         snippetNode: l.snippet ? renderMarkedSnippet(l.snippet) : undefined,
-        icon: <FileText size={14} />,
+        icon: l.kind === "odob" ? <Headphones size={14} /> : <FileText size={14} />,
         run: () => {
           close();
           navigate({
@@ -311,6 +332,7 @@ export function CommandModal() {
             kind: l.kind,
             enid: l.enid,
             productEnid: l.productEnid,
+            productKind: inferredProductKind,
           });
         },
       });

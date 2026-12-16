@@ -51,13 +51,6 @@ export interface QrStatus {
   user?: User;
 }
 
-export interface LocalSession {
-  uidHazy: string;
-  name: string;
-  avatar: string;
-  source: string;
-}
-
 export interface LibraryCount {
   category: Category;
   name: string;
@@ -91,6 +84,8 @@ export interface RecentItem {
   lastStudiedAt: number;
   lastLesson?: { enid: string; title: string };
   progress: number;
+  kind?: ProductKind;
+  aliasId?: string;
 }
 
 export interface Lesson {
@@ -107,6 +102,7 @@ export interface Lesson {
   audioCached: boolean;
   listenPosition: number;
   isFreeTry?: boolean;
+  contentCached?: boolean;
 }
 
 export interface Chapter {
@@ -126,6 +122,17 @@ export interface CourseDetail {
   intro: string;
   lecturer: Lecturer;
   chapters: Chapter[];
+}
+
+export type CoursePrefetchState = "idle" | "running" | "done" | "paused";
+
+export interface CoursePrefetchStatus {
+  enid: string;
+  status: CoursePrefetchState;
+  cachedLessons: number;
+  totalLessons: number;
+  doneLessonEnids: string[];
+  error?: string;
 }
 
 export interface Run {
@@ -180,6 +187,8 @@ export interface LessonDetail {
   video?: LessonVideo;
   prevEnid?: string;
   nextEnid?: string;
+  hasFullManuscript?: boolean;
+  isSummaryFallback?: boolean;
 }
 
 export interface Comment {
@@ -289,6 +298,8 @@ export interface TopProductStat {
   cover: string;
   seconds: number;
   category?: Category;
+  kind?: ProductKind;
+  aliasId?: string;
   modality?: Modality;
 }
 
@@ -347,6 +358,7 @@ export interface EbookPagesQuery {
   fl?: number;
   ff?: string;
   onlyCached?: boolean;
+  refresh?: boolean;
 }
 
 export interface EbookPages {
@@ -858,21 +870,21 @@ export const api = {
   createQr: () => post<QrSession>("/api/auth/qrcode"),
   pollQr: (id: string) => get<QrStatus>(`/api/auth/qrcode/${enc(id)}`),
   loginCookie: (cookie: string) => post<Me>("/api/auth/cookie", { cookie }),
-  localSessions: () => get<LocalSession[]>("/api/auth/local-sessions"),
-  importSession: (uidHazy: string) => post<Me>("/api/auth/import", { uidHazy }),
   switchAccount: (uidHazy: string) => post<Me>("/api/auth/switch", { uidHazy }),
   logout: () => post<Me>("/api/auth/logout"),
 
   // 书房
-  libraryCounts: () => get<LibraryCount[]>("/api/library/counts"),
+  libraryCounts: (refresh = false) =>
+    get<LibraryCount[]>(`/api/library/counts${qs({ refresh: refresh ? 1 : undefined })}`),
   library: (category: Category, refresh = false) =>
     get<Product[]>(`/api/library${qs({ category, refresh: refresh ? 1 : 0 })}`),
   patchProduct: (enid: string, body: { customGroup?: string; pinned?: boolean }) =>
     patch<Product>(`/api/products/${enc(enid)}`, body),
-  recent: () => get<RecentItem[]>("/api/recent"),
+  recent: (refresh = false) =>
+    get<RecentItem[]>(`/api/recent${qs({ refresh: refresh ? 1 : undefined })}`),
 
   // 官方全库广场与全站搜索
-  catalogFilter: (q: CatalogFilterQuery = {}) =>
+  catalogFilter: (q: CatalogFilterQuery = {}, refresh = false) =>
     get<CatalogFilterResp>(
       `/api/catalog/filter${qs({
         productType: q.productType ?? "0",
@@ -881,9 +893,10 @@ export const api = {
         classfcName: q.classfcName,
         navType: q.navType ?? 0,
         sort: q.sort ?? "HOT",
+        refresh: refresh ? 1 : undefined,
       })}`,
     ),
-  catalogProducts: (q: CatalogProductsQuery = {}) =>
+  catalogProducts: (q: CatalogProductsQuery = {}, refresh = false) =>
     get<CatalogProductsResp>(
       `/api/catalog/products${qs({
         productType: q.productType ?? "0",
@@ -895,10 +908,13 @@ export const api = {
         page: q.page ?? 0,
         pageSize: q.pageSize ?? 18,
         requestId: q.requestId,
+        refresh: refresh ? 1 : undefined,
       })}`,
     ),
-  catalogSearch: async (q = ""): Promise<CatalogSearchResp> => {
-    const raw = await get<CatalogSearchResp | CatalogItem[]>(`/api/catalog/search${qs({ q })}`);
+  catalogSearch: async (q = "", refresh = false): Promise<CatalogSearchResp> => {
+    const raw = await get<CatalogSearchResp | CatalogItem[]>(
+      `/api/catalog/search${qs({ q, refresh: refresh ? 1 : undefined })}`,
+    );
     if (Array.isArray(raw)) return { hot: [], list: raw };
     return {
       hot: Array.isArray(raw?.hot) ? raw.hot : [],
@@ -909,10 +925,18 @@ export const api = {
   // 课程与单讲
   course: (enid: string, refresh = false, kind?: ProductKind) =>
     get<CourseDetail>(`/api/course/${enc(enid)}${qs({ refresh: refresh ? 1 : 0, kind })}`),
+  startCoursePrefetch: (enid: string) =>
+    post<CoursePrefetchStatus>(`/api/course/${enc(enid)}/prefetch`),
+  coursePrefetchStatus: (enid: string) =>
+    get<CoursePrefetchStatus>(`/api/course/${enc(enid)}/prefetch`),
+  stopCoursePrefetch: (enid: string) =>
+    del<{ stopped?: boolean }>(`/api/course/${enc(enid)}/prefetch`),
   lesson: (kind: LessonKind, enid: string, refresh = false) =>
     get<LessonDetail>(`/api/lesson/${kind}/${enc(enid)}${qs({ refresh: refresh ? 1 : 0 })}`),
-  comments: (kind: LessonKind, enid: string, page = 1) =>
-    get<CommentPage>(`/api/lesson/${kind}/${enc(enid)}/comments${qs({ page })}`),
+  comments: (kind: LessonKind, enid: string, page = 1, refresh = false) =>
+    get<CommentPage>(
+      `/api/lesson/${kind}/${enc(enid)}/comments${qs({ page, refresh: refresh ? 1 : undefined })}`,
+    ),
   saveProgress: (kind: LessonKind, enid: string, body: { position: number; duration: number; read?: boolean }) =>
     post<{}>(`/api/lesson/${kind}/${enc(enid)}/progress`, body),
 
@@ -946,10 +970,12 @@ export const api = {
   reveal: (path: string) => post<{}>("/api/reveal", { path }),
 
   // 电子书
-  ebookDetail: (enid: string) => get<EbookDetail>(`/api/ebook/${enc(enid)}/detail`),
-  ebookInfo: (enid: string) => get<EbookInfo>(`/api/ebook/${enc(enid)}/info`),
+  ebookDetail: (enid: string, refresh = false) =>
+    get<EbookDetail>(`/api/ebook/${enc(enid)}/detail${qs({ refresh: refresh ? 1 : undefined })}`),
+  ebookInfo: (enid: string, refresh = false) =>
+    get<EbookInfo>(`/api/ebook/${enc(enid)}/info${qs({ refresh: refresh ? 1 : undefined })}`),
   ebookPages: (enid: string, q: EbookPagesQuery) => {
-    const { onlyCached, ...rest } = q;
+    const { onlyCached, refresh, ...rest } = q;
     return get<EbookPages>(
       `/api/ebook/${enc(enid)}/pages${qs({
         index: 0,
@@ -958,10 +984,12 @@ export const api = {
         ff: "pingfang",
         ...rest,
         onlyCached: onlyCached ? 1 : undefined,
+        refresh: refresh ? 1 : undefined,
       } as Record<string, unknown>)}`,
     );
   },
-  ebookNotes: (enid: string) => get<EbookNote[]>(`/api/ebook/${enc(enid)}/notes`),
+  ebookNotes: (enid: string, refresh = false) =>
+    get<EbookNote[]>(`/api/ebook/${enc(enid)}/notes${qs({ refresh: refresh ? 1 : undefined })}`),
   startEbookPrefetch: (enid: string, body: EbookPrefetchReq) =>
     post<EbookPrefetchStatus>(`/api/ebook/${enc(enid)}/prefetch`, {
       fs: 16,

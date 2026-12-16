@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { api, imgUrl, type Category, type Product } from "../../api/client";
-import { useAppStore } from "../../stores/app";
+import { buildContentRoute, useAppStore } from "../../stores/app";
 import { Button, Dialog, EmptyState, Popover, Spinner } from "../common";
 
 const CATEGORY_META: Record<Category, { label: string; emptyHint: string }> = {
@@ -64,7 +64,7 @@ export function LibraryView({ category }: { category: Category }) {
         const list = await api.library(category, refresh);
         setItems(list || []);
         if (refresh) {
-          await refreshLibraryCounts();
+          await refreshLibraryCounts(true);
           toast(`已同步${CATEGORY_META[category].label}（共 ${(list || []).length} 项）`, "success");
         }
       } catch (e) {
@@ -180,11 +180,14 @@ export function LibraryView({ category }: { category: Category }) {
   }, [filtered, groupBy]);
 
   const openProduct = (p: Product) => {
-    if (p.category === "ebook") {
-      navigate({ view: "ebookReader", enid: p.enid });
-    } else {
-      navigate({ view: "course", enid: p.enid });
-    }
+    navigate(
+      buildContentRoute({
+        enid: p.enid,
+        kind: p.kind,
+        category: p.category,
+        aliasId: p.aliasId,
+      }),
+    );
   };
 
   return (
@@ -352,6 +355,7 @@ export function LibraryView({ category }: { category: Category }) {
           <Button
             variant="secondary"
             size="md"
+            data-testid="library-refresh-btn"
             loading={syncing}
             icon={<RefreshCw size={13} />}
             onClick={() => void load(true)}

@@ -30,25 +30,38 @@ export function HomeView() {
   const user = useAppStore((s) => s.user);
   const libraryCounts = useAppStore((s) => s.libraryCounts);
   const libraryVersion = useAppStore((s) => s.libraryVersion);
+  const refreshLibraryCounts = useAppStore((s) => s.refreshLibraryCounts);
   const navigate = useAppStore((s) => s.navigate);
+  const toast = useAppStore((s) => s.toast);
 
   const [recent, setRecent] = useState<RecentItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const list = await api.recent();
-      setRecent(list || []);
-    } catch {
-      setRecent([]);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const load = useCallback(
+    async (refresh = false) => {
+      if (refresh) setRefreshing(true);
+      else setLoading(true);
+      try {
+        const list = await api.recent(refresh);
+        setRecent(list || []);
+        if (refresh) {
+          await refreshLibraryCounts(true);
+          toast("已刷新最近学习记录", "success");
+        }
+      } catch (e) {
+        if (!refresh) setRecent([]);
+        else toast((e as Error).message || "刷新学习记录失败", "error");
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [refreshLibraryCounts, toast],
+  );
 
   useEffect(() => {
-    void load();
+    void load(false);
   }, [load, libraryVersion]);
 
   const openRecentItem = (item: RecentItem, directLesson: boolean) => {
@@ -56,16 +69,41 @@ export function HomeView() {
       navigate({ view: "ebookReader", enid: item.enid });
       return;
     }
-    if (directLesson && item.lastLesson?.enid) {
+    if (item.category === "odob") {
+      if (item.kind === "odobGroup") {
+        if (directLesson && item.lastLesson?.enid) {
+          navigate({
+            view: "lesson",
+            kind: "odob",
+            enid: item.lastLesson.enid,
+            productEnid: item.enid,
+            productKind: "odobGroup",
+          });
+        } else {
+          navigate({ view: "course", enid: item.enid, productKind: "odobGroup" });
+        }
+        return;
+      }
       navigate({
         view: "lesson",
-        kind: item.category === "odob" ? "odob" : "course",
-        enid: item.lastLesson.enid,
+        kind: "odob",
+        enid: item.lastLesson?.enid || item.aliasId || item.enid,
         productEnid: item.enid,
+        productKind: "odob",
       });
       return;
     }
-    navigate({ view: "course", enid: item.enid });
+    if (directLesson && item.lastLesson?.enid) {
+      navigate({
+        view: "lesson",
+        kind: "course",
+        enid: item.lastLesson.enid,
+        productEnid: item.enid,
+        productKind: "course",
+      });
+      return;
+    }
+    navigate({ view: "course", enid: item.enid, productKind: "course" });
   };
 
   const countOf = (cat: Category) => libraryCounts.find((c) => c.category === cat)?.count ?? 0;
@@ -96,8 +134,18 @@ export function HomeView() {
           <Button variant="ghost" size="sm" icon={<Shuffle size={13} />} onClick={() => navigate({ view: "walk" })}>
             随机漫步
           </Button>
-          <Button variant="ghost" size="icon" title="刷新" onClick={() => void load()}>
-            <RefreshCw size={14} />
+          <Button
+            variant="ghost"
+            size="icon"
+            title="刷新"
+            data-testid="home-refresh-btn"
+            disabled={loading || refreshing}
+            onClick={() => void load(true)}
+          >
+            <RefreshCw
+              size={14}
+              style={refreshing ? { animation: "sip-spin 780ms linear infinite" } : undefined}
+            />
           </Button>
         </div>
       </header>
@@ -277,7 +325,13 @@ export function HomeView() {
                             minWidth: 0,
                           }}
                         >
-                          {item.lastLesson ? item.lastLesson.title : item.category === "ebook" ? "电子书" : "查看章节目录"}
+                          {item.lastLesson
+                            ? item.lastLesson.title
+                            : item.category === "ebook"
+                              ? "电子书"
+                              : item.category === "odob" && item.kind !== "odobGroup"
+                                ? "听书文稿"
+                                : "查看章节目录"}
                         </span>
                         <Button
                           variant="secondary"

@@ -47,6 +47,7 @@ import "./reader.css";
 export interface LessonViewProps {
   kind?: LessonKind;
   enid?: string;
+  hasOutlinePane?: boolean;
 }
 
 export const READER_WIDTH_PRESETS: { w: number; label: string }[] = [
@@ -141,6 +142,7 @@ export function LessonView(props: LessonViewProps) {
   const route = useAppStore((s) => s.route);
   const loggedIn = useAppStore((s) => s.loggedIn);
   const activeCourseEnid = useAppStore((s) => s.activeCourseEnid);
+  const activeCourseKind = useAppStore((s) => s.activeCourseKind);
   const activeCourseFromCatalog = useAppStore((s) => s.activeCourseFromCatalog);
   const navigate = useAppStore((s) => s.navigate);
   const goBack = useAppStore((s) => s.goBack);
@@ -173,6 +175,7 @@ export function LessonView(props: LessonViewProps) {
   const playerCurrentTime = usePlayerStore((s) => s.currentTime);
 
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<ApiErrorCode | null>(null);
   const [isRead, setIsRead] = useState(false);
@@ -188,6 +191,7 @@ export function LessonView(props: LessonViewProps) {
   const aaAnchorRef = useRef<HTMLDivElement | null>(null);
   const lastReadActivityRef = useRef<number>(Date.now());
   const readMarkedRef = useRef<boolean>(false);
+  const loadedKeyRef = useRef<string>("");
   const prevReaderWidthRef = useRef<number>(
     settings.readerWidth > 0 ? settings.readerWidth : DEFAULT_SETTINGS.readerWidth,
   );
@@ -198,36 +202,58 @@ export function LessonView(props: LessonViewProps) {
     }
   }, [settings.readerWidth]);
 
-  // 加载单讲详情与本讲划线
+  // 加载单讲详情与本讲划线（默认走 SQLite 0ms 本地缓存；refresh=true 强制从得到刷新并写回 SQLite）
   const fetchLesson = useCallback(
     async (refresh = false) => {
       if (!enid) return;
-      setLoading(true);
+      const targetKey = `${kind}:${enid}`;
+      const hasExisting =
+        refresh &&
+        loadedKeyRef.current === targetKey &&
+        Boolean(useReaderBridge.getState().detail);
+
+      if (hasExisting) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+        setBridgeDetail(null, true);
+      }
       setError(null);
       setErrorCode(null);
       setToolbarTarget(null);
-      setBridgeDetail(null, true);
+
       try {
         const [d, hlPage] = await Promise.all([
           api.lesson(kind, enid, refresh),
           api.highlights({ lesson: enid, limit: 500 }).catch(() => ({ list: [] as Highlight[], total: 0 })),
         ]);
+        loadedKeyRef.current = targetKey;
         setBridgeDetail(d, false);
         setBridgeHighlights(hlPage.list || []);
         setIsRead(Boolean(d.lesson.isRead));
         readMarkedRef.current = Boolean(d.lesson.isRead);
         setDownloadState(d.lesson.audioCached ? "cached" : "idle");
-        scrollRef.current?.scrollTo({ top: 0 });
+        if (!hasExisting) {
+          scrollRef.current?.scrollTo({ top: 0 });
+        }
         lastReadActivityRef.current = Date.now();
+        if (refresh) {
+          toast("已刷新文稿内容", "success");
+        }
       } catch (e) {
-        setError((e as Error).message || "单讲文稿加载失败");
-        setErrorCode(e instanceof ApiError ? e.code : null);
-        setBridgeDetail(null, false);
+        if (hasExisting) {
+          toast((e as Error).message || "刷新文稿失败", "error");
+        } else {
+          setError((e as Error).message || "单讲文稿加载失败");
+          setErrorCode(e instanceof ApiError ? e.code : null);
+          setBridgeDetail(null, false);
+        }
       } finally {
         setLoading(false);
+        setRefreshing(false);
       }
     },
-    [enid, kind, setBridgeDetail, setBridgeHighlights],
+    [enid, kind, setBridgeDetail, setBridgeHighlights, toast],
   );
 
   useEffect(() => {
@@ -753,6 +779,16 @@ export function LessonView(props: LessonViewProps) {
       : -1;
 
   const effectiveMode = resolveEffectiveMode(settings.colorMode);
+  const effectiveProductKind = route.productKind || activeCourseKind;
+  const isSingleOdob =
+    kind === "odob" &&
+    (effectiveProductKind === "odob" ||
+      (effectiveProductKind !== "odobGroup" &&
+        (props.hasOutlinePane === false || (!detail?.prevEnid && !detail?.nextEnid))));
+  const noMiddleColumn =
+    props.hasOutlinePane !== undefined
+      ? !props.hasOutlinePane
+      : isSingleOdob || !Boolean(route.productEnid || activeCourseEnid);
 
   return (
     <div
@@ -786,66 +822,172 @@ export function LessonView(props: LessonViewProps) {
               <ArrowLeft size={13} />
               返回官方全库
             </button>
+          ) : noMiddleColumn ? (
+            <button
+              type="button"
+              data-testid={kind === "odob" ? "back-to-odob-shelf-btn" : "back-to-library-btn"}
+              className="sip-btn sip-btn--secondary sip-btn--sm"
+              onClick={() =>
+                navigate({
+                  view: "library",
+                  category: kind === "odob" ? "odob" : "bauhinia",
+                })
+              }
+              title={kind === "odob" ? "返回听书书架" : "返回课程书架"}
+            >
+              <ArrowLeft size={13} />
+              {kind === "odob" ? "返回听书书架" : "返回课程书架"}
+            </button>
           ) : null}
+
+          {kind === "odob" ? (
+            <span
+              data-testid="odob-manuscript-tag"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                height: 22,
+                padding: "0 8px",
+                borderRadius: 999,
+                background: "var(--list)",
+                border: "1px solid var(--border)",
+                color: "var(--accent)",
+                fontSize: 11.5,
+                fontWeight: 600,
+                flexShrink: 0,
+              }}
+            >
+              听书文稿
+            </span>
+          ) : null}
+
           {detail ? (
-            <>
-              <button
-                type="button"
-                className="dd-breadcrumb-link"
-                title={detail.productTitle}
-                onClick={() => navigate({ view: "course", enid: detail.productEnid })}
-              >
-                {detail.productTitle}
-              </button>
-              <span className="dd-breadcrumb-sep">/</span>
-              <span className="dd-breadcrumb-current" title={detail.lesson.title}>
-                {detail.lesson.title}
-              </span>
-            </>
+            isSingleOdob ? (
+              <>
+                <span className="dd-breadcrumb-current" title={detail.lesson.title || detail.productTitle}>
+                  {detail.productTitle || detail.lesson.title}
+                </span>
+                {detail.author ? (
+                  <span
+                    style={{
+                      fontSize: 12,
+                      color: "var(--muted)",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                    title={detail.author}
+                  >
+                    · {detail.author}
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="dd-breadcrumb-link"
+                  title={detail.productTitle}
+                  onClick={() =>
+                    navigate({
+                      view: "course",
+                      enid: detail.productEnid,
+                      productKind: effectiveProductKind ?? undefined,
+                      fromCatalog,
+                    })
+                  }
+                >
+                  {detail.productTitle}
+                </button>
+                <span className="dd-breadcrumb-sep">/</span>
+                <span className="dd-breadcrumb-current" title={detail.lesson.title}>
+                  {detail.lesson.title}
+                </span>
+                {kind === "odob" && detail.author ? (
+                  <span
+                    style={{
+                      fontSize: 12,
+                      color: "var(--muted)",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    · {detail.author}
+                  </span>
+                ) : null}
+              </>
+            )
           ) : (
-            <span className="dd-breadcrumb-current">{loading ? "正在加载文稿…" : "单讲精读"}</span>
+            <span className="dd-breadcrumb-current">
+              {loading ? (kind === "odob" ? "正在铺开听书文稿…" : "正在加载文稿…") : kind === "odob" ? "听书精读" : "单讲精读"}
+            </span>
           )}
         </nav>
 
         <div className="dd-topbar-actions wails-no-drag">
-          <button
-            type="button"
-            className="sip-btn sip-btn--ghost sip-btn--icon"
-            title="上一讲"
-            aria-label="上一讲"
-            disabled={!detail?.prevEnid}
-            onClick={() =>
-              detail?.prevEnid &&
-              navigate({
-                view: "lesson",
-                kind,
-                enid: detail.prevEnid,
-                productEnid: detail.productEnid,
-              })
-            }
-          >
-            <ChevronLeft size={16} />
-          </button>
-          <button
-            type="button"
-            className="sip-btn sip-btn--ghost sip-btn--icon"
-            title="下一讲"
-            aria-label="下一讲"
-            disabled={!detail?.nextEnid}
-            onClick={() =>
-              detail?.nextEnid &&
-              navigate({
-                view: "lesson",
-                kind,
-                enid: detail.nextEnid,
-                productEnid: detail.productEnid,
-              })
-            }
-          >
-            <ChevronRight size={16} />
-          </button>
+          {!isSingleOdob || detail?.prevEnid || detail?.nextEnid ? (
+            <>
+              <button
+                type="button"
+                className="sip-btn sip-btn--ghost sip-btn--icon"
+                title="上一讲"
+                aria-label="上一讲"
+                disabled={!detail?.prevEnid}
+                onClick={() =>
+                  detail?.prevEnid &&
+                  navigate({
+                    view: "lesson",
+                    kind,
+                    enid: detail.prevEnid,
+                    productEnid: detail.productEnid,
+                    productKind: effectiveProductKind ?? undefined,
+                    fromCatalog,
+                  })
+                }
+              >
+                <ChevronLeft size={16} />
+              </button>
+              <button
+                type="button"
+                className="sip-btn sip-btn--ghost sip-btn--icon"
+                title="下一讲"
+                aria-label="下一讲"
+                disabled={!detail?.nextEnid}
+                onClick={() =>
+                  detail?.nextEnid &&
+                  navigate({
+                    view: "lesson",
+                    kind,
+                    enid: detail.nextEnid,
+                    productEnid: detail.productEnid,
+                    productKind: effectiveProductKind ?? undefined,
+                    fromCatalog,
+                  })
+                }
+              >
+                <ChevronRight size={16} />
+              </button>
 
-          <span className="dd-topbar-divider" />
+              <span className="dd-topbar-divider" />
+            </>
+          ) : null}
+
+          {/* 显式刷新文稿按钮（?refresh=1 强制向得到拉取最新文稿与音频签名直链并落盘 SQLite） */}
+          <button
+            type="button"
+            data-testid="lesson-refresh-btn"
+            className="sip-btn sip-btn--ghost sip-btn--sm"
+            title="从得到刷新本篇文稿与音频直链并写入本地缓存"
+            disabled={loading || refreshing}
+            onClick={() => void fetchLesson(true)}
+          >
+            <RefreshCw
+              size={13.5}
+              style={refreshing ? { animation: "sip-spin 0.8s linear infinite" } : undefined}
+            />
+            <span>刷新文稿</span>
+          </button>
 
           {/* 一键全面撑开 / 恢复版心快捷按钮 */}
           <button
@@ -1226,16 +1368,34 @@ export function LessonView(props: LessonViewProps) {
             }}
           >
             <div className="dd-article-head">
-              <button
-                type="button"
-                className="dd-article-course-tag"
-                onClick={() => navigate({ view: "course", enid: detail.productEnid })}
-              >
-                <span>{detail.productTitle}</span>
-              </button>
+              {isSingleOdob ? (
+                <div className="dd-article-course-tag" style={{ cursor: "default" }}>
+                  <span>每天听本书 · 听书文稿</span>
+                  {detail.productTitle && detail.productTitle !== detail.lesson.title ? (
+                    <span>· 《{detail.productTitle}》</span>
+                  ) : null}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="dd-article-course-tag"
+                  onClick={() =>
+                    navigate({
+                      view: "course",
+                      enid: detail.productEnid,
+                      productKind: effectiveProductKind ?? undefined,
+                      fromCatalog,
+                    })
+                  }
+                >
+                  <span>{detail.productTitle}</span>
+                </button>
+              )}
               <h1 className="dd-article-title">{detail.lesson.title}</h1>
               <div className="dd-article-meta">
-                {detail.author ? <span>{detail.author}</span> : null}
+                {detail.author ? (
+                  <span>{kind === "odob" ? `作者 / 解读：${detail.author}` : detail.author}</span>
+                ) : null}
                 {detail.lesson.publishTime ? <span>{formatDate(detail.lesson.publishTime)}</span> : null}
                 {detail.lesson.duration > 0 ? <span>时长 {fmtDuration(detail.lesson.duration)}</span> : null}
                 {highlights.length > 0 ? <span>{highlights.length} 处划线</span> : null}
@@ -1249,6 +1409,56 @@ export function LessonView(props: LessonViewProps) {
 
             {/* 顶部固定伴听播放器 + 可选视频 */}
             <CompanionPlayer detail={detail} />
+
+            {/* 未购/未登录听书仅返回公开音频导读提纲时的温润纸感提示卡 */}
+            {detail.isSummaryFallback ? (
+              <div
+                data-testid="odob-summary-fallback-card"
+                style={{
+                  margin: "0 0 22px",
+                  padding: "12px 16px",
+                  borderRadius: 10,
+                  background: "var(--list)",
+                  border: "1px solid color-mix(in srgb, var(--accent-dot) 32%, var(--border))",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: 12,
+                  fontFamily: "var(--font-sans)",
+                }}
+              >
+                <span style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.55 }}>
+                  当前展示公开音频导读提纲 · 登录已购或开通听书会员可加载完整听书逐字文稿
+                </span>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                  {!loggedIn ? (
+                    <button
+                      type="button"
+                      data-testid="odob-fallback-login-btn"
+                      className="sip-btn sip-btn--primary sip-btn--sm"
+                      onClick={() => setLoginModalOpen(true)}
+                    >
+                      <LogIn size={12.5} />
+                      <span>登录账号</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    data-testid="odob-fallback-refresh-btn"
+                    className="sip-btn sip-btn--secondary sip-btn--sm"
+                    disabled={refreshing}
+                    onClick={() => void fetchLesson(true)}
+                  >
+                    <RefreshCw
+                      size={12.5}
+                      style={refreshing ? { animation: "sip-spin 0.8s linear infinite" } : undefined}
+                    />
+                    <span>刷新文稿</span>
+                  </button>
+                </div>
+              </div>
+            ) : null}
 
             {/* 结构化 AST 正文 */}
             <article

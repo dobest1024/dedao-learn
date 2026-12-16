@@ -12,9 +12,19 @@ import {
   Video,
   X,
 } from "lucide-react";
-import { api, fmtDuration, type Chapter, type CourseDetail, type Lesson } from "../../api/client";
+import {
+  api,
+  fmtDuration,
+  type Chapter,
+  type CourseDetail,
+  type CoursePrefetchStatus,
+  type Lesson,
+} from "../../api/client";
 import { useAppStore } from "../../stores/app";
 import { EmptyState, Spinner } from "../common";
+import { useReaderBridge } from "../reader/bridge";
+
+export const COURSE_PREFETCH_POLL_MS = 2500;
 
 export interface CourseOutlinePaneProps {
   courseEnid: string;
@@ -41,6 +51,10 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
   const [detail, setDetail] = useState<CourseDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [prefetchStatus, setPrefetchStatus] = useState<CoursePrefetchStatus | null>(null);
+  const [prefetchBusy, setPrefetchBusy] = useState(false);
+
+  const bridgeDetail = useReaderBridge((s) => s.detail);
 
   const [query, setQuery] = useState("");
   const [descending, setDescending] = useState(false);
@@ -70,8 +84,24 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
   useEffect(() => {
     setQuery("");
     setCollapsedIds({});
+    setPrefetchStatus(null);
     void load(false);
   }, [courseEnid, load]);
+
+  // 目录加载就绪后，轻量查询本课在本地 SQLite 的文稿缓存状态
+  useEffect(() => {
+    if (!courseEnid || !detail || detail.product.enid !== courseEnid) return;
+    let cancelled = false;
+    api
+      .coursePrefetchStatus(courseEnid)
+      .then((st) => {
+        if (!cancelled) setPrefetchStatus(st);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [courseEnid, detail]);
 
   // 划线更新后静默刷新单讲划线计数
   useEffect(() => {
@@ -112,12 +142,91 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
     [detail],
   );
 
+  const doneLessonEnidSet = useMemo(() => {
+    const s = new Set<string>();
+    if (detail) {
+      for (const ch of detail.chapters) {
+        for (const l of ch.lessons) {
+          if (l.contentCached) s.add(l.enid);
+        }
+      }
+    }
+    if (prefetchStatus && prefetchStatus.enid === courseEnid && Array.isArray(prefetchStatus.doneLessonEnids)) {
+      for (const id of prefetchStatus.doneLessonEnids) {
+        if (id) s.add(id);
+      }
+    }
+    if (bridgeDetail && bridgeDetail.productEnid === courseEnid && !bridgeDetail.isSummaryFallback) {
+      s.add(bridgeDetail.lesson.enid);
+    }
+    return s;
+  }, [detail, prefetchStatus, courseEnid, bridgeDetail]);
+
+  const effectiveTotalLessons = totalLessons || prefetchStatus?.totalLessons || 0;
+  const cachedLessonCount =
+    effectiveTotalLessons > 0
+      ? Math.min(effectiveTotalLessons, Math.max(prefetchStatus?.cachedLessons ?? 0, doneLessonEnidSet.size))
+      : 0;
+  const isAllCourseCached =
+    effectiveTotalLessons > 0 &&
+    (prefetchStatus?.status === "done" || cachedLessonCount >= effectiveTotalLessons);
+  const isCoursePrefetchRunning = !isAllCourseCached && prefetchStatus?.status === "running";
+  const isCoursePrefetchPaused = !isAllCourseCached && prefetchStatus?.status === "paused";
+
+  // 后台缓存全课运行中时每 2.5s 轮询进度，完成后自动静止
+  useEffect(() => {
+    if (!courseEnid || !isCoursePrefetchRunning) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void api
+        .coursePrefetchStatus(courseEnid)
+        .then((st) => {
+          if (!cancelled) setPrefetchStatus(st);
+        })
+        .catch(() => {});
+    }, COURSE_PREFETCH_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [courseEnid, isCoursePrefetchRunning]);
+
+  const handleToggleCoursePrefetch = async () => {
+    if (!courseEnid || prefetchBusy || isAllCourseCached) return;
+    setPrefetchBusy(true);
+    try {
+      if (isCoursePrefetchRunning) {
+        await api.stopCoursePrefetch(courseEnid);
+        setPrefetchStatus((prev) =>
+          prev
+            ? { ...prev, status: "paused" }
+            : {
+                enid: courseEnid,
+                status: "paused",
+                cachedLessons: cachedLessonCount,
+                totalLessons: effectiveTotalLessons,
+                doneLessonEnids: [...doneLessonEnidSet],
+              },
+        );
+      } else {
+        const st = await api.startCoursePrefetch(courseEnid);
+        setPrefetchStatus(st);
+      }
+    } catch (e) {
+      toast((e as Error).message || "课程文稿缓存失败", "error");
+    } finally {
+      setPrefetchBusy(false);
+    }
+  };
+
   const openLesson = (l: Lesson) => {
     navigate({
       view: "lesson",
       kind: l.kind,
       enid: l.enid,
       productEnid: courseEnid,
+      productKind: detail?.product.kind || courseKind,
+      fromCatalog,
     });
   };
 
@@ -177,6 +286,7 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
         <button
           type="button"
           title="刷新目录"
+          data-testid="outline-refresh-btn"
           disabled={refreshing}
           onClick={() => void load(true)}
           className="sip-btn sip-btn--ghost sip-btn--icon"
@@ -239,6 +349,84 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
           未读
         </button>
       </div>
+
+      {/* 课程文稿本地 SQLite 缓存微栏与「缓存全课」胶囊 */}
+      {!loading && effectiveTotalLessons > 0 && (
+        <div
+          data-testid="course-prefetch-bar"
+          style={{
+            padding: "6px 10px",
+            borderBottom: "1px solid var(--border)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            flexShrink: 0,
+            fontSize: 11.5,
+            color: "var(--muted)",
+          }}
+        >
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            已存 {cachedLessonCount}/{effectiveTotalLessons} 讲文稿
+          </span>
+          <button
+            type="button"
+            data-testid="course-prefetch-btn"
+            disabled={isAllCourseCached || prefetchBusy}
+            title={
+              isAllCourseCached
+                ? "全课文稿已保存至本地 SQLite，支持零请求秒开与全文搜索"
+                : isCoursePrefetchRunning
+                  ? "点击暂停后台缓存"
+                  : isCoursePrefetchPaused
+                    ? prefetchStatus?.error || "点击继续缓存剩余单讲文稿"
+                    : "后台静默将全课文稿保存至本地 SQLite"
+            }
+            onClick={() => void handleToggleCoursePrefetch()}
+            style={{
+              height: 24,
+              padding: "0 9px",
+              borderRadius: 999,
+              fontSize: 11,
+              fontWeight: 500,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+              flexShrink: 0,
+              background: isAllCourseCached
+                ? "color-mix(in srgb, var(--accent-dot) 10%, var(--paper))"
+                : "var(--paper)",
+              color: isAllCourseCached || isCoursePrefetchRunning ? "var(--accent)" : "var(--ink)",
+              border: isAllCourseCached || isCoursePrefetchRunning
+                ? "1px solid color-mix(in srgb, var(--accent-dot) 36%, var(--border))"
+                : "1px solid var(--border)",
+              cursor: isAllCourseCached ? "default" : "pointer",
+            }}
+          >
+            {isCoursePrefetchRunning && (
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: "50%",
+                  background: "var(--accent-dot)",
+                  display: "inline-block",
+                }}
+              />
+            )}
+            <span>
+              {isAllCourseCached
+                ? "全课已存 ✓"
+                : isCoursePrefetchRunning
+                  ? `缓存中 ${cachedLessonCount}/${effectiveTotalLessons} 讲`
+                  : isCoursePrefetchPaused
+                    ? `继续缓存 ${cachedLessonCount}/${effectiveTotalLessons} 讲`
+                    : "缓存全课"}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* 章节与单讲列表 */}
       <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "6px 8px 20px" }}>
@@ -395,6 +583,9 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
                                 </span>
                               )}
                               {lesson.isRead && <span>已读</span>}
+                              {(lesson.contentCached || doneLessonEnidSet.has(lesson.enid)) && (
+                                <span data-testid={`lesson-cached-${lesson.enid}`}>文稿已存</span>
+                              )}
                               {lesson.highlightCount > 0 && (
                                 <span style={{ display: "inline-flex", alignItems: "center", gap: 2, color: "var(--accent)" }}>
                                   <Highlighter size={10.5} />

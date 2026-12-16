@@ -57,6 +57,54 @@ export interface AppRoute {
   tab?: string;
 }
 
+export interface ContentNavigationTarget {
+  enid: string;
+  kind?: ProductKind;
+  category?: Category;
+  aliasId?: string;
+  fromCatalog?: boolean;
+  /** 官方全库电子书卡片优先跳公开详情页，已购书架/续学直接进阅读器 */
+  preferEbookDetail?: boolean;
+}
+
+/**
+ * 统一内容跳转路由构造器：
+ * - 单本听书（kind === "odob" 或 category === "odob" 且非 odobGroup）直接打开 LessonView 听书文稿阅读器；
+ * - 名家讲书合集（kind === "odobGroup"）与多讲课程打开课程/合集目录；
+ * - 电子书按场景进入公开详情页或在线阅读器。
+ */
+export function buildContentRoute(target: ContentNavigationTarget): AppRoute {
+  const fromCatalog = Boolean(target.fromCatalog);
+  const isEbook = target.kind === "ebook" || target.category === "ebook";
+  if (isEbook) {
+    return target.preferEbookDetail
+      ? { view: "ebookDetail", enid: target.enid, fromCatalog }
+      : { view: "ebookReader", enid: target.enid, ...(fromCatalog ? { fromCatalog: true } : {}) };
+  }
+
+  const isSingleOdob =
+    target.kind === "odob" || (target.category === "odob" && target.kind !== "odobGroup");
+  if (isSingleOdob) {
+    return {
+      view: "lesson",
+      kind: "odob",
+      enid: target.aliasId || target.enid,
+      productEnid: target.enid,
+      productKind: "odob",
+      fromCatalog,
+    };
+  }
+
+  const productKind: ProductKind | undefined =
+    target.kind || (target.category === "bauhinia" ? "course" : undefined);
+  return {
+    view: "course",
+    enid: target.enid,
+    productKind,
+    fromCatalog,
+  };
+}
+
 export type ToastKind = "info" | "success" | "error";
 
 export interface ToastItem {
@@ -173,7 +221,7 @@ export interface AppState {
   // Actions
   bootstrap: () => Promise<void>;
   refreshAuth: () => Promise<void>;
-  refreshLibraryCounts: () => Promise<void>;
+  refreshLibraryCounts: (refresh?: boolean) => Promise<void>;
   navigate: (next: AppRoute) => void;
   goBack: () => void;
 
@@ -310,9 +358,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  refreshLibraryCounts: async () => {
+  refreshLibraryCounts: async (refresh = false) => {
     try {
-      const counts = await api.libraryCounts();
+      const counts = await api.libraryCounts(refresh);
       set({ libraryCounts: counts });
     } catch {}
   },
