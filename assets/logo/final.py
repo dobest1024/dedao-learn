@@ -32,7 +32,7 @@ small = wrap('  <g transform="translate(0 -10)">\n' + book(34) +
              *PAPER)
 
 # 无底板标志：书 currentColor，热气琥珀（React 组件里可改为 var(--accent-dot)）
-mark = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="192 172 640 640" width="64" height="64">
+mark = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="206 184 612 612" width="64" height="64">
 {book(36, fill="currentColor", gap_color=None)}  <path d="{STEAM}" fill="none" stroke="#D96814" stroke-width="88" stroke-linecap="round"/>
 </svg>
 '''

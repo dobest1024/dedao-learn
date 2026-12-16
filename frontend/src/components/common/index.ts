@@ -4,4 +4,5 @@ export { Popover, type PopoverProps } from "./Popover";
 export { EmptyState, type EmptyStateProps } from "./EmptyState";
 export { Spinner, type SpinnerProps } from "./Spinner";
 export { Toast, ToastHost } from "./Toast";
+export { BrandMark } from "./BrandMark";
 export { Splitter, type SplitterProps } from "./Splitter";

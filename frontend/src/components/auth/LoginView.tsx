@@ -3,7 +3,7 @@ import { ArrowLeft, Cookie, QrCode, RefreshCw, ShieldCheck } from "lucide-react"
 import { api, type QrSession } from "../../api/client";
 import { detectWailsHost, useAppStore } from "../../stores/app";
 import { SIP_THEMES } from "../../theme/tokens";
-import { Button, Spinner } from "../common";
+import { BrandMark, Button, Spinner } from "../common";
 
 export interface LoginPanelProps {
   /** 作为弹窗嵌入（添加新账号）时隐藏外层全屏顶栏 */
@@ -351,15 +351,7 @@ export function LoginView({ inShell = false, sectionLabel = "已购书房" }: Lo
             <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--ink)" }}>{sectionLabel}</span>
           ) : (
             <>
-              <span
-                style={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: "50%",
-                  background: "var(--accent-dot)",
-                  display: "inline-block",
-                }}
-              />
+              <BrandMark size={18} />
               <span style={{ fontFamily: "var(--font-serif)", fontSize: 15, fontWeight: 600 }}>细品得到</span>
             </>
           )}

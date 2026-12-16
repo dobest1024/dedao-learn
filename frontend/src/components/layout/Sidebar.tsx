@@ -1,7 +1,6 @@
 import React from "react";
 import {
   BarChart3,
-  BookMarked,
   BookOpen,
   Compass,
   GraduationCap,
@@ -23,7 +22,7 @@ import { detectWailsHost, useAppStore, type RouteView } from "../../stores/app";
 import { useCatalogStore } from "../../stores/catalog";
 import { SIP_LAYOUT, SIP_THEMES } from "../../theme/tokens";
 import { AccountSwitcher } from "../auth/AccountSwitcher";
-import { Popover } from "../common";
+import { BrandMark, Popover } from "../common";
 
 export function Sidebar() {
   const route = useAppStore((s) => s.route);
@@ -475,7 +474,7 @@ export function Sidebar() {
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
-          <BookMarked size={16} style={{ color: "var(--accent-dot)", flexShrink: 0 }} />
+          <BrandMark size={18} />
           <span
             style={{
               fontFamily: "var(--font-serif)",
