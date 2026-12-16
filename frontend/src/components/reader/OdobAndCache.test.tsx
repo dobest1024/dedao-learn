@@ -14,6 +14,7 @@ import { LoginPanel } from "../auth/LoginView";
 import { CatalogView } from "../catalog/CatalogView";
 import { EbookDetailView } from "../ebook/EbookDetailView";
 import { EbookReader } from "../ebook/EbookReader";
+import { EbookShelf } from "../ebook/EbookShelf";
 import { CommandModal } from "../hub/CommandModal";
 import { StatsView } from "../hub/StatsView";
 import { SipShell } from "../layout/SipShell";
@@ -701,8 +702,8 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
   });
 
   it("wires explicit refresh buttons in EbookDetailView & EbookReader and self-heals expired audio URL once per lesson", async () => {
-    // 1) EbookDetailView cache-first & manual refresh
-    const detailSpy = vi.spyOn(api, "ebookDetail").mockResolvedValue({
+    // 1) EbookDetailView cache-first & in-place manual refresh (keeps DOM visible while in-flight)
+    const mockBookDetail = {
       enid: "eb_1",
       title: "三体",
       author: "刘慈欣",
@@ -718,7 +719,17 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
       canRead: true,
       chapters: [{ chapterId: "ec1", title: "第一章", index: 1 }],
       comments: [],
-    });
+    };
+    let resolveDetailRefresh!: (v: typeof mockBookDetail) => void;
+    const detailSpy = vi
+      .spyOn(api, "ebookDetail")
+      .mockResolvedValueOnce(mockBookDetail)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveDetailRefresh = resolve;
+          }),
+      );
 
     await act(async () => {
       root.render(<EbookDetailView enid="eb_1" />);
@@ -726,15 +737,47 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
       await Promise.resolve();
     });
     expect(detailSpy).toHaveBeenCalledWith("eb_1", false);
+    expect(host.querySelector('[data-testid="ebook-start-read-btn"]')).toBeTruthy();
 
     const detailRefreshBtn = host.querySelector('[data-testid="ebook-detail-refresh-btn"]') as HTMLButtonElement;
     expect(detailRefreshBtn).toBeTruthy();
     await act(async () => {
       detailRefreshBtn.click();
       await Promise.resolve();
-      await Promise.resolve();
     });
     expect(detailSpy).toHaveBeenCalledWith("eb_1", true);
+    // 刷新进行中保持原详情 DOM 可见，绝不白屏转圈
+    expect(host.querySelector('[data-testid="ebook-start-read-btn"]')).toBeTruthy();
+    expect(detailRefreshBtn.disabled).toBe(true);
+
+    await act(async () => {
+      resolveDetailRefresh({ ...mockBookDetail, intro: "宇宙社会学（已刷新）" });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.textContent).toContain("宇宙社会学（已刷新）");
+
+    // 1b) EbookShelf: 首屏选中与点击切换书籍绝不重复触发 api.library("ebook", false)
+    const shelfLibSpy = vi.spyOn(api, "library").mockResolvedValue([
+      mkProduct({ enid: "eb_s1", category: "ebook", kind: "ebook", title: "三体" }),
+      mkProduct({ enid: "eb_s2", category: "ebook", kind: "ebook", title: "乡土中国" }),
+    ]);
+    vi.spyOn(api, "ebookNotes").mockResolvedValue([]);
+    await act(async () => {
+      root.render(<EbookShelf />);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(shelfLibSpy).toHaveBeenCalledTimes(1);
+    const secondBookCard = host.querySelector('[data-testid="ebook-card-eb_s2"]') as HTMLElement;
+    expect(secondBookCard).toBeTruthy();
+    await act(async () => {
+      secondBookCard.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(shelfLibSpy).toHaveBeenCalledTimes(1);
 
     // 2) EbookReader cache-first & manual refresh
     const infoSpy = vi.spyOn(api, "ebookInfo").mockResolvedValue({

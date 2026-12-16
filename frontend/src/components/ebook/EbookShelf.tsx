@@ -7,7 +7,7 @@ import {
   Search,
   Sparkles,
 } from "lucide-react";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, imgUrl, type EbookNote, type Product } from "../../api/client";
 import { useAppStore } from "../../stores/app";
 import { Splitter } from "../common";
@@ -55,6 +55,8 @@ export function EbookShelf() {
   const [error, setError] = useState<string | null>(null);
   const [keyword, setKeyword] = useState("");
   const [selectedEnid, setSelectedEnid] = useState<string>(route.enid || "");
+  const selectedEnidRef = useRef<string>(selectedEnid);
+  selectedEnidRef.current = selectedEnid;
 
   const [notes, setNotes] = useState<EbookNote[]>([]);
   const [notesLoading, setNotesLoading] = useState(false);
@@ -66,17 +68,21 @@ export function EbookShelf() {
       else setLoading(true);
       setError(null);
       try {
-        const list = await api.library("ebook", refresh);
-        setBooks(list || []);
-        setSelectedEnid((prev) => {
-          if (prev && list.some((b) => b.enid === prev)) return prev;
-          if (route.enid && list.some((b) => b.enid === route.enid)) return route.enid;
-          return list[0]?.enid || "";
-        });
+        const list = (await api.library("ebook", refresh)) || [];
+        setBooks(list);
+        const curSelected = selectedEnidRef.current;
+        const resolvedSelected =
+          curSelected && list.some((b) => b.enid === curSelected)
+            ? curSelected
+            : route.enid && list.some((b) => b.enid === route.enid)
+              ? route.enid
+              : list[0]?.enid || "";
+        selectedEnidRef.current = resolvedSelected;
+        setSelectedEnid(resolvedSelected);
         if (refresh) {
           await refreshLibraryCounts(true);
-          if (selectedEnid) {
-            const freshNotes = await api.ebookNotes(selectedEnid, true).catch(() => null);
+          if (resolvedSelected) {
+            const freshNotes = await api.ebookNotes(resolvedSelected, true).catch(() => null);
             if (freshNotes) setNotes(freshNotes);
           }
           toast(`已同步 ${list.length} 本电子书`, "success");
@@ -88,7 +94,7 @@ export function EbookShelf() {
         setSyncing(false);
       }
     },
-    [route.enid, refreshLibraryCounts, selectedEnid, toast],
+    [route.enid, refreshLibraryCounts, toast],
   );
 
   useEffect(() => {

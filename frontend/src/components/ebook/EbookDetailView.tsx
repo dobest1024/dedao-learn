@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   BookOpen,
@@ -131,18 +131,24 @@ export function EbookDetailView(props: EbookDetailViewProps) {
   const [tocExpanded, setTocExpanded] = useState(false);
   const [permPromptOpen, setPermPromptOpen] = useState(false);
   const [coverBroken, setCoverBroken] = useState(false);
+  const hasDetailForEnidRef = useRef<string>("");
 
   const load = useCallback(
     async (refresh = false) => {
       if (!enid) return;
-      const keepVisible = refresh && Boolean(detail);
-      if (keepVisible) setRefreshing(true);
-      else setLoading(true);
+      const keepVisible = refresh && hasDetailForEnidRef.current === enid;
+      if (keepVisible) {
+        setRefreshing(true);
+      } else {
+        hasDetailForEnidRef.current = "";
+        setLoading(true);
+      }
       setError(null);
       setPermPromptOpen(false);
       if (!keepVisible) setCoverBroken(false);
       try {
         const res = await api.ebookDetail(enid, refresh);
+        hasDetailForEnidRef.current = enid;
         setDetail(res);
         if (refresh) {
           toast("已刷新电子书详情", "success");
@@ -151,6 +157,7 @@ export function EbookDetailView(props: EbookDetailViewProps) {
         if (keepVisible) {
           toast((e as Error).message || "刷新电子书详情失败", "error");
         } else {
+          hasDetailForEnidRef.current = "";
           setError((e as Error).message || "加载电子书详情失败");
         }
       } finally {
@@ -158,7 +165,6 @@ export function EbookDetailView(props: EbookDetailViewProps) {
         setRefreshing(false);
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [enid, toast],
   );
 
