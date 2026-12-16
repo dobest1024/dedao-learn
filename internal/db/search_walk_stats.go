@@ -373,6 +373,8 @@ type TopProductStat struct {
 	Cover    string `json:"cover"`
 	Seconds  int    `json:"seconds"`
 	Category string `json:"category"`
+	Kind     string `json:"kind,omitempty"`
+	AliasID  string `json:"aliasId,omitempty"`
 	Modality string `json:"modality,omitempty"`
 }
 
@@ -507,6 +509,8 @@ func (d *DB) Stats() (Stats, error) {
     COALESCE(TRIM(p.cover_url), ''),
     SUM(sp.seconds) AS total,
     COALESCE(NULLIF(TRIM(p.category), ''), ''),
+    COALESCE(NULLIF(TRIM(p.kind), ''), ''),
+    COALESCE(NULLIF(TRIM(p.alias_id), ''), ''),
     COALESCE((
         SELECT sp2.modality
         FROM study_pulses sp2
@@ -523,7 +527,7 @@ ORDER BY total DESC
 LIMIT 10`); err == nil {
 		for rows.Next() {
 			var tp TopProductStat
-			if err := rows.Scan(&tp.Enid, &tp.Title, &tp.Cover, &tp.Seconds, &tp.Category, &tp.Modality); err == nil {
+			if err := rows.Scan(&tp.Enid, &tp.Title, &tp.Cover, &tp.Seconds, &tp.Category, &tp.Kind, &tp.AliasID, &tp.Modality); err == nil {
 				if tp.Category == "" && tp.Modality == "ebook" {
 					tp.Category = "ebook"
 				}

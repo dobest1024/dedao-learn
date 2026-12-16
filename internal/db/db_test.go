@@ -1,6 +1,8 @@
 package db
 
 import (
+	"database/sql"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -261,5 +263,165 @@ func TestStatsAndCaches(t *testing.T) {
 	dls, err := d.ListDownloads()
 	if err != nil || len(dls) != 1 || dls[0].Status != "error" {
 		t.Fatalf("ListDownloads got %+v err=%v", dls, err)
+	}
+}
+
+func TestEntityCacheMigrationAndNonDestructiveSync(t *testing.T) {
+	// 1. 模拟旧版 learn.db（无 entity_cache 表），验证平滑自动迁移不丢数据
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "learn.db")
+	rawSQL, err := sql.Open("sqlite", "file:"+dbPath)
+	if err != nil {
+		t.Fatalf("open legacy sqlite: %v", err)
+	}
+	_, err = rawSQL.Exec(`CREATE TABLE products (
+		enid TEXT PRIMARY KEY,
+		category TEXT NOT NULL,
+		kind TEXT NOT NULL DEFAULT 'course',
+		alias_id TEXT NOT NULL DEFAULT '',
+		class_id INTEGER NOT NULL DEFAULT 0,
+		title TEXT NOT NULL,
+		author TEXT NOT NULL DEFAULT '',
+		intro TEXT NOT NULL DEFAULT '',
+		cover_url TEXT NOT NULL DEFAULT '',
+		total_count INTEGER NOT NULL DEFAULT 0,
+		publish_count INTEGER NOT NULL DEFAULT 0,
+		progress INTEGER NOT NULL DEFAULT 0,
+		is_finished INTEGER NOT NULL DEFAULT 0,
+		remote_group TEXT NOT NULL DEFAULT '',
+		custom_group TEXT NOT NULL DEFAULT '',
+		is_pinned INTEGER NOT NULL DEFAULT 0,
+		sort_order INTEGER NOT NULL DEFAULT 0,
+		last_studied_at INTEGER NOT NULL DEFAULT 0,
+		course_json TEXT NOT NULL DEFAULT '',
+		updated_at INTEGER NOT NULL DEFAULT 0
+	);
+	INSERT INTO products(enid, category, kind, title, course_json) VALUES('legacy_c1', 'bauhinia', 'course', '历史已缓存课程', '{"intro":"保留目录"}');`)
+	if err != nil {
+		_ = rawSQL.Close()
+		t.Fatalf("seed legacy table: %v", err)
+	}
+	_ = rawSQL.Close()
+
+	d, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open migrated db: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	// entity_cache CRUD
+	if _, _, _, ok, err := d.GetEntityCache("ebook_detail", "eb_1"); err != nil || ok {
+		t.Fatalf("expected cache miss, got ok=%v err=%v", ok, err)
+	}
+	if err := d.PutEntityCache("ebook_detail", "eb_1", `{"title":"v1"}`, 0); err != nil {
+		t.Fatalf("PutEntityCache v1: %v", err)
+	}
+	payload, authState, updatedAt, ok, err := d.GetEntityCache("ebook_detail", "eb_1")
+	if err != nil || !ok || payload != `{"title":"v1"}` || authState != 0 || updatedAt <= 0 {
+		t.Fatalf("GetEntityCache v1 mismatch: payload=%q auth=%d ts=%d ok=%v err=%v", payload, authState, updatedAt, ok, err)
+	}
+	if err := d.PutEntityCache("ebook_detail", "eb_1", `{"title":"v2"}`, 1); err != nil {
+		t.Fatalf("PutEntityCache v2: %v", err)
+	}
+	payload, authState, _, ok, err = d.GetEntityCache("ebook_detail", "eb_1")
+	if err != nil || !ok || payload != `{"title":"v2"}` || authState != 1 {
+		t.Fatalf("GetEntityCache v2 mismatch: payload=%q auth=%d ok=%v err=%v", payload, authState, ok, err)
+	}
+
+	// 2. SyncProducts 对不在远程列表的条目只改 in_library=0，绝不 DELETE 掉 course_json 和元数据
+	if err := d.SyncProducts("bauhinia", []Product{
+		{Enid: "new_c2", Category: "bauhinia", Kind: "course", Title: "新同步课程"},
+	}); err != nil {
+		t.Fatalf("SyncProducts: %v", err)
+	}
+	inLib, err := d.ListProducts("bauhinia")
+	if err != nil || len(inLib) != 1 || inLib[0].Enid != "new_c2" {
+		t.Fatalf("ListProducts expected only new_c2 in library, got %+v err=%v", inLib, err)
+	}
+	preserved, err := d.GetProduct("legacy_c1")
+	if err != nil || preserved.Title != "历史已缓存课程" {
+		t.Fatalf("expected legacy_c1 preserved in products table, got %+v err=%v", preserved, err)
+	}
+	cjson, err := d.CourseJSON("legacy_c1")
+	if err != nil || cjson != `{"intro":"保留目录"}` {
+		t.Fatalf("expected course_json preserved, got %q err=%v", cjson, err)
+	}
+
+	// 3. SyncCourseArticles 绝不覆盖已有的 blocks_json / plain_text / detail_json / is_read / listen_position / local_audio_path
+	if err := d.SaveLessonContent(ArticleRow{
+		Kind:        "course",
+		Enid:        "les_cached",
+		ProductEnid: "new_c2",
+		Title:       "第一讲",
+		PlainText:   "已落盘正文",
+		DetailJSON:  `{"hasFullManuscript":true}`,
+	}, []Block{{Type: "paragraph", Text: "已落盘正文"}}); err != nil {
+		t.Fatalf("SaveLessonContent: %v", err)
+	}
+	readTrue := true
+	_ = d.SaveLessonProgress("course", "les_cached", 88.5, 300, &readTrue)
+	_ = d.SetLocalAudioPath("course", "les_cached", "/tmp/offline.mp3")
+
+	if err := d.SyncCourseArticles("new_c2", []ArticleRow{
+		{Kind: "course", Enid: "les_cached", ProductEnid: "new_c2", Title: "第一讲（更新标题）", OrderNum: 1, Duration: 300},
+		{Kind: "course", Enid: "les_uncached", ProductEnid: "new_c2", Title: "第二讲", OrderNum: 2, Duration: 400},
+	}); err != nil {
+		t.Fatalf("SyncCourseArticles: %v", err)
+	}
+	ar1, err := d.GetArticle("course", "les_cached")
+	if err != nil || !ar1.ToLesson().ContentCached || !ar1.IsRead || ar1.ListenPosition != 88.5 || ar1.LocalAudioPath != "/tmp/offline.mp3" || ar1.PlainText != "已落盘正文" {
+		t.Fatalf("SyncCourseArticles overwrote cached fields: %+v err=%v", ar1, err)
+	}
+	ar2, err := d.GetArticle("course", "les_uncached")
+	if err != nil || ar2.ToLesson().ContentCached {
+		t.Fatalf("expected uncached lesson ContentCached=false, got %+v err=%v", ar2.ToLesson(), err)
+	}
+
+	// 4. 听书摘要兜底块 ContentCached 必须为 false；完整文稿为 true；且支持 topic_encode_id <-> alias_id 双向命中
+	if err := d.UpsertCatalogProduct(Product{
+		Enid:     "topic_odob_1",
+		Category: "odob",
+		Kind:     "odob",
+		AliasID:  "alias_odob_1",
+		Title:    "自洽大脑",
+	}); err != nil {
+		t.Fatalf("UpsertCatalogProduct odob: %v", err)
+	}
+	if pByAlias, err := d.GetProductByEnidOrAlias("alias_odob_1"); err != nil || pByAlias.Enid != "topic_odob_1" {
+		t.Fatalf("GetProductByEnidOrAlias failed: %+v err=%v", pByAlias, err)
+	}
+	if err := d.SaveLessonContent(ArticleRow{
+		Kind:         "odob",
+		Enid:         "alias_odob_1",
+		ProductEnid:  "topic_odob_1",
+		AudioAliasID: "alias_odob_1",
+		Title:        "自洽大脑",
+		PlainText:    "公开导读摘要",
+		DetailJSON:   `{"isSummaryFallback":true}`,
+	}, []Block{{Type: "blockquote", Text: "公开导读摘要"}}); err != nil {
+		t.Fatalf("SaveLessonContent summary fallback: %v", err)
+	}
+	fbRow, err := d.GetOdobArticle("topic_odob_1")
+	if err != nil || fbRow.Enid != "alias_odob_1" || fbRow.ToLesson().ContentCached {
+		t.Fatalf("expected summary fallback ContentCached=false via topic id, got %+v err=%v", fbRow.ToLesson(), err)
+	}
+	if err := d.SaveLessonContent(ArticleRow{
+		Kind:         "odob",
+		Enid:         "alias_odob_1",
+		ProductEnid:  "topic_odob_1",
+		AudioAliasID: "alias_odob_1",
+		Title:        "自洽大脑",
+		PlainText:    "完整万字听书文稿正文",
+		DetailJSON:   `{"hasFullManuscript":true}`,
+	}, []Block{{Type: "paragraph", Text: "完整万字听书文稿正文"}}); err != nil {
+		t.Fatalf("SaveLessonContent full manuscript: %v", err)
+	}
+	fullByTopic, err := d.GetOdobArticle("topic_odob_1")
+	if err != nil || !fullByTopic.ToLesson().ContentCached {
+		t.Fatalf("expected full manuscript ContentCached=true via topic id, got %+v err=%v", fullByTopic.ToLesson(), err)
+	}
+	fullByAlias, err := d.GetOdobArticle("alias_odob_1")
+	if err != nil || fullByAlias.Enid != "alias_odob_1" || !fullByAlias.ToLesson().ContentCached {
+		t.Fatalf("expected full manuscript ContentCached=true via alias id, got %+v err=%v", fullByAlias.ToLesson(), err)
 	}
 }

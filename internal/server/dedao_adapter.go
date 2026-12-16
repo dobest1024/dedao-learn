@@ -175,7 +175,7 @@ func (b *DedaoBackend) LoginWithCookie(rawCookie string) (*UserInfo, error) {
 }
 
 func (b *DedaoBackend) verifyAndSaveCookies(opts dedao.CookieOptions, fallbackUID, fallbackName, fallbackAvatar string) (*UserInfo, error) {
-	cli := dedao.New(opts)
+	cli := b.newClient(opts)
 	u, err := cli.User()
 	if err != nil {
 		return nil, mapDedaoErr(err)
@@ -201,38 +201,6 @@ func (b *DedaoBackend) verifyAndSaveCookies(opts dedao.CookieOptions, fallbackUI
 		TodayStudyTime:  u.TodayStudyTime,
 		StudySerialDays: u.StudySerialDays,
 	}, nil
-}
-
-// LocalSessions 扫描本机可只读导入的 dedao-dl 会话摘要。
-func (b *DedaoBackend) LocalSessions() []LocalSessionInfo {
-	found := config.FindLocalSessions()
-	out := make([]LocalSessionInfo, 0, len(found))
-	for _, s := range found {
-		out = append(out, LocalSessionInfo{
-			UIDHazy: s.UIDHazy,
-			Name:    s.Name,
-			Avatar:  s.Avatar,
-			Source:  s.Source,
-		})
-	}
-	return out
-}
-
-// ImportLocalSession 只读导入本机已有会话并激活。
-func (b *DedaoBackend) ImportLocalSession(uidHazy string) (*UserInfo, error) {
-	opts, err := config.LoadLocalSessionCookies(uidHazy)
-	if err != nil {
-		return nil, &UpstreamError{Kind: "bad_request", Code: 400, Msg: "未找到指定的本机会话"}
-	}
-	var fbName, fbAvatar string
-	for _, s := range config.FindLocalSessions() {
-		if s.UIDHazy == uidHazy {
-			fbName = s.Name
-			fbAvatar = s.Avatar
-			break
-		}
-	}
-	return b.verifyAndSaveCookies(opts, uidHazy, fbName, fbAvatar)
 }
 
 // SwitchAccount 切换已保存的激活账号。
@@ -939,11 +907,15 @@ func (b *DedaoBackend) Lesson(kind, enid string) (*LessonBundle, error) {
 	}
 
 	lb := &LessonBundle{
-		Kind:      kind,
-		Enid:      enid,
-		IsFreeTry: isAllowed,
-		Blocks:    convertDedaoBlocks(lc.Blocks),
-		PlainText: lc.PlainText,
+		Kind:              kind,
+		Enid:              enid,
+		IsFreeTry:         isAllowed,
+		Blocks:            convertDedaoBlocks(lc.Blocks),
+		PlainText:         lc.PlainText,
+		Cover:             lc.Cover,
+		AudioAliasID:      lc.ResolvedAliasID,
+		HasFullManuscript: lc.HasFullManuscript,
+		IsSummaryFallback: lc.IsSummaryFallback,
 	}
 	if lc.Info != nil {
 		lb.ProductEnid = nz(lc.Info.ClassEnid, lc.Info.ClassInfo.Enid)
@@ -954,7 +926,7 @@ func (b *DedaoBackend) Lesson(kind, enid string) (*LessonBundle, error) {
 		lb.OrderNum = lc.Info.ArticleInfo.OrderNum
 		lb.PublishTime = normUnixSec(lc.Info.ArticleInfo.PublishTime)
 		lb.ChapterID = chapterKey(lc.Info.ArticleInfo.ChapterIDStr, lc.Info.ArticleInfo.ChapterID)
-		if len(lc.Info.ArticleInfo.AudioAliasIds) > 0 {
+		if lb.AudioAliasID == "" && len(lc.Info.ArticleInfo.AudioAliasIds) > 0 {
 			lb.AudioAliasID = lc.Info.ArticleInfo.AudioAliasIds[0]
 		}
 	}

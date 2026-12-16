@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS products (
     updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category, sort_order);
+CREATE INDEX IF NOT EXISTS idx_products_alias ON products(alias_id);
 
 CREATE TABLE IF NOT EXISTS articles (
     kind TEXT NOT NULL,
@@ -50,6 +51,7 @@ CREATE TABLE IF NOT EXISTS articles (
     PRIMARY KEY (kind, enid)
 );
 CREATE INDEX IF NOT EXISTS idx_articles_product ON articles(product_enid, seq);
+CREATE INDEX IF NOT EXISTS idx_articles_alias ON articles(audio_alias_id);
 
 CREATE TABLE IF NOT EXISTS elites (
     kind TEXT NOT NULL,
@@ -141,6 +143,16 @@ CREATE TABLE IF NOT EXISTS downloads (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (kind, enid)
 );
+
+CREATE TABLE IF NOT EXISTS entity_cache (
+    namespace TEXT NOT NULL,
+    cache_key TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    auth_state INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (namespace, cache_key)
+);
+CREATE INDEX IF NOT EXISTS idx_entity_cache_ns ON entity_cache(namespace, updated_at);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
     doc_type UNINDEXED,

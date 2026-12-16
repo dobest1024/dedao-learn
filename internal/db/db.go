@@ -69,6 +69,10 @@ func (d *DB) migrate() error {
 		`ALTER TABLE ebook_chunks ADD COLUMN next_idx INTEGER NOT NULL DEFAULT -1`,
 		`ALTER TABLE ebook_chunks ADD COLUMN is_end INTEGER NOT NULL DEFAULT -1`,
 		`CREATE INDEX IF NOT EXISTS idx_ebook_chunks_book_layout ON ebook_chunks(enid, layout)`,
+		`CREATE INDEX IF NOT EXISTS idx_products_alias ON products(alias_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_articles_alias ON articles(audio_alias_id)`,
+		`CREATE TABLE IF NOT EXISTS entity_cache (namespace TEXT NOT NULL, cache_key TEXT NOT NULL, payload TEXT NOT NULL, auth_state INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY (namespace, cache_key))`,
+		`CREATE INDEX IF NOT EXISTS idx_entity_cache_ns ON entity_cache(namespace, updated_at)`,
 	} {
 		if _, err := d.sql.ExecContext(ctx, alter); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 			return fmt.Errorf("%w: %s", err, alter)

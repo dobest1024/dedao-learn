@@ -106,26 +106,16 @@ func (f *fakeBackend) LoginWithCookie(raw string) (*UserInfo, error) {
 	return &u, nil
 }
 
-func (f *fakeBackend) LocalSessions() []LocalSessionInfo {
-	return []LocalSessionInfo{
-		{UIDHazy: "u_local", Name: "细品读者", Avatar: "", Source: "dedao-dl"},
-	}
-}
-
-func (f *fakeBackend) ImportLocalSession(uid string) (*UserInfo, error) {
+func (f *fakeBackend) SwitchAccount(uid string) (*UserInfo, error) {
 	f.mu.Lock()
 	u, ok := f.users[uid]
 	if !ok {
 		f.mu.Unlock()
-		return nil, &UpstreamError{Kind: "not_found", Code: 404, Msg: "未找到本机会话"}
+		return nil, &UpstreamError{Kind: "not_found", Code: 404, Msg: "目标账号不存在"}
 	}
 	f.activeUID = uid
 	f.mu.Unlock()
 	return &u, nil
-}
-
-func (f *fakeBackend) SwitchAccount(uid string) (*UserInfo, error) {
-	return f.ImportLocalSession(uid)
 }
 
 func (f *fakeBackend) Logout(_ string) error {
@@ -529,14 +519,18 @@ func TestEndToEndAPIWorkflow(t *testing.T) {
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
-	// 1. 导入本机会话登录
-	code, ls, _ := apiCall(t, ts.URL, http.MethodGet, "/api/auth/local-sessions", nil)
-	if code != 200 || len(ls["data"].([]any)) != 1 {
-		t.Fatalf("local-sessions: %d %+v", code, ls)
+	// 1. 验证已彻底移除本机外部账号导入接口，改由 Cookie 登录建立会话
+	code, _, _ := apiCall(t, ts.URL, http.MethodGet, "/api/auth/local-sessions", nil)
+	if code != 404 {
+		t.Fatalf("expected /api/auth/local-sessions 404 after removal, got %d", code)
 	}
-	code, imp, _ := apiCall(t, ts.URL, http.MethodPost, "/api/auth/import", map[string]any{"uidHazy": "u_local"})
+	code, _, _ = apiCall(t, ts.URL, http.MethodPost, "/api/auth/import", map[string]any{"uidHazy": "u_local"})
+	if code != 404 {
+		t.Fatalf("expected /api/auth/import 404 after removal, got %d", code)
+	}
+	code, imp, _ := apiCall(t, ts.URL, http.MethodPost, "/api/auth/cookie", map[string]any{"cookie": "GAT=fake_test_gat"})
 	if code != 200 || imp["data"].(map[string]any)["loggedIn"] != true {
-		t.Fatalf("import: %d %+v", code, imp)
+		t.Fatalf("cookie login: %d %+v", code, imp)
 	}
 
 	// 2. 书房同步 -> 课程详情 -> 打开单讲（触发落盘与 FTS 索引）

@@ -85,6 +85,7 @@ type ArticleInfo struct {
 	ArticleID       int          `json:"article_id"`
 	OriginArticleID int          `json:"origin_article_id"`
 	DdArticleID     int64        `json:"dd_article_id"`
+	DdArticleIDStr  string       `json:"dd_article_id_str,omitempty"`
 	DdArticleToken  string       `json:"dd_article_token"`
 	LikeNum         int          `json:"like_num"`
 	IsLike          bool         `json:"is_like"`
@@ -112,6 +113,7 @@ type rawArticleInfo struct {
 	ArticleID       int             `json:"article_id"`
 	OriginArticleID int             `json:"origin_article_id"`
 	DdArticleID     int64           `json:"dd_article_id"`
+	DdArticleIDStr  string          `json:"dd_article_id_str"`
 	DdArticleToken  string          `json:"dd_article_token"`
 	LikeNum         int             `json:"like_num"`
 	IsLike          bool            `json:"is_like"`
@@ -140,6 +142,7 @@ func (r rawArticleInfo) toArticleInfo() *ArticleInfo {
 		ArticleID:       r.ArticleID,
 		OriginArticleID: r.OriginArticleID,
 		DdArticleID:     r.DdArticleID,
+		DdArticleIDStr:  r.DdArticleIDStr,
 		DdArticleToken:  r.DdArticleToken,
 		LikeNum:         r.LikeNum,
 		IsLike:          r.IsLike,
@@ -184,12 +187,16 @@ type Block struct {
 
 // LessonContent 表示单讲完整内容（元信息、结构化 AST、Markdown、纯文本、音视频）。
 type LessonContent struct {
-	Info      *ArticleInfo `json:"info"`
-	Blocks    []Block      `json:"blocks"`
-	Markdown  string       `json:"markdown"`
-	PlainText string       `json:"plainText"`
-	Audio     *Audio       `json:"audio,omitempty"`
-	Video     *VideoSource `json:"video,omitempty"`
+	Info              *ArticleInfo `json:"info"`
+	Blocks            []Block      `json:"blocks"`
+	Markdown          string       `json:"markdown"`
+	PlainText         string       `json:"plainText"`
+	Audio             *Audio       `json:"audio,omitempty"`
+	Video             *VideoSource `json:"video,omitempty"`
+	HasFullManuscript bool         `json:"hasFullManuscript,omitempty"`
+	IsSummaryFallback bool         `json:"isSummaryFallback,omitempty"`
+	ResolvedAliasID   string       `json:"resolvedAliasId,omitempty"`
+	Cover             string       `json:"cover,omitempty"`
 }
 
 type rawArticleDetail struct {
@@ -276,9 +283,33 @@ func (c *Client) Lesson(aType int, enid string) (*LessonContent, error) {
 		}
 	}
 
-	token := firstNonEmpty(info.DdArticleToken, info.ArticleInfo.DdArticleToken)
+	token := strings.TrimSpace(firstNonEmpty(info.DdArticleToken, info.ArticleInfo.DdArticleToken))
 	var blocks []Block
 	var markdown, plainText, blockAudioAlias string
+	var hasFullManuscript, isSummaryFallback bool
+
+	applyDetailContent := func(rawContent string) error {
+		if strings.TrimSpace(rawContent) == "" {
+			return nil
+		}
+		parsedBlocks, md, pt, parseErr := ParseArticleContent(rawContent)
+		if parseErr != nil {
+			return &APIError{Kind: ErrKindBusiness, Msg: "解析文章 AST 失败", Err: parseErr}
+		}
+		if len(parsedBlocks) > 0 {
+			blocks = parsedBlocks
+			markdown = md
+			plainText = pt
+			hasFullManuscript = true
+			for _, b := range blocks {
+				if b.Type == "audio" && b.URL != "" {
+					blockAudioAlias = b.URL
+					break
+				}
+			}
+		}
+		return nil
+	}
 
 	if token != "" {
 		var detail rawArticleDetail
@@ -288,17 +319,45 @@ func (c *Client) Lesson(aType int, enid string) (*LessonContent, error) {
 			"is_new": "1",
 		}, &detail)
 		if err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(detail.Content) != "" {
-			var parseErr error
-			blocks, markdown, plainText, parseErr = ParseArticleContent(detail.Content)
-			if parseErr != nil {
-				return nil, &APIError{Kind: ErrKindBusiness, Msg: "解析文章 AST 失败", Err: parseErr}
+			if aType != 2 || odobFallback == nil {
+				return nil, err
 			}
-			for _, b := range blocks {
-				if b.Type == "audio" && b.URL != "" {
-					blockAudioAlias = b.URL
+		} else if pErr := applyDetailContent(detail.Content); pErr != nil {
+			return nil, pErr
+		}
+	}
+
+	// 若听书无 dd_article_token 但有 dd_article_id（来自 article/info 或 odob/audio/detail），兜底尝试 article_id_hazy + product_type=2 提取正文
+	if aType == 2 && !hasFullManuscript && token == "" {
+		var ddCandidates []string
+		seenDD := map[string]bool{}
+		addDD := func(v string) {
+			v = strings.TrimSpace(v)
+			if v == "" || v == "0" || seenDD[v] {
+				return
+			}
+			seenDD[v] = true
+			ddCandidates = append(ddCandidates, v)
+		}
+		addDD(info.DdArticleIDStr)
+		addDD(info.ArticleInfo.DdArticleIDStr)
+		if odobFallback != nil {
+			addDD(odobFallback.DdArticleID)
+		}
+		if info.DdArticleID > 0 {
+			addDD(strconv.FormatInt(info.DdArticleID, 10))
+		}
+		if info.ArticleInfo.DdArticleID > 0 {
+			addDD(strconv.FormatInt(info.ArticleInfo.DdArticleID, 10))
+		}
+		for _, ddID := range ddCandidates {
+			var detail rawArticleDetail
+			err := c.getJSON("/pc/ddarticle/v1/article/get/v2", map[string]string{
+				"article_id_hazy": ddID,
+				"product_type":    "2",
+			}, &detail)
+			if err == nil && strings.TrimSpace(detail.Content) != "" {
+				if pErr := applyDetailContent(detail.Content); pErr == nil && hasFullManuscript {
 					break
 				}
 			}
@@ -314,6 +373,9 @@ func (c *Client) Lesson(aType int, enid string) (*LessonContent, error) {
 		}
 		if odobFallback != nil {
 			blocks, markdown, plainText = buildOdobSummaryBlocks(odobFallback)
+			if len(blocks) > 0 {
+				isSummaryFallback = true
+			}
 		}
 	}
 	if blocks == nil {
@@ -321,50 +383,76 @@ func (c *Client) Lesson(aType int, enid string) (*LessonContent, error) {
 	}
 
 	audio := c.resolveLessonAudio(aType, queryID, info, blockAudioAlias)
-	if aType == 2 && odobFallback != nil {
-		if info.ArticleTitle == "" && info.ArticleInfo.Title == "" {
-			info.ArticleTitle = odobFallback.Title
-		}
-		if info.ClassInfo.LecturerName == "" && odobFallback.Author != "" {
-			info.ClassInfo.LecturerName = odobFallback.Author
-		}
-		if info.ClassEnid == "" && odobFallback.Enid != "" {
-			info.ClassEnid = odobFallback.Enid
-		}
-		if audio == nil {
-			audio = &Audio{
-				AliasID:    firstNonEmpty(odobFallback.AliasID, queryID),
-				Title:      odobFallback.Title,
-				MP3PlayURL: odobFallback.MP3PlayURL,
-				Duration:   odobFallback.Duration,
-				Icon:       odobFallback.Cover,
-				Summary:    odobFallback.Summary,
-				ReaderName: odobFallback.Author,
+	var cover string
+	var resolvedAliasID string
+	if aType == 2 {
+		if odobFallback != nil {
+			cover = odobFallback.Cover
+			resolvedAliasID = odobFallback.AliasID
+			if info.ArticleTitle == "" && info.ArticleInfo.Title == "" {
+				info.ArticleTitle = odobFallback.Title
 			}
+			if info.ClassInfo.LecturerName == "" && odobFallback.Author != "" {
+				info.ClassInfo.LecturerName = odobFallback.Author
+			}
+			if info.ClassEnid == "" && odobFallback.Enid != "" {
+				info.ClassEnid = odobFallback.Enid
+			}
+			if audio == nil {
+				audio = &Audio{
+					AliasID:    firstNonEmpty(odobFallback.AliasID, queryID),
+					Title:      odobFallback.Title,
+					MP3PlayURL: odobFallback.MP3PlayURL,
+					Duration:   odobFallback.Duration,
+					Icon:       odobFallback.Cover,
+					Summary:    odobFallback.Summary,
+					ReaderName: odobFallback.Author,
+				}
+			} else {
+				if audio.MP3PlayURL == "" && odobFallback.MP3PlayURL != "" {
+					audio.MP3PlayURL = odobFallback.MP3PlayURL
+				}
+				if audio.Duration <= 0 && odobFallback.Duration > 0 {
+					audio.Duration = odobFallback.Duration
+				}
+				if audio.Title == "" && odobFallback.Title != "" {
+					audio.Title = odobFallback.Title
+				}
+				if audio.ReaderName == "" && odobFallback.Author != "" {
+					audio.ReaderName = odobFallback.Author
+				}
+				if audio.Icon == "" && odobFallback.Cover != "" {
+					audio.Icon = odobFallback.Cover
+				}
+			}
+		}
+		if resolvedAliasID == "" && audio != nil && audio.AliasID != "" {
+			resolvedAliasID = audio.AliasID
+		}
+		if resolvedAliasID == "" {
+			resolvedAliasID = queryID
+		}
+	}
+	if cover == "" {
+		if audio != nil && audio.Icon != "" {
+			cover = audio.Icon
 		} else {
-			if audio.MP3PlayURL == "" && odobFallback.MP3PlayURL != "" {
-				audio.MP3PlayURL = odobFallback.MP3PlayURL
-			}
-			if audio.Duration <= 0 && odobFallback.Duration > 0 {
-				audio.Duration = odobFallback.Duration
-			}
-			if audio.Title == "" && odobFallback.Title != "" {
-				audio.Title = odobFallback.Title
-			}
-			if audio.ReaderName == "" && odobFallback.Author != "" {
-				audio.ReaderName = odobFallback.Author
-			}
+			cover = firstNonEmpty(info.ShareImage, info.ArticleInfo.Logo, info.ClassInfo.IndexImg)
 		}
 	}
 	video := c.resolveLessonVideo(info)
 
 	return &LessonContent{
-		Info:      info,
-		Blocks:    blocks,
-		Markdown:  markdown,
-		PlainText: plainText,
-		Audio:     audio,
-		Video:     video,
+		Info:              info,
+		Blocks:            blocks,
+		Markdown:          markdown,
+		PlainText:         plainText,
+		Audio:             audio,
+		Video:             video,
+		HasFullManuscript: hasFullManuscript,
+		IsSummaryFallback: isSummaryFallback,
+		ResolvedAliasID:   resolvedAliasID,
+		Cover:             cover,
 	}, nil
 }
 

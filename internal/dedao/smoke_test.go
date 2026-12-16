@@ -30,54 +30,28 @@ func TestSmokeRealAccountReadOnly(t *testing.T) {
 	}
 	t.Logf("live_qr_flow_ok: qr_image_nonempty=%v status=%d", qr.QRImage != "", qrStatus)
 
-	// 1. 只读读取本机 dedao-dl 会话（优先当前激活账号 LoadLocalSessionCookies("")）
-	sessions := config.FindLocalSessions()
-	t.Logf("local_sessions_found=%d", len(sessions))
-
+	// 1. 只读读取当前数据目录下的 session.json 会话（若存在）
 	var cli *dedao.Client
 	var user *dedao.User
 
-	if activeCookies, err := config.LoadLocalSessionCookies(""); err == nil {
-		cand := dedao.New(activeCookies)
-		if u, uErr := cand.User(); uErr == nil && u != nil && u.UIDHazy != "" {
-			cli = cand
-			user = u
-			persistSmokeSession(t, u, activeCookies)
-		} else {
-			var ae *dedao.APIError
-			if errors.As(uErr, &ae) {
-				t.Logf("active_local_session_unauthorized: kind=%s code=%d msg=%q", ae.Kind, ae.Code, ae.Msg)
-			}
-		}
-	}
-
-	if cli == nil {
-		for idx, sess := range sessions {
-			cookies, err := config.LoadLocalSessionCookies(sess.UIDHazy)
-			if err != nil {
-				continue
-			}
-			cand := dedao.New(cookies)
-			u, uErr := cand.User()
-			if uErr != nil {
-				var ae *dedao.APIError
-				if errors.As(uErr, &ae) {
-					t.Logf("candidate[%d] auth_check: kind=%s code=%d msg=%q", idx, ae.Kind, ae.Code, ae.Msg)
-				}
-				continue
-			}
-			if u != nil && u.UIDHazy != "" {
+	if store, sErr := config.OpenSession(config.DataDir()); sErr == nil {
+		if act := store.Active(); act != nil && !act.Cookies.IsEmpty() {
+			cand := dedao.New(act.Cookies)
+			if u, uErr := cand.User(); uErr == nil && u != nil && u.UIDHazy != "" {
 				cli = cand
 				user = u
-				persistSmokeSession(t, u, cookies)
-				break
+			} else {
+				var ae *dedao.APIError
+				if errors.As(uErr, &ae) {
+					t.Logf("active_session_unauthorized: kind=%s code=%d msg=%q", ae.Kind, ae.Code, ae.Msg)
+				}
 			}
 		}
 	}
 
-	// 若本机所有历史会话均已在服务端失效（HTTP 401），仍以匿名客户端对真实线上公开课程执行完整只读链路核验
+	// 若未配置有效登录会话，以匿名客户端对真实线上公开课程执行完整只读链路核验
 	if cli == nil || user == nil {
-		t.Logf("notice: 本机全部 dedao-dl 历史会话均已返回 401（过期或异地登录失效），切换公开免费专栏继续核验真实线上接口结构")
+		t.Logf("notice: 当前数据目录无有效已登录会话，切换公开免费专栏继续核验真实线上接口结构")
 		runPublicCourseSmoke(t, dedao.New(dedao.CookieOptions{}), publicFreeCourseEnid)
 		return
 	}
@@ -181,22 +155,6 @@ func TestSmokeRealAccountReadOnly(t *testing.T) {
 				}
 			}
 		}
-	}
-}
-
-func persistSmokeSession(t *testing.T, u *dedao.User, cookies dedao.CookieOptions) {
-	t.Helper()
-	store, err := config.OpenSession(config.DataDir())
-	if err != nil {
-		t.Fatalf("OpenSession in temp DataDir: %v", err)
-	}
-	if err := store.Upsert(config.Account{
-		UIDHazy: u.UIDHazy,
-		Name:    u.Nickname,
-		Avatar:  u.Avatar,
-		Cookies: cookies,
-	}, true); err != nil {
-		t.Fatalf("store.Upsert: %v", err)
 	}
 }
 

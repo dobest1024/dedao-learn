@@ -48,22 +48,26 @@ type Config struct {
 
 // Server 封装全部 HTTP/SSE 路由与本地状态。
 type Server struct {
-	cfg         Config
-	db          *db.DB
-	ownDB       bool
-	backend     Backend
-	imgCache    *cache.ImageCache
-	downloader  *cache.Downloader
-	prefetch    *ebookPrefetchManager
-	aiSvc       *ai.Service
-	proxyClient *http.Client
-	handler     http.Handler
+	cfg            Config
+	db             *db.DB
+	ownDB          bool
+	backend        Backend
+	imgCache       *cache.ImageCache
+	downloader     *cache.Downloader
+	prefetch       *ebookPrefetchManager
+	coursePrefetch *coursePrefetchManager
+	aiSvc          *ai.Service
+	proxyClient    *http.Client
+	handler        http.Handler
 
 	qrMu       sync.Mutex
 	qrSessions map[string]qrEntry
 
 	statsHealMu    sync.Mutex
 	statsHealTried map[string]time.Time
+
+	lessonUpgradeMu    sync.Mutex
+	lessonUpgradeTried map[string]time.Time
 }
 
 type qrEntry struct {
@@ -78,11 +82,14 @@ type cachedCourseDetail struct {
 }
 
 type cachedLessonDetail struct {
-	ProductEnid  string     `json:"productEnid"`
-	ProductTitle string     `json:"productTitle"`
-	Author       string     `json:"author"`
-	Audio        *AudioMeta `json:"audio,omitempty"`
-	Video        *VideoMeta `json:"video,omitempty"`
+	ProductEnid       string     `json:"productEnid"`
+	ProductTitle      string     `json:"productTitle"`
+	Author            string     `json:"author"`
+	Audio             *AudioMeta `json:"audio,omitempty"`
+	Video             *VideoMeta `json:"video,omitempty"`
+	HasFullManuscript bool       `json:"hasFullManuscript,omitempty"`
+	IsSummaryFallback bool       `json:"isSummaryFallback,omitempty"`
+	CachedAuthed      bool       `json:"cachedAuthed,omitempty"`
 }
 
 // New 创建并初始化 Server。
@@ -130,26 +137,31 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	s := &Server{
-		cfg:            cfg,
-		db:             d,
-		ownDB:          ownDB,
-		backend:        cfg.Backend,
-		imgCache:       ic,
-		downloader:     dl,
-		prefetch:       newEbookPrefetchManager(),
-		aiSvc:          ai.New(d, cfg.AIHTTP),
-		proxyClient:    newSafeProxyClient(cfg.AllowLoopbackUpstreamForTest),
-		qrSessions:     map[string]qrEntry{},
-		statsHealTried: map[string]time.Time{},
+		cfg:                cfg,
+		db:                 d,
+		ownDB:              ownDB,
+		backend:            cfg.Backend,
+		imgCache:           ic,
+		downloader:         dl,
+		prefetch:           newEbookPrefetchManager(),
+		coursePrefetch:     newCoursePrefetchManager(),
+		aiSvc:              ai.New(d, cfg.AIHTTP),
+		proxyClient:        newSafeProxyClient(cfg.AllowLoopbackUpstreamForTest),
+		qrSessions:         map[string]qrEntry{},
+		statsHealTried:     map[string]time.Time{},
+		lessonUpgradeTried: map[string]time.Time{},
 	}
 	s.handler = s.withSecurity(s.buildMux())
 	return s, nil
 }
 
-// Close 释放后台电子书预取、离线下载队列与数据库连接。
+// Close 释放后台电子书预取、课程文稿预取、离线下载队列与数据库连接。
 func (s *Server) Close() error {
 	if s.prefetch != nil {
 		s.prefetch.Close()
+	}
+	if s.coursePrefetch != nil {
+		s.coursePrefetch.Close()
 	}
 	if s.downloader != nil {
 		s.downloader.Close()
@@ -184,8 +196,6 @@ func (s *Server) buildMux() http.Handler {
 	mux.HandleFunc("POST /api/auth/qrcode", s.handleCreateQR)
 	mux.HandleFunc("GET /api/auth/qrcode/{id}", s.handlePollQR)
 	mux.HandleFunc("POST /api/auth/cookie", s.handleLoginCookie)
-	mux.HandleFunc("GET /api/auth/local-sessions", s.handleLocalSessions)
-	mux.HandleFunc("POST /api/auth/import", s.handleImportSession)
 	mux.HandleFunc("POST /api/auth/switch", s.handleSwitchAccount)
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 
@@ -202,6 +212,9 @@ func (s *Server) buildMux() http.Handler {
 
 	// 课程与单讲
 	mux.HandleFunc("GET /api/course/{enid}", s.handleCourse)
+	mux.HandleFunc("POST /api/course/{enid}/prefetch", s.handleStartCoursePrefetch)
+	mux.HandleFunc("GET /api/course/{enid}/prefetch", s.handleGetCoursePrefetch)
+	mux.HandleFunc("DELETE /api/course/{enid}/prefetch", s.handleStopCoursePrefetch)
 	mux.HandleFunc("GET /api/lesson/{kind}/{enid}", s.handleLesson)
 	mux.HandleFunc("GET /api/lesson/{kind}/{enid}/comments", s.handleComments)
 	mux.HandleFunc("POST /api/lesson/{kind}/{enid}/progress", s.handleSaveProgress)
@@ -343,6 +356,31 @@ func validCourseKind(k string) bool {
 
 func validCategory(c string) bool {
 	return c == "bauhinia" || c == "odob" || c == "ebook"
+}
+
+func isRefreshQuery(r *http.Request) bool {
+	v := strings.TrimSpace(r.URL.Query().Get("refresh"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func (s *Server) authStateInt() int {
+	if s.backend != nil && s.backend.LoggedIn() {
+		return 1
+	}
+	return 0
+}
+
+// activeUID 返回当前已登录激活账号的 uidHazy（纯内存会话读取，0 次网络请求；未登录返回 ""）。
+func (s *Server) activeUID() string {
+	if s.backend == nil || !s.backend.LoggedIn() {
+		return ""
+	}
+	for _, a := range s.backend.Accounts() {
+		if a.Active && strings.TrimSpace(a.UIDHazy) != "" {
+			return strings.TrimSpace(a.UIDHazy)
+		}
+	}
+	return "__authed__"
 }
 
 // ───────────────────────── 应用与认证 ─────────────────────────
@@ -494,38 +532,6 @@ func (s *Server) handleLoginCookie(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"loggedIn": true, "user": u})
 }
 
-func (s *Server) handleLocalSessions(w http.ResponseWriter, _ *http.Request) {
-	if s.backend == nil {
-		writeOK(w, []LocalSessionInfo{})
-		return
-	}
-	list := s.backend.LocalSessions()
-	if list == nil {
-		list = []LocalSessionInfo{}
-	}
-	writeOK(w, list)
-}
-
-func (s *Server) handleImportSession(w http.ResponseWriter, r *http.Request) {
-	if s.backend == nil {
-		writeErr(w, http.StatusInternalServerError, "internal", "得到服务未就绪")
-		return
-	}
-	var req struct {
-		UIDHazy string `json:"uidHazy"`
-	}
-	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.UIDHazy) == "" {
-		writeErr(w, http.StatusBadRequest, "bad_request", "请指定要导入的账号 uidHazy")
-		return
-	}
-	u, err := s.backend.ImportLocalSession(strings.TrimSpace(req.UIDHazy))
-	if err != nil {
-		s.writeBackendErr(w, err)
-		return
-	}
-	writeOK(w, map[string]any{"loggedIn": true, "user": u})
-}
-
 func (s *Server) handleSwitchAccount(w http.ResponseWriter, r *http.Request) {
 	if s.backend == nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "得到服务未就绪")
@@ -569,14 +575,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 // ───────────────────────── 书房 ─────────────────────────
 
-func (s *Server) handleLibraryCounts(w http.ResponseWriter, _ *http.Request) {
-	if s.backend != nil && s.backend.LoggedIn() {
-		if cats, err := s.backend.Categories(); err == nil && len(cats) > 0 {
-			writeOK(w, cats)
-			return
-		}
-	}
-	// 本地数据库兜底统计
+func (s *Server) localLibraryCounts() []CategoryCount {
 	defs := []struct{ cat, name string }{
 		{"bauhinia", "课程"},
 		{"odob", "听书"},
@@ -586,6 +585,73 @@ func (s *Server) handleLibraryCounts(w http.ResponseWriter, _ *http.Request) {
 	for _, d := range defs {
 		list, _ := s.db.ListProducts(d.cat)
 		out = append(out, CategoryCount{Category: d.cat, Name: d.name, Count: len(list)})
+	}
+	return out
+}
+
+func (s *Server) updateLibraryCountsCacheCategory(uid, cat string, count int) {
+	var cats []CategoryCount
+	if payload, _, _, ok, err := s.db.GetEntityCache("library_counts", uid); err == nil && ok && payload != "" {
+		_ = json.Unmarshal([]byte(payload), &cats)
+	}
+	if len(cats) == 0 {
+		cats = s.localLibraryCounts()
+	}
+	matched := false
+	for i := range cats {
+		if cats[i].Category == cat {
+			cats[i].Count = count
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		name := cat
+		switch cat {
+		case "bauhinia":
+			name = "课程"
+		case "odob":
+			name = "听书"
+		case "ebook":
+			name = "电子书"
+		}
+		cats = append(cats, CategoryCount{Category: cat, Name: name, Count: count})
+	}
+	if raw, err := json.Marshal(cats); err == nil {
+		_ = s.db.PutEntityCache("library_counts", uid, string(raw), s.authStateInt())
+	}
+}
+
+func (s *Server) handleLibraryCounts(w http.ResponseWriter, r *http.Request) {
+	refresh := isRefreshQuery(r)
+	uid := s.activeUID()
+
+	if !refresh {
+		if payload, _, _, ok, err := s.db.GetEntityCache("library_counts", uid); err == nil && ok && payload != "" {
+			var cached []CategoryCount
+			if json.Unmarshal([]byte(payload), &cached) == nil && len(cached) > 0 {
+				writeOK(w, cached)
+				return
+			}
+		}
+	}
+
+	if s.backend != nil && s.backend.LoggedIn() {
+		if cats, err := s.backend.Categories(); err == nil && len(cats) > 0 {
+			if raw, mErr := json.Marshal(cats); mErr == nil {
+				_ = s.db.PutEntityCache("library_counts", uid, string(raw), 1)
+			}
+			writeOK(w, cats)
+			return
+		}
+	}
+
+	// 本地数据库兜底统计（匿名状态下同步写入 entity_cache("", ...) 供后续 0ms 命中）
+	out := s.localLibraryCounts()
+	if uid == "" {
+		if raw, mErr := json.Marshal(out); mErr == nil {
+			_ = s.db.PutEntityCache("library_counts", "", string(raw), 0)
+		}
 	}
 	writeOK(w, out)
 }
@@ -599,7 +665,7 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "无效的书房分类")
 		return
 	}
-	refresh := r.URL.Query().Get("refresh") == "1"
+	refresh := isRefreshQuery(r)
 
 	local, err := s.db.ListProducts(cat)
 	if err != nil {
@@ -632,6 +698,9 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "internal", "读取已购列表失败")
 			return
+		}
+		if refresh {
+			s.updateLibraryCountsCacheCategory(s.activeUID(), cat, len(local))
 		}
 	}
 	writeOK(w, local)
@@ -667,6 +736,8 @@ type recentLessonRef struct {
 type recentItemDTO struct {
 	Enid          string           `json:"enid"`
 	Category      string           `json:"category"`
+	Kind          string           `json:"kind,omitempty"`
+	AliasID       string           `json:"aliasId,omitempty"`
 	Title         string           `json:"title"`
 	Cover         string           `json:"cover"`
 	LastStudiedAt int64            `json:"lastStudiedAt"`
@@ -674,13 +745,66 @@ type recentItemDTO struct {
 	Progress      int              `json:"progress"`
 }
 
-func (s *Server) handleRecent(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleRecent(w http.ResponseWriter, r *http.Request) {
+	refresh := isRefreshQuery(r)
+	uid := s.activeUID()
+
+	var remote []RecentEntry
+	if s.backend != nil && s.backend.LoggedIn() {
+		hitCache := false
+		if !refresh {
+			if payload, _, _, ok, err := s.db.GetEntityCache("recent", uid); err == nil && ok {
+				if payload == "" || json.Unmarshal([]byte(payload), &remote) == nil {
+					hitCache = true
+				}
+			}
+		}
+		if !hitCache {
+			if fetched, err := s.backend.Recent(); err == nil {
+				if fetched == nil {
+					fetched = []RecentEntry{}
+				}
+				remote = fetched
+				if raw, mErr := json.Marshal(remote); mErr == nil {
+					_ = s.db.PutEntityCache("recent", uid, string(raw), 1)
+				}
+				toPersist := make([]db.Product, 0, len(remote))
+				for _, re := range remote {
+					if re.Enid == "" || !validCategory(re.Category) || strings.TrimSpace(re.Title) == "" {
+						continue
+					}
+					explicitKind := ""
+					switch re.Category {
+					case "ebook":
+						explicitKind = "ebook"
+					case "bauhinia":
+						explicitKind = "course"
+					}
+					toPersist = append(toPersist, db.Product{
+						Enid:          re.Enid,
+						Category:      re.Category,
+						Kind:          explicitKind,
+						Title:         strings.TrimSpace(re.Title),
+						Cover:         strings.TrimSpace(re.Cover),
+						Progress:      re.Progress,
+						LastStudiedAt: re.LastStudiedAt,
+					})
+				}
+				if len(toPersist) > 0 {
+					_ = s.db.BatchUpsertCatalogProducts(toPersist)
+				}
+			}
+		}
+	}
+
 	merged := map[string]*recentItemDTO{}
-	local, _ := s.db.RecentProducts(40)
+	local, _ := s.db.RecentProducts(30)
 	for _, p := range local {
 		it := &recentItemDTO{
 			Enid:          p.Enid,
 			Category:      p.Category,
+			Kind:          p.Kind,
+			AliasID:       p.AliasID,
 			Title:         p.Title,
 			Cover:         p.Cover,
 			LastStudiedAt: p.LastStudiedAt,
@@ -691,39 +815,50 @@ func (s *Server) handleRecent(w http.ResponseWriter, _ *http.Request) {
 		}
 		merged[p.Enid] = it
 	}
-	if s.backend != nil && s.backend.LoggedIn() {
-		if remote, err := s.backend.Recent(); err == nil {
-			for _, r := range remote {
-				if r.Enid == "" || !validCategory(r.Category) {
-					continue
+
+	for _, re := range remote {
+		if re.Enid == "" || !validCategory(re.Category) {
+			continue
+		}
+		if cur, ok := merged[re.Enid]; ok {
+			if re.LastStudiedAt > cur.LastStudiedAt {
+				cur.LastStudiedAt = re.LastStudiedAt
+			}
+			if re.Progress > cur.Progress {
+				cur.Progress = re.Progress
+			}
+			if cur.Cover == "" {
+				cur.Cover = re.Cover
+			}
+			if cur.Title == "" {
+				cur.Title = re.Title
+			}
+		} else {
+			it := &recentItemDTO{
+				Enid:          re.Enid,
+				Category:      re.Category,
+				Title:         re.Title,
+				Cover:         re.Cover,
+				LastStudiedAt: re.LastStudiedAt,
+				Progress:      re.Progress,
+			}
+			if p, pErr := s.db.GetProduct(re.Enid); pErr == nil {
+				it.Kind = p.Kind
+				it.AliasID = p.AliasID
+				if it.Cover == "" {
+					it.Cover = p.Cover
 				}
-				if cur, ok := merged[r.Enid]; ok {
-					if r.LastStudiedAt > cur.LastStudiedAt {
-						cur.LastStudiedAt = r.LastStudiedAt
-					}
-					if r.Progress > cur.Progress {
-						cur.Progress = r.Progress
-					}
-					if cur.Cover == "" {
-						cur.Cover = r.Cover
-					}
-				} else {
-					it := &recentItemDTO{
-						Enid:          r.Enid,
-						Category:      r.Category,
-						Title:         r.Title,
-						Cover:         r.Cover,
-						LastStudiedAt: r.LastStudiedAt,
-						Progress:      r.Progress,
-					}
-					if le, lt, ok := s.db.LastLessonForProduct(r.Enid); ok {
-						it.LastLesson = &recentLessonRef{Enid: le, Title: lt}
-					}
-					merged[r.Enid] = it
+				if it.Title == "" {
+					it.Title = p.Title
 				}
 			}
+			if le, lt, ok := s.db.LastLessonForProduct(re.Enid); ok {
+				it.LastLesson = &recentLessonRef{Enid: le, Title: lt}
+			}
+			merged[re.Enid] = it
 		}
 	}
+
 	out := make([]recentItemDTO, 0, len(merged))
 	for _, v := range merged {
 		out = append(out, *v)
@@ -749,6 +884,8 @@ func parseCatalogQuery(r *http.Request) CatalogQuery {
 	pageSize, _ := strconv.Atoi(q.Get("pageSize"))
 	if pageSize <= 0 {
 		pageSize = 18
+	} else if pageSize > 50 {
+		pageSize = 50
 	}
 	return CatalogQuery{
 		ProductType:  strings.TrimSpace(q.Get("productType")),
@@ -763,12 +900,118 @@ func parseCatalogQuery(r *http.Request) CatalogQuery {
 	}
 }
 
+func normalizeCatalogFilterCacheKey(q CatalogQuery) string {
+	pt := nz(strings.TrimSpace(q.ProductType), "0")
+	cls := nz(strings.TrimSpace(q.ClassfcName), "全部分类")
+	sortBy := strings.ToUpper(strings.TrimSpace(q.Sort))
+	if sortBy != "NEW" && sortBy != "HOT" {
+		sortBy = "HOT"
+	}
+	return fmt.Sprintf("pt=%s&nav=%s&lbl=%s&cls=%s&nt=%d&sort=%s",
+		url.QueryEscape(pt),
+		url.QueryEscape(strings.TrimSpace(q.NavigationID)),
+		url.QueryEscape(strings.TrimSpace(q.LabelID)),
+		url.QueryEscape(cls),
+		q.NavType,
+		sortBy,
+	)
+}
+
+func normalizeCatalogProductsCacheKey(q CatalogQuery) string {
+	return fmt.Sprintf("%s&p=%d&ps=%d&rid=%s",
+		normalizeCatalogFilterCacheKey(q),
+		q.Page,
+		q.PageSize,
+		url.QueryEscape(strings.TrimSpace(q.RequestID)),
+	)
+}
+
+func catalogCategoryForKind(kind string) string {
+	switch kind {
+	case "ebook":
+		return "ebook"
+	case "odob", "odobGroup":
+		return "odob"
+	default:
+		return "bauhinia"
+	}
+}
+
+func (s *Server) persistCatalogItems(items []CatalogItem) {
+	if len(items) == 0 {
+		return
+	}
+	prods := make([]db.Product, 0, len(items))
+	for _, it := range items {
+		enid := strings.TrimSpace(it.Enid)
+		title := strings.TrimSpace(it.Title)
+		if enid == "" || title == "" {
+			continue
+		}
+		kind := nz(strings.TrimSpace(it.Kind), "course")
+		total := it.EpisodeCount
+		if kind == "odob" && total <= 0 {
+			total = 1
+		}
+		prods = append(prods, db.Product{
+			Enid:         enid,
+			Category:     catalogCategoryForKind(kind),
+			Kind:         kind,
+			AliasID:      strings.TrimSpace(it.AliasID),
+			Title:        title,
+			Author:       strings.TrimSpace(it.Author),
+			Intro:        strings.TrimSpace(it.Intro),
+			Cover:        strings.TrimSpace(it.Cover),
+			TotalCount:   total,
+			PublishCount: total,
+		})
+	}
+	if len(prods) > 0 {
+		_ = s.db.BatchUpsertCatalogProducts(prods)
+	}
+}
+
+func (s *Server) overlayCatalogInShelf(list []CatalogItem) {
+	if len(list) == 0 {
+		return
+	}
+	shelf := s.db.LibraryEnidSet()
+	for i := range list {
+		if list[i].IsBuy || shelf[list[i].Enid] || (list[i].AliasID != "" && shelf[list[i].AliasID]) {
+			list[i].InShelf = true
+		}
+	}
+}
+
 func (s *Server) handleCatalogFilter(w http.ResponseWriter, r *http.Request) {
+	q := parseCatalogQuery(r)
+	cacheKey := normalizeCatalogFilterCacheKey(q)
+	refresh := isRefreshQuery(r)
+
+	if !refresh {
+		if payload, _, _, ok, err := s.db.GetEntityCache("catalog_filter", cacheKey); err == nil && ok && payload != "" {
+			var cached CatalogFilter
+			if json.Unmarshal([]byte(payload), &cached) == nil {
+				if cached.ProductTypes == nil {
+					cached.ProductTypes = []CatalogOption{}
+				}
+				if cached.Navigations == nil {
+					cached.Navigations = []CatalogOption{}
+				}
+				if cached.Sorts == nil {
+					cached.Sorts = []CatalogOption{}
+				}
+				writeOK(w, &cached)
+				return
+			}
+		}
+	}
+
 	if s.backend == nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "得到服务未就绪")
 		return
 	}
-	res, err := s.backend.CatalogFilter(parseCatalogQuery(r))
+	res, err := s.backend.CatalogFilter(q)
 	if err != nil {
 		s.writeBackendErr(w, err)
 		return
@@ -782,15 +1025,36 @@ func (s *Server) handleCatalogFilter(w http.ResponseWriter, r *http.Request) {
 	if res.Sorts == nil {
 		res.Sorts = []CatalogOption{}
 	}
+	if raw, mErr := json.Marshal(res); mErr == nil {
+		_ = s.db.PutEntityCache("catalog_filter", cacheKey, string(raw), s.authStateInt())
+	}
 	writeOK(w, res)
 }
 
 func (s *Server) handleCatalogProducts(w http.ResponseWriter, r *http.Request) {
+	q := parseCatalogQuery(r)
+	cacheKey := normalizeCatalogProductsCacheKey(q)
+	refresh := isRefreshQuery(r)
+
+	if !refresh {
+		if payload, _, _, ok, err := s.db.GetEntityCache("catalog_products", cacheKey); err == nil && ok && payload != "" {
+			var cached CatalogPage
+			if json.Unmarshal([]byte(payload), &cached) == nil {
+				if cached.List == nil {
+					cached.List = []CatalogItem{}
+				}
+				s.overlayCatalogInShelf(cached.List)
+				writeOK(w, &cached)
+				return
+			}
+		}
+	}
+
 	if s.backend == nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "得到服务未就绪")
 		return
 	}
-	page, err := s.backend.CatalogProducts(parseCatalogQuery(r))
+	page, err := s.backend.CatalogProducts(q)
 	if err != nil {
 		s.writeBackendErr(w, err)
 		return
@@ -798,21 +1062,43 @@ func (s *Server) handleCatalogProducts(w http.ResponseWriter, r *http.Request) {
 	if page.List == nil {
 		page.List = []CatalogItem{}
 	}
-	shelf := s.db.LibraryEnidSet()
-	for i := range page.List {
-		if shelf[page.List[i].Enid] || (page.List[i].AliasID != "" && shelf[page.List[i].AliasID]) {
-			page.List[i].InShelf = true
-		}
+	s.persistCatalogItems(page.List)
+	if raw, mErr := json.Marshal(page); mErr == nil {
+		_ = s.db.PutEntityCache("catalog_products", cacheKey, string(raw), s.authStateInt())
 	}
+	s.overlayCatalogInShelf(page.List)
 	writeOK(w, page)
 }
 
 func (s *Server) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
+	kw := strings.TrimSpace(r.URL.Query().Get("q"))
+	cacheKey := "__hot__"
+	if kw != "" {
+		cacheKey = "q:" + kw
+	}
+	refresh := isRefreshQuery(r)
+
+	if !refresh {
+		if payload, _, _, ok, err := s.db.GetEntityCache("catalog_search", cacheKey); err == nil && ok && payload != "" {
+			var cached CatalogSearchResult
+			if json.Unmarshal([]byte(payload), &cached) == nil {
+				if cached.Hot == nil {
+					cached.Hot = []string{}
+				}
+				if cached.List == nil {
+					cached.List = []CatalogItem{}
+				}
+				s.overlayCatalogInShelf(cached.List)
+				writeOK(w, &cached)
+				return
+			}
+		}
+	}
+
 	if s.backend == nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "得到服务未就绪")
 		return
 	}
-	kw := strings.TrimSpace(r.URL.Query().Get("q"))
 	res, err := s.backend.CatalogSearch(kw)
 	if err != nil {
 		s.writeBackendErr(w, err)
@@ -824,14 +1110,11 @@ func (s *Server) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 	if res.List == nil {
 		res.List = []CatalogItem{}
 	}
-	if len(res.List) > 0 {
-		shelf := s.db.LibraryEnidSet()
-		for i := range res.List {
-			if shelf[res.List[i].Enid] || (res.List[i].AliasID != "" && shelf[res.List[i].AliasID]) {
-				res.List[i].InShelf = true
-			}
-		}
+	s.persistCatalogItems(res.List)
+	if raw, mErr := json.Marshal(res); mErr == nil {
+		_ = s.db.PutEntityCache("catalog_search", cacheKey, string(raw), s.authStateInt())
 	}
+	s.overlayCatalogInShelf(res.List)
 	writeOK(w, res)
 }
 
@@ -850,13 +1133,54 @@ type courseDetailDTO struct {
 	Chapters []chapterDTO `json:"chapters"`
 }
 
+func (s *Server) fetchAndSaveCourse(enid, kindHint string, cachedProd *db.Product) (*db.Product, cachedCourseDetail, []db.ArticleRow, error) {
+	if s.backend == nil {
+		return nil, cachedCourseDetail{}, nil, ErrNotLoggedIn
+	}
+	s.coursePrefetch.beginForeground()
+	defer s.coursePrefetch.endForeground()
+
+	hintProd := cachedProd
+	if hintProd == nil && kindHint != "" {
+		hintProd = &db.Product{Enid: enid, Kind: kindHint}
+	}
+	bundle, err := s.backend.Course(enid, hintProd)
+	if err != nil {
+		return nil, cachedCourseDetail{}, nil, err
+	}
+	bundle.Product.Enid = enid
+	if err := s.db.UpsertCatalogProduct(bundle.Product); err != nil {
+		return nil, cachedCourseDetail{}, nil, errors.New("保存课程信息失败")
+	}
+	if err := s.db.SyncCourseArticles(enid, bundle.Articles); err != nil {
+		return nil, cachedCourseDetail{}, nil, errors.New("保存课程章节目录失败")
+	}
+	meta := cachedCourseDetail{
+		Intro:    bundle.Intro,
+		Lecturer: bundle.Lecturer,
+		Chapters: bundle.Chapters,
+	}
+	if b, err := json.Marshal(meta); err == nil {
+		_ = s.db.SetCourseJSON(enid, string(b))
+	}
+	var outProd *db.Product
+	if p, err := s.db.GetProduct(enid); err == nil {
+		outProd = &p
+	} else {
+		cp := bundle.Product
+		outProd = &cp
+	}
+	articles, _ := s.db.ListProductArticles(enid)
+	return outProd, meta, articles, nil
+}
+
 func (s *Server) handleCourse(w http.ResponseWriter, r *http.Request) {
 	enid := strings.TrimSpace(r.PathValue("enid"))
 	if enid == "" {
 		writeErr(w, http.StatusBadRequest, "bad_request", "缺少课程 enid")
 		return
 	}
-	refresh := r.URL.Query().Get("refresh") == "1"
+	refresh := isRefreshQuery(r)
 	kindHint := strings.TrimSpace(r.URL.Query().Get("kind"))
 	if kindHint != "" && !validCourseKind(kindHint) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "无效的课程类型 kind")
@@ -884,42 +1208,12 @@ func (s *Server) handleCourse(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if needFetch {
-		if s.backend == nil {
-			s.writeBackendErr(w, ErrNotLoggedIn)
-			return
-		}
-		hintProd := cachedProd
-		if hintProd == nil && kindHint != "" {
-			hintProd = &db.Product{Enid: enid, Kind: kindHint}
-		}
-		bundle, err := s.backend.Course(enid, hintProd)
+		var err error
+		cachedProd, meta, articles, err = s.fetchAndSaveCourse(enid, kindHint, cachedProd)
 		if err != nil {
 			s.writeBackendErr(w, err)
 			return
 		}
-		bundle.Product.Enid = enid
-		if err := s.db.UpsertCatalogProduct(bundle.Product); err != nil {
-			writeErr(w, http.StatusInternalServerError, "internal", "保存课程信息失败")
-			return
-		}
-		if err := s.db.SyncCourseArticles(enid, bundle.Articles); err != nil {
-			writeErr(w, http.StatusInternalServerError, "internal", "保存课程章节目录失败")
-			return
-		}
-		meta = cachedCourseDetail{
-			Intro:    bundle.Intro,
-			Lecturer: bundle.Lecturer,
-			Chapters: bundle.Chapters,
-		}
-		if b, err := json.Marshal(meta); err == nil {
-			_ = s.db.SetCourseJSON(enid, string(b))
-		}
-		if p, err := s.db.GetProduct(enid); err == nil {
-			cachedProd = &p
-		} else {
-			cachedProd = &bundle.Product
-		}
-		articles, _ = s.db.ListProductArticles(enid)
 	}
 
 	chapters := assembleChapters(meta.Chapters, articles)
@@ -976,15 +1270,59 @@ type lessonVideoDTO struct {
 }
 
 type lessonDetailDTO struct {
-	Lesson       db.Lesson       `json:"lesson"`
-	ProductEnid  string          `json:"productEnid"`
-	ProductTitle string          `json:"productTitle"`
-	Author       string          `json:"author"`
-	Blocks       []db.Block      `json:"blocks"`
-	Audio        *lessonAudioDTO `json:"audio,omitempty"`
-	Video        *lessonVideoDTO `json:"video,omitempty"`
-	PrevEnid     string          `json:"prevEnid,omitempty"`
-	NextEnid     string          `json:"nextEnid,omitempty"`
+	Lesson            db.Lesson       `json:"lesson"`
+	ProductEnid       string          `json:"productEnid"`
+	ProductTitle      string          `json:"productTitle"`
+	Author            string          `json:"author"`
+	Blocks            []db.Block      `json:"blocks"`
+	Audio             *lessonAudioDTO `json:"audio,omitempty"`
+	Video             *lessonVideoDTO `json:"video,omitempty"`
+	PrevEnid          string          `json:"prevEnid,omitempty"`
+	NextEnid          string          `json:"nextEnid,omitempty"`
+	HasFullManuscript bool            `json:"hasFullManuscript,omitempty"`
+	IsSummaryFallback bool            `json:"isSummaryFallback,omitempty"`
+}
+
+func (s *Server) lookupArticle(kind, enid string) (db.ArticleRow, error) {
+	if kind == "odob" {
+		return s.db.GetOdobArticle(enid)
+	}
+	return s.db.GetArticle(kind, enid)
+}
+
+func (s *Server) lessonUpgradeKey(uid, kind, enid string) string {
+	return uid + "|" + kind + "|" + enid
+}
+
+func (s *Server) markLessonUpgradeTried(uid, kind, enid string) {
+	if enid == "" {
+		return
+	}
+	key := s.lessonUpgradeKey(uid, kind, enid)
+	s.lessonUpgradeMu.Lock()
+	if len(s.lessonUpgradeTried) > 1024 {
+		s.lessonUpgradeTried = map[string]time.Time{}
+	}
+	s.lessonUpgradeTried[key] = time.Now()
+	s.lessonUpgradeMu.Unlock()
+}
+
+func (s *Server) shouldTryLessonUpgrade(uid, kind, enid string) bool {
+	if enid == "" {
+		return false
+	}
+	key := s.lessonUpgradeKey(uid, kind, enid)
+	now := time.Now()
+	s.lessonUpgradeMu.Lock()
+	defer s.lessonUpgradeMu.Unlock()
+	if last, ok := s.lessonUpgradeTried[key]; ok && now.Sub(last) < 10*time.Minute {
+		return false
+	}
+	if len(s.lessonUpgradeTried) > 1024 {
+		s.lessonUpgradeTried = map[string]time.Time{}
+	}
+	s.lessonUpgradeTried[key] = now
+	return true
 }
 
 func rewriteBlocksImages(blocks []db.Block) []db.Block {
@@ -1006,26 +1344,76 @@ func (s *Server) fetchAndSaveLesson(kind, enid string) (db.ArticleRow, []db.Bloc
 	if s.backend == nil {
 		return db.ArticleRow{}, nil, cachedLessonDetail{}, ErrNotLoggedIn
 	}
-	lb, err := s.backend.Lesson(kind, enid)
+
+	queryID := enid
+	var knownProd *db.Product
+	if kind == "odob" {
+		if p, pErr := s.db.GetProduct(enid); pErr == nil && p.Kind != "odobGroup" {
+			knownProd = &p
+			if strings.TrimSpace(p.AliasID) != "" {
+				queryID = strings.TrimSpace(p.AliasID)
+			}
+		} else if p2, pErr2 := s.db.GetProductByEnidOrAlias(enid); pErr2 == nil && p2.Kind != "odobGroup" {
+			knownProd = &p2
+		}
+	}
+
+	lb, err := s.backend.Lesson(kind, queryID)
+	if err != nil && queryID != enid {
+		lb, err = s.backend.Lesson(kind, enid)
+	}
 	if err != nil {
 		return db.ArticleRow{}, nil, cachedLessonDetail{}, err
 	}
+
 	blocks := rewriteBlocksImages(lb.Blocks)
-	meta := cachedLessonDetail{
-		ProductEnid:  lb.ProductEnid,
-		ProductTitle: lb.ProductTitle,
-		Author:       lb.Author,
-		Audio:        lb.Audio,
-		Video:        lb.Video,
-	}
-	// 从本地已同步单讲/课程补全 productEnid、productTitle、author
-	if prevAr, err := s.db.GetArticle(kind, enid); err == nil {
-		if meta.ProductEnid == "" {
-			meta.ProductEnid = prevAr.ProductEnid
+	canonicalEnid := enid
+	resolvedAlias := strings.TrimSpace(lb.AudioAliasID)
+	if kind == "odob" {
+		if resolvedAlias != "" {
+			canonicalEnid = resolvedAlias
+		} else {
+			canonicalEnid = queryID
 		}
 	}
-	if meta.ProductEnid != "" && (meta.ProductTitle == "" || meta.Author == "") {
-		if p, err := s.db.GetProduct(meta.ProductEnid); err == nil {
+
+	prodEnid := strings.TrimSpace(lb.ProductEnid)
+	// 若本地目录同步（SyncCourseArticles）已明确记录该讲所属课程/合集 productEnid，始终保留避免文章脱离所属课程目录
+	if prevAr, pErr := s.db.GetArticle(kind, canonicalEnid); pErr == nil && prevAr.ProductEnid != "" {
+		prodEnid = prevAr.ProductEnid
+	} else if canonicalEnid != enid {
+		if prevAr2, pErr2 := s.db.GetArticle(kind, enid); pErr2 == nil && prevAr2.ProductEnid != "" {
+			prodEnid = prevAr2.ProductEnid
+		}
+	}
+	if kind == "odob" && prodEnid == "" {
+		if knownProd != nil && knownProd.Enid != "" {
+			prodEnid = knownProd.Enid
+		} else if enid != canonicalEnid {
+			prodEnid = enid
+		} else {
+			prodEnid = canonicalEnid
+		}
+	}
+
+	hasFull := lb.HasFullManuscript || (len(blocks) > 0 && !lb.IsSummaryFallback)
+	loggedIn := s.backend != nil && s.backend.LoggedIn()
+
+	meta := cachedLessonDetail{
+		ProductEnid:       prodEnid,
+		ProductTitle:      lb.ProductTitle,
+		Author:            lb.Author,
+		Audio:             lb.Audio,
+		Video:             lb.Video,
+		HasFullManuscript: hasFull,
+		IsSummaryFallback: lb.IsSummaryFallback,
+		CachedAuthed:      loggedIn,
+	}
+
+	var prodRow *db.Product
+	if meta.ProductEnid != "" {
+		if p, pErr := s.db.GetProduct(meta.ProductEnid); pErr == nil {
+			prodRow = &p
 			if meta.ProductTitle == "" {
 				meta.ProductTitle = p.Title
 			}
@@ -1034,6 +1422,10 @@ func (s *Server) fetchAndSaveLesson(kind, enid string) (db.ArticleRow, []db.Bloc
 			}
 		}
 	}
+	if kind == "odob" && meta.ProductTitle == "" && (prodRow == nil || prodRow.Kind != "odobGroup") {
+		meta.ProductTitle = lb.Title
+	}
+
 	metaJSON, _ := json.Marshal(meta)
 	plain := strings.TrimSpace(lb.PlainText)
 	if plain == "" {
@@ -1050,9 +1442,14 @@ func (s *Server) fetchAndSaveLesson(kind, enid string) (db.ArticleRow, []db.Bloc
 	if dur == 0 && lb.Audio != nil {
 		dur = lb.Audio.Duration
 	}
+	audioAlias := resolvedAlias
+	if kind == "odob" && audioAlias == "" {
+		audioAlias = canonicalEnid
+	}
+
 	err = s.db.SaveLessonContent(db.ArticleRow{
 		Kind:         kind,
-		Enid:         enid,
+		Enid:         canonicalEnid,
 		ProductEnid:  meta.ProductEnid,
 		ChapterID:    lb.ChapterID,
 		OrderNum:     lb.OrderNum,
@@ -1062,14 +1459,47 @@ func (s *Server) fetchAndSaveLesson(kind, enid string) (db.ArticleRow, []db.Bloc
 		Duration:     dur,
 		HasVideo:     lb.Video != nil && lb.Video.URL != "",
 		IsFreeTry:    lb.IsFreeTry,
-		AudioAliasID: lb.AudioAliasID,
+		AudioAliasID: audioAlias,
 		PlainText:    plain,
 		DetailJSON:   string(metaJSON),
 	}, blocks)
 	if err != nil {
 		return db.ArticleRow{}, nil, cachedLessonDetail{}, err
 	}
-	ar, err := s.db.GetArticle(kind, enid)
+
+	// 单本听书：持久化商品 enid <-> audio_alias_id 双向映射到 products 表，确保两个 ID 后续均 0ms 命中 SQLite
+	if kind == "odob" && (prodRow == nil || prodRow.Kind != "odobGroup") {
+		targetProdEnid := nz(meta.ProductEnid, enid)
+		if targetProdEnid != "" {
+			if prodRow != nil && prodRow.Enid == targetProdEnid {
+				if canonicalEnid != "" && prodRow.AliasID != canonicalEnid {
+					_ = s.db.UpdateProductAlias(targetProdEnid, canonicalEnid)
+				}
+			} else if strings.TrimSpace(lb.Title) != "" {
+				_ = s.db.UpsertCatalogProduct(db.Product{
+					Enid:         targetProdEnid,
+					Category:     "odob",
+					Kind:         "odob",
+					AliasID:      canonicalEnid,
+					Title:        strings.TrimSpace(lb.Title),
+					Author:       strings.TrimSpace(meta.Author),
+					Intro:        strings.TrimSpace(lb.Summary),
+					Cover:        strings.TrimSpace(lb.Cover),
+					TotalCount:   1,
+					PublishCount: 1,
+				})
+			}
+		}
+		if enid != targetProdEnid && enid != canonicalEnid {
+			_ = s.db.UpdateProductAlias(enid, canonicalEnid)
+		}
+	}
+
+	if loggedIn && kind == "odob" && (meta.IsSummaryFallback || !meta.HasFullManuscript) {
+		s.markLessonUpgradeTried(s.activeUID(), kind, canonicalEnid)
+	}
+
+	ar, err := s.db.GetArticle(kind, canonicalEnid)
 	return ar, blocks, meta, err
 }
 
@@ -1080,7 +1510,7 @@ func (s *Server) handleLesson(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "无效的单讲参数")
 		return
 	}
-	refresh := r.URL.Query().Get("refresh") == "1"
+	refresh := isRefreshQuery(r)
 
 	var (
 		ar     db.ArticleRow
@@ -1089,14 +1519,36 @@ func (s *Server) handleLesson(w http.ResponseWriter, r *http.Request) {
 		loaded bool
 	)
 	if !refresh {
-		if row, err := s.db.GetArticle(kind, enid); err == nil && row.BlocksJSON != "" {
+		if row, err := s.lookupArticle(kind, enid); err == nil && row.BlocksJSON != "" {
 			if json.Unmarshal([]byte(row.BlocksJSON), &blocks) == nil {
 				_ = json.Unmarshal([]byte(row.DetailJSON), &meta)
-				// 若匿名浏览时仅缓存了文稿而无音频流，登录后再次打开自动补拉完整音频权限
-				needAuthAudio := s.backend != nil && s.backend.LoggedIn() &&
+				loggedIn := s.backend != nil && s.backend.LoggedIn()
+				// 1) 听书自愈升级：历史或匿名缓存若为公开导读摘要降级（或无完整文稿标记），已登录态自动升级完整万字听书文稿（带 10 分钟 uid+enid 冷却防刷）
+				needOdobManuscriptUpgrade := kind == "odob" && loggedIn && (meta.IsSummaryFallback || !meta.HasFullManuscript)
+				// 2) 匿名试读文稿无音频流时，首次登录后补拉完整音频权限
+				needAnonAudioUpgrade := loggedIn && !meta.CachedAuthed &&
 					(meta.Audio == nil || meta.Audio.URL == "") &&
 					(kind == "odob" || row.AudioAliasID != "")
-				if !needAuthAudio {
+
+				if needOdobManuscriptUpgrade || needAnonAudioUpgrade {
+					uid := s.activeUID()
+					if s.shouldTryLessonUpgrade(uid, kind, row.Enid) {
+						s.coursePrefetch.beginForeground()
+						upAr, upBlocks, upMeta, upErr := s.fetchAndSaveLesson(kind, nz(row.Enid, enid))
+						s.coursePrefetch.endForeground()
+						if upErr == nil {
+							ar, blocks, meta, loaded = upAr, upBlocks, upMeta, true
+						} else {
+							ar = row
+							blocks = rewriteBlocksImages(blocks)
+							loaded = true
+						}
+					} else {
+						ar = row
+						blocks = rewriteBlocksImages(blocks)
+						loaded = true
+					}
+				} else {
 					ar = row
 					blocks = rewriteBlocksImages(blocks)
 					loaded = true
@@ -1106,7 +1558,9 @@ func (s *Server) handleLesson(w http.ResponseWriter, r *http.Request) {
 	}
 	if !loaded {
 		var err error
+		s.coursePrefetch.beginForeground()
 		ar, blocks, meta, err = s.fetchAndSaveLesson(kind, enid)
+		s.coursePrefetch.endForeground()
 		if err != nil {
 			s.writeBackendErr(w, err)
 			return
@@ -1130,6 +1584,7 @@ func (s *Server) handleLesson(w http.ResponseWriter, r *http.Request) {
 		_ = s.db.TouchProduct(prodEnid, time.Now().Unix())
 	}
 
+	canonicalLessonEnid := nz(ar.Enid, enid)
 	var audioDTO *lessonAudioDTO
 	hasOfflineMP3 := false
 	if ar.LocalAudioPath != "" {
@@ -1149,7 +1604,7 @@ func (s *Server) handleLesson(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		audioDTO = &lessonAudioDTO{
-			Src:      "/api/media/lesson/" + kind + "/" + url.PathEscape(enid),
+			Src:      "/api/media/lesson/" + kind + "/" + url.PathEscape(canonicalLessonEnid),
 			Duration: dur,
 			Title:    title,
 		}
@@ -1174,20 +1629,22 @@ func (s *Server) handleLesson(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	prev, next := s.db.Neighbors(kind, enid)
+	prev, next := s.db.Neighbors(kind, canonicalLessonEnid)
 	lessonDTO := ar.ToLesson()
 	lessonDTO.AudioCached = hasOfflineMP3
 
 	writeOK(w, lessonDetailDTO{
-		Lesson:       lessonDTO,
-		ProductEnid:  prodEnid,
-		ProductTitle: prodTitle,
-		Author:       author,
-		Blocks:       blocks,
-		Audio:        audioDTO,
-		Video:        videoDTO,
-		PrevEnid:     prev,
-		NextEnid:     next,
+		Lesson:            lessonDTO,
+		ProductEnid:       prodEnid,
+		ProductTitle:      prodTitle,
+		Author:            author,
+		Blocks:            blocks,
+		Audio:             audioDTO,
+		Video:             videoDTO,
+		PrevEnid:          prev,
+		NextEnid:          next,
+		HasFullManuscript: meta.HasFullManuscript,
+		IsSummaryFallback: meta.IsSummaryFallback,
 	})
 }
 
@@ -1209,17 +1666,38 @@ func (s *Server) handleComments(w http.ResponseWriter, r *http.Request) {
 	if page <= 0 {
 		page = 1
 	}
+	refresh := isRefreshQuery(r)
+	cacheKey := fmt.Sprintf("%s:%s:p%d", kind, enid, page)
+
+	if !refresh {
+		if payload, _, _, ok, err := s.db.GetEntityCache("lesson_comments", cacheKey); err == nil && ok && payload != "" {
+			var cached CommentPage
+			if json.Unmarshal([]byte(payload), &cached) == nil {
+				if cached.List == nil {
+					cached.List = []Comment{}
+				}
+				writeOK(w, &cached)
+				return
+			}
+		}
+	}
+
 	if s.backend == nil {
 		writeOK(w, CommentPage{List: []Comment{}, HasMore: false})
 		return
 	}
+	s.coursePrefetch.beginForeground()
 	cp, err := s.backend.Comments(kind, enid, page, 20)
+	s.coursePrefetch.endForeground()
 	if err != nil {
 		s.writeBackendErr(w, err)
 		return
 	}
 	if cp.List == nil {
 		cp.List = []Comment{}
+	}
+	if raw, mErr := json.Marshal(cp); mErr == nil {
+		_ = s.db.PutEntityCache("lesson_comments", cacheKey, string(raw), s.authStateInt())
 	}
 	writeOK(w, cp)
 }
@@ -1240,7 +1718,15 @@ func (s *Server) handleSaveProgress(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "无效的进度数据")
 		return
 	}
-	if err := s.db.SaveLessonProgress(kind, enid, req.Position, req.Duration, req.Read); err != nil {
+	targetEnid := enid
+	if kind == "odob" {
+		if ar, err := s.db.GetOdobArticle(enid); err == nil && ar.Enid != "" {
+			targetEnid = ar.Enid
+		} else if p, pErr := s.db.GetProduct(enid); pErr == nil && p.Kind != "odobGroup" && p.AliasID != "" {
+			targetEnid = p.AliasID
+		}
+	}
+	if err := s.db.SaveLessonProgress(kind, targetEnid, req.Position, req.Duration, req.Read); err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "保存学习进度失败")
 		return
 	}
@@ -1485,6 +1971,15 @@ func (s *Server) healTopProductStat(tp *db.TopProductStat) {
 			if err != nil || det == nil || strings.TrimSpace(det.Title) == "" {
 				return false
 			}
+			if det.Chapters == nil {
+				det.Chapters = []EbookChapter{}
+			}
+			if det.Comments == nil {
+				det.Comments = []EbookReview{}
+			}
+			if rawDet, mErr := json.Marshal(det); mErr == nil {
+				_ = s.db.PutEntityCache("ebook_detail", tp.Enid, string(rawDet), s.authStateInt())
+			}
 			s.upsertEbookProductMeta(tp.Enid, det.Title, det.Author, det.Intro, det.Cover, len(det.Chapters))
 			if det.CanRead && len(det.Chapters) > 0 {
 				s.saveEbookChaptersCache(tp.Enid, det.Chapters)
@@ -1497,6 +1992,7 @@ func (s *Server) healTopProductStat(tp *db.TopProductStat) {
 				tp.Cover = c
 			}
 			tp.Category = "ebook"
+			tp.Kind = "ebook"
 			return true
 		}
 		applyCourse := func() bool {
@@ -1515,6 +2011,8 @@ func (s *Server) healTopProductStat(tp *db.TopProductStat) {
 				tp.Cover = c
 			}
 			tp.Category = nz(prod.Category, "bauhinia")
+			tp.Kind = prod.Kind
+			tp.AliasID = prod.AliasID
 			return true
 		}
 
@@ -1680,7 +2178,7 @@ func (s *Server) loadLessonAIContext(kind, enid string) ai.LessonContext {
 	if enid == "" {
 		return lc
 	}
-	ar, err := s.db.GetArticle(kind, enid)
+	ar, err := s.lookupArticle(kind, enid)
 	if (err != nil || ar.PlainText == "") && s.backend != nil {
 		if fetched, _, _, fErr := s.fetchAndSaveLesson(kind, enid); fErr == nil {
 			ar = fetched
@@ -1956,6 +2454,29 @@ func (s *Server) handleEbookDetail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "缺少电子书 enid")
 		return
 	}
+	refresh := isRefreshQuery(r)
+	loggedIn := s.backend != nil && s.backend.LoggedIn()
+
+	if !refresh {
+		if payload, authState, _, ok, err := s.db.GetEntityCache("ebook_detail", enid); err == nil && ok && payload != "" {
+			var cached EbookDetail
+			if json.Unmarshal([]byte(payload), &cached) == nil {
+				// 仅当此前为匿名缓存且不可读（auth_state == 0 && !cached.CanRead），如今已登录需要升级阅读权限时才重拉一次
+				needAuthUpgrade := authState == 0 && !cached.CanRead && loggedIn
+				if !needAuthUpgrade {
+					if cached.Chapters == nil {
+						cached.Chapters = []EbookChapter{}
+					}
+					if cached.Comments == nil {
+						cached.Comments = []EbookReview{}
+					}
+					writeOK(w, &cached)
+					return
+				}
+			}
+		}
+	}
+
 	if s.backend == nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "得到服务未就绪")
 		return
@@ -1971,6 +2492,9 @@ func (s *Server) handleEbookDetail(w http.ResponseWriter, r *http.Request) {
 	if det.Comments == nil {
 		det.Comments = []EbookReview{}
 	}
+	if raw, mErr := json.Marshal(det); mErr == nil {
+		_ = s.db.PutEntityCache("ebook_detail", enid, string(raw), s.authStateInt())
+	}
 	s.upsertEbookProductMeta(enid, det.Title, det.Author, det.Intro, det.Cover, len(det.Chapters))
 	if det.CanRead && len(det.Chapters) > 0 {
 		s.saveEbookChaptersCache(enid, det.Chapters)
@@ -1984,6 +2508,22 @@ func (s *Server) handleEbookInfo(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "缺少电子书 enid")
 		return
 	}
+	refresh := isRefreshQuery(r)
+
+	if !refresh {
+		if payload, _, _, ok, err := s.db.GetEntityCache("ebook_info", enid); err == nil && ok && payload != "" {
+			var cached EbookInfo
+			if json.Unmarshal([]byte(payload), &cached) == nil {
+				if cached.Chapters == nil {
+					cached.Chapters = []EbookChapter{}
+				}
+				_ = s.db.TouchProduct(enid, time.Now().Unix())
+				writeOK(w, &cached)
+				return
+			}
+		}
+	}
+
 	if s.backend == nil {
 		s.writeBackendErr(w, ErrNotLoggedIn)
 		return
@@ -2025,6 +2565,9 @@ func (s *Server) handleEbookInfo(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if raw, mErr := json.Marshal(info); mErr == nil {
+		_ = s.db.PutEntityCache("ebook_info", enid, string(raw), s.authStateInt())
+	}
 	s.upsertEbookProductMeta(enid, info.Title, info.Author, intro, info.Cover, len(info.Chapters))
 	if len(info.Chapters) > 0 {
 		s.saveEbookChaptersCache(enid, info.Chapters)
@@ -2048,6 +2591,7 @@ func (s *Server) handleEbookPages(w http.ResponseWriter, r *http.Request) {
 	layout, layoutKey := parseEbookLayoutFromQuery(r)
 	minPageW := float64(layout.Width)
 	onlyCached := q.Get("onlyCached") == "1"
+	refresh := isRefreshQuery(r)
 
 	type ebookPagesResp struct {
 		Pages     []EbookPage `json:"pages"`
@@ -2056,36 +2600,38 @@ func (s *Server) handleEbookPages(w http.ResponseWriter, r *http.Request) {
 		Cached    bool        `json:"cached"`
 	}
 
-	if cachedJSON, ok, err := s.db.GetEbookChunk(enid, chapterID, index, layoutKey); err == nil && ok && cachedJSON != "" {
-		var chunk EbookChunk
-		if json.Unmarshal([]byte(cachedJSON), &chunk) == nil {
-			if chunk.Pages == nil {
-				chunk.Pages = []EbookPage{}
+	if !refresh {
+		if cachedJSON, ok, err := s.db.GetEbookChunk(enid, chapterID, index, layoutKey); err == nil && ok && cachedJSON != "" {
+			var chunk EbookChunk
+			if json.Unmarshal([]byte(cachedJSON), &chunk) == nil {
+				if chunk.Pages == nil {
+					chunk.Pages = []EbookPage{}
+				}
+				clampEbookPagesMinWidth(chunk.Pages, minPageW)
+				isEnd := chunk.IsEnd || len(chunk.Pages) == 0
+				next := chunk.NextIndex
+				if next <= index {
+					next = index + len(chunk.Pages)
+				}
+				writeOK(w, ebookPagesResp{
+					Pages:     chunk.Pages,
+					IsEnd:     isEnd,
+					NextIndex: next,
+					Cached:    true,
+				})
+				return
 			}
-			clampEbookPagesMinWidth(chunk.Pages, minPageW)
-			isEnd := chunk.IsEnd || len(chunk.Pages) == 0
-			next := chunk.NextIndex
-			if next <= index {
-				next = index + len(chunk.Pages)
-			}
+		}
+
+		if onlyCached {
 			writeOK(w, ebookPagesResp{
-				Pages:     chunk.Pages,
-				IsEnd:     isEnd,
-				NextIndex: next,
-				Cached:    true,
+				Pages:     []EbookPage{},
+				IsEnd:     false,
+				NextIndex: index,
+				Cached:    false,
 			})
 			return
 		}
-	}
-
-	if onlyCached {
-		writeOK(w, ebookPagesResp{
-			Pages:     []EbookPage{},
-			IsEnd:     false,
-			NextIndex: index,
-			Cached:    false,
-		})
-		return
 	}
 
 	if s.backend == nil {
@@ -2097,7 +2643,7 @@ func (s *Server) handleEbookPages(w http.ResponseWriter, r *http.Request) {
 	s.prefetch.beginForeground()
 	defer s.prefetch.endForeground()
 
-	chunk, cached, err := s.fetchAndCacheEbookChunk(enid, chapterID, index, layout, layoutKey)
+	chunk, cached, err := s.fetchAndCacheEbookChunkWithOpts(enid, chapterID, index, layout, layoutKey, refresh)
 	if err != nil {
 		s.writeBackendErr(w, err)
 		return
@@ -2127,6 +2673,24 @@ func (s *Server) handleEbookNotes(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "缺少电子书 enid")
 		return
 	}
+	refresh := isRefreshQuery(r)
+	curAuth := s.authStateInt()
+
+	if !refresh {
+		if payload, authState, _, ok, err := s.db.GetEntityCache("ebook_notes", enid); err == nil && ok && payload != "" {
+			if !(authState == 0 && curAuth == 1) {
+				var cached []EbookNote
+				if json.Unmarshal([]byte(payload), &cached) == nil {
+					if cached == nil {
+						cached = []EbookNote{}
+					}
+					writeOK(w, cached)
+					return
+				}
+			}
+		}
+	}
+
 	if s.backend == nil {
 		writeOK(w, []EbookNote{})
 		return
@@ -2134,7 +2698,11 @@ func (s *Server) handleEbookNotes(w http.ResponseWriter, r *http.Request) {
 	notes, err := s.backend.EbookNotes(enid)
 	if err != nil {
 		if ue, ok := asUpstreamError(err); ok && (ue.Kind == "unauthorized" || ue.Kind == "forbidden") {
-			writeOK(w, []EbookNote{})
+			empty := []EbookNote{}
+			if raw, mErr := json.Marshal(empty); mErr == nil {
+				_ = s.db.PutEntityCache("ebook_notes", enid, string(raw), curAuth)
+			}
+			writeOK(w, empty)
 			return
 		}
 		s.writeBackendErr(w, err)
@@ -2142,6 +2710,9 @@ func (s *Server) handleEbookNotes(w http.ResponseWriter, r *http.Request) {
 	}
 	if notes == nil {
 		notes = []EbookNote{}
+	}
+	if raw, mErr := json.Marshal(notes); mErr == nil {
+		_ = s.db.PutEntityCache("ebook_notes", enid, string(raw), curAuth)
 	}
 	writeOK(w, notes)
 }

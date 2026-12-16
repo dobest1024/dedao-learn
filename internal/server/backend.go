@@ -42,14 +42,6 @@ type AccountInfo struct {
 	Active  bool   `json:"active"`
 }
 
-// LocalSessionInfo 本机可导入会话摘要（不含任何 Cookie 凭据）。
-type LocalSessionInfo struct {
-	UIDHazy string `json:"uidHazy"`
-	Name    string `json:"name"`
-	Avatar  string `json:"avatar"`
-	Source  string `json:"source"`
-}
-
 // QRFlow 一次扫码登录会话的抽象。
 type QRFlow interface {
 	Image() string
@@ -104,23 +96,26 @@ type VideoMeta struct {
 
 // LessonBundle 远端拉取的单讲详情完整包。
 type LessonBundle struct {
-	Kind         string
-	Enid         string
-	ProductEnid  string
-	ProductTitle string
-	ChapterID    string
-	OrderNum     int
-	Title        string
-	Summary      string
-	Author       string
-	PublishTime  int64
-	Duration     int
-	IsFreeTry    bool
-	AudioAliasID string
-	Blocks       []db.Block
-	PlainText    string
-	Audio        *AudioMeta
-	Video        *VideoMeta
+	Kind              string
+	Enid              string
+	ProductEnid       string
+	ProductTitle      string
+	ChapterID         string
+	OrderNum          int
+	Title             string
+	Summary           string
+	Author            string
+	Cover             string
+	PublishTime       int64
+	Duration          int
+	IsFreeTry         bool
+	AudioAliasID      string
+	Blocks            []db.Block
+	PlainText         string
+	Audio             *AudioMeta
+	Video             *VideoMeta
+	HasFullManuscript bool
+	IsSummaryFallback bool
 }
 
 // Comment 单讲热门留言（CONTRACT §4）。
@@ -305,8 +300,6 @@ type Backend interface {
 	Accounts() []AccountInfo
 	StartQRLogin() (QRFlow, error)
 	LoginWithCookie(rawCookie string) (*UserInfo, error)
-	LocalSessions() []LocalSessionInfo
-	ImportLocalSession(uidHazy string) (*UserInfo, error)
 	SwitchAccount(uidHazy string) (*UserInfo, error)
 	Logout(uidHazy string) error
 

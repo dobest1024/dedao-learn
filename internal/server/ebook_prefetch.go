@@ -228,6 +228,12 @@ func (s *Server) loadEbookChaptersCache(enid string) []EbookChapter {
 	if enid == "" {
 		return nil
 	}
+	if payload, _, _, ok, err := s.db.GetEntityCache("ebook_info", enid); err == nil && ok && strings.TrimSpace(payload) != "" {
+		var info EbookInfo
+		if json.Unmarshal([]byte(payload), &info) == nil && len(info.Chapters) > 0 {
+			return sanitizePrefetchChapters(info.Chapters)
+		}
+	}
 	raw, err := s.db.GetSetting(ebookChaptersSettingPrefix + enid)
 	if err != nil || strings.TrimSpace(raw) == "" {
 		return nil
@@ -288,21 +294,27 @@ func groupChunkMetasByChapter(metas []db.EbookChunkMeta) (map[string]map[int]db.
 
 // fetchAndCacheEbookChunk 拉取并落盘单个电子书分片（自带 SQLite 快路与同键 singleflight 防重）。
 func (s *Server) fetchAndCacheEbookChunk(enid, chapterID string, index int, layout EbookLayout, layoutKey string) (*EbookChunk, bool, error) {
+	return s.fetchAndCacheEbookChunkWithOpts(enid, chapterID, index, layout, layoutKey, false)
+}
+
+func (s *Server) fetchAndCacheEbookChunkWithOpts(enid, chapterID string, index int, layout EbookLayout, layoutKey string, forceRefresh bool) (*EbookChunk, bool, error) {
 	minPageW := float64(layout.Width)
-	if cachedJSON, ok, err := s.db.GetEbookChunk(enid, chapterID, index, layoutKey); err == nil && ok && cachedJSON != "" {
-		var chunk EbookChunk
-		if json.Unmarshal([]byte(cachedJSON), &chunk) == nil {
-			if chunk.Pages == nil {
-				chunk.Pages = []EbookPage{}
+	if !forceRefresh {
+		if cachedJSON, ok, err := s.db.GetEbookChunk(enid, chapterID, index, layoutKey); err == nil && ok && cachedJSON != "" {
+			var chunk EbookChunk
+			if json.Unmarshal([]byte(cachedJSON), &chunk) == nil {
+				if chunk.Pages == nil {
+					chunk.Pages = []EbookPage{}
+				}
+				clampEbookPagesMinWidth(chunk.Pages, minPageW)
+				if len(chunk.Pages) == 0 {
+					chunk.IsEnd = true
+				}
+				if chunk.NextIndex <= index {
+					chunk.NextIndex = index + len(chunk.Pages)
+				}
+				return &chunk, true, nil
 			}
-			clampEbookPagesMinWidth(chunk.Pages, minPageW)
-			if len(chunk.Pages) == 0 {
-				chunk.IsEnd = true
-			}
-			if chunk.NextIndex <= index {
-				chunk.NextIndex = index + len(chunk.Pages)
-			}
-			return &chunk, true, nil
 		}
 	}
 
@@ -310,7 +322,7 @@ func (s *Server) fetchAndCacheEbookChunk(enid, chapterID string, index int, layo
 		return nil, false, ErrNotLoggedIn
 	}
 
-	sfKey := fmt.Sprintf("%s|%s|%d|%s", enid, chapterID, index, layoutKey)
+	sfKey := fmt.Sprintf("%s|%s|%d|%s|r=%t", enid, chapterID, index, layoutKey, forceRefresh)
 	s.prefetch.flightMu.Lock()
 	if existing, ok := s.prefetch.inFlight[sfKey]; ok {
 		s.prefetch.flightMu.Unlock()
@@ -337,21 +349,23 @@ func (s *Server) fetchAndCacheEbookChunk(enid, chapterID string, index int, layo
 	}()
 
 	// 进锁后二次检查 SQLite，避免刚落盘的竞态重拉
-	if cachedJSON, ok, err := s.db.GetEbookChunk(enid, chapterID, index, layoutKey); err == nil && ok && cachedJSON != "" {
-		var chunk EbookChunk
-		if json.Unmarshal([]byte(cachedJSON), &chunk) == nil {
-			if chunk.Pages == nil {
-				chunk.Pages = []EbookPage{}
+	if !forceRefresh {
+		if cachedJSON, ok, err := s.db.GetEbookChunk(enid, chapterID, index, layoutKey); err == nil && ok && cachedJSON != "" {
+			var chunk EbookChunk
+			if json.Unmarshal([]byte(cachedJSON), &chunk) == nil {
+				if chunk.Pages == nil {
+					chunk.Pages = []EbookPage{}
+				}
+				clampEbookPagesMinWidth(chunk.Pages, minPageW)
+				if len(chunk.Pages) == 0 {
+					chunk.IsEnd = true
+				}
+				if chunk.NextIndex <= index {
+					chunk.NextIndex = index + len(chunk.Pages)
+				}
+				call.chunk = &chunk
+				return &chunk, true, nil
 			}
-			clampEbookPagesMinWidth(chunk.Pages, minPageW)
-			if len(chunk.Pages) == 0 {
-				chunk.IsEnd = true
-			}
-			if chunk.NextIndex <= index {
-				chunk.NextIndex = index + len(chunk.Pages)
-			}
-			call.chunk = &chunk
-			return &chunk, true, nil
 		}
 	}
 
@@ -613,7 +627,13 @@ func (s *Server) handleStartEbookPrefetch(w http.ResponseWriter, r *http.Request
 			s.writeBackendErr(w, err)
 			return
 		}
+		if info.Chapters == nil {
+			info.Chapters = []EbookChapter{}
+		}
 		chapters = sanitizePrefetchChapters(info.Chapters)
+		if rawInfo, mErr := json.Marshal(info); mErr == nil {
+			_ = s.db.PutEntityCache("ebook_info", enid, string(rawInfo), s.authStateInt())
+		}
 		s.upsertEbookProductMeta(enid, info.Title, info.Author, "", info.Cover, len(chapters))
 	}
 	if len(chapters) > 0 {

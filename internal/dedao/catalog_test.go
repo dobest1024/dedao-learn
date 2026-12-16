@@ -423,3 +423,158 @@ func TestOdobAudioDetailDualIDAndEbookComments(t *testing.T) {
 		t.Fatalf("unexpected EbookComments: %+v", cp)
 	}
 }
+
+func TestOdobManuscriptFlagsAndDdArticleIDFallback(t *testing.T) {
+	manuscriptAST := `[
+		{"type":"header","level":2,"text":"第一部分：为什么大脑没有总司令"},
+		{"type":"paragraph","text":"我们总以为理智可以随时命令情绪，但神经科学告诉我们，大脑是一群模块协同谈判的议会。"},
+		{"type":"elite","text":"划重点：自洽不是消灭冲突，而是让不同脑区达成动态协作。"}
+	]`
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hasVIP := strings.Contains(r.Header.Get("Cookie"), "GAT=vip_cookie")
+		switch r.URL.Path {
+		case "/pc/odob/pc/audio/detail":
+			tid := r.URL.Query().Get("topic_id_str")
+			switch tid {
+			case "topic_vip":
+				writeEnvelope(w, 0, "", map[string]any{
+					"detail": map[string]any{
+						"alias_id":        "alias_vip_real",
+						"audio_id":        "legacy_audio_id",
+						"topic_encode_id": "topic_vip",
+						"title":           "《自洽大脑》｜方希解读",
+						"icon":            "https://piccdn2.umiwi.com/brain.jpg",
+						"duration":        1820,
+						"audio_summary":   "公开导读简介：如何与大脑和解",
+						"agency_detail":   map[string]any{"qcg_member_name": "方希"},
+						"topic_summary": []map[string]any{
+							{"title": "你将听到", "sub_title": "1. 情绪脑与理性脑\n2. 建立内在自洽"},
+						},
+					},
+				})
+			case "topic_ddid_only":
+				writeEnvelope(w, 0, "", map[string]any{
+					"detail": map[string]any{
+						"alias_id":        "alias_ddid_only",
+						"topic_encode_id": "topic_ddid_only",
+						"title":           "《心流》解读",
+						"duration":        1500,
+						"dd_article_id":   "hazy_dd_9988",
+					},
+				})
+			default:
+				writeEnvelope(w, 0, "", map[string]any{"detail": map[string]any{}})
+			}
+
+		case "/pc/odob/pc/audio/detail/alias":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			switch body["alias_id"] {
+			case "alias_vip_real":
+				writeEnvelope(w, 0, "", map[string]any{
+					"audio_detail": map[string]any{
+						"topic_encode_id": "topic_vip",
+						"alias_id":        "alias_vip_real",
+						"title":           "《自洽大脑》｜方希解读",
+						"duration":        1820,
+						"reader_name":     "方希",
+						"mp3_play_url":    "https://cdn.example.com/brain.m3u8",
+					},
+				})
+			case "alias_ddid_only":
+				writeEnvelope(w, 0, "", map[string]any{
+					"audio_detail": map[string]any{
+						"topic_encode_id": "topic_ddid_only",
+						"alias_id":        "alias_ddid_only",
+						"title":           "《心流》解读",
+						"duration":        1500,
+						"dd_article_id":   "hazy_dd_9988",
+						"mp3_play_url":    "https://cdn.example.com/flow.m3u8",
+					},
+				})
+			default:
+				writeEnvelope(w, 0, "", map[string]any{"audio_detail": map[string]any{}})
+			}
+
+		case "/pc/bauhinia/pc/article/info":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			switch body["audio_alias_id"] {
+			case "alias_vip_real":
+				tok := ""
+				if hasVIP {
+					tok = "tok_full_manuscript"
+				}
+				writeEnvelope(w, 0, "", map[string]any{
+					"class_enid":       "topic_vip",
+					"article_title":    "《自洽大脑》｜方希解读",
+					"dd_article_token": tok,
+					"audio": map[string]any{
+						"alias_id":     "alias_vip_real",
+						"title":        "《自洽大脑》｜方希解读",
+						"mp3_play_url": "https://cdn.example.com/brain.m3u8",
+						"duration":     1820,
+						"reader_name":  "方希",
+					},
+				})
+			case "alias_ddid_only":
+				// 无 dd_article_token，仅有 dd_article_id_str
+				writeEnvelope(w, 0, "", map[string]any{
+					"class_enid":        "topic_ddid_only",
+					"article_title":     "《心流》解读",
+					"dd_article_id_str": "hazy_dd_9988",
+				})
+			default:
+				writeEnvelope(w, -1, "not found", map[string]any{})
+			}
+
+		case "/pc/ddarticle/v1/article/get/v2":
+			q := r.URL.Query()
+			if q.Get("token") == "tok_full_manuscript" {
+				writeEnvelope(w, 0, "", map[string]any{"content": manuscriptAST})
+				return
+			}
+			if q.Get("article_id_hazy") == "hazy_dd_9988" && q.Get("product_type") == "2" {
+				writeEnvelope(w, 0, "", map[string]any{"content": manuscriptAST})
+				return
+			}
+			writeEnvelope(w, -1, "no legal", map[string]any{})
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	// 1. 匿名客户端：rawOdobTopicDetailResp 优先取 alias_id ("alias_vip_real")，无 token 时退回公开导读摘要并标记 IsSummaryFallback=true
+	anonCli := New(CookieOptions{}).SetBaseURL(ts.URL)
+	anonLC, err := anonCli.Lesson(2, "topic_vip")
+	if err != nil {
+		t.Fatalf("anon Lesson(2, topic_vip): %v", err)
+	}
+	if anonLC.HasFullManuscript || !anonLC.IsSummaryFallback || anonLC.ResolvedAliasID != "alias_vip_real" {
+		t.Fatalf("expected summary fallback flags on anon odob, got %+v", anonLC)
+	}
+
+	// 2. 已登录 VIP 客户端：无论传 topic_encode_id 还是 alias_id 均拿到完整听书逐字文稿 AST
+	vipCli := New(CookieOptions{GAT: "vip_cookie"}).SetBaseURL(ts.URL)
+	for _, id := range []string{"topic_vip", "alias_vip_real"} {
+		lc, err := vipCli.Lesson(2, id)
+		if err != nil {
+			t.Fatalf("vip Lesson(2, %s): %v", id, err)
+		}
+		if !lc.HasFullManuscript || lc.IsSummaryFallback || len(lc.Blocks) != 3 || lc.Blocks[2].Type != "elite" {
+			t.Fatalf("expected full manuscript AST for %s, got hasFull=%v fallback=%v blocks=%d", id, lc.HasFullManuscript, lc.IsSummaryFallback, len(lc.Blocks))
+		}
+	}
+
+	// 3. token 为空但存在 dd_article_id 时，自动走 article_id_hazy + product_type=2 兜底提取完整文稿
+	ddLC, err := vipCli.Lesson(2, "topic_ddid_only")
+	if err != nil {
+		t.Fatalf("Lesson(2, topic_ddid_only): %v", err)
+	}
+	if !ddLC.HasFullManuscript || ddLC.IsSummaryFallback || len(ddLC.Blocks) != 3 {
+		t.Fatalf("expected article_id_hazy fallback full manuscript, got %+v", ddLC)
+	}
+}

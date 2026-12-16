@@ -56,7 +56,7 @@ func queryProducts(q interface {
 	return out, rows.Err()
 }
 
-// SyncProducts 用远程列表同步某分类：更新远程字段、保留本地字段（自定义分组/置顶/最近学习），并删除远程已不存在的条目。
+// SyncProducts 用远程列表同步某分类：更新远程字段、保留本地字段（自定义分组/置顶/最近学习/已缓存课程目录与元数据），并将不在远程已购列表的旧项降级为 in_library=0（绝不误删已缓存内容）。
 func (d *DB) SyncProducts(category string, list []Product) error {
 	tx, err := d.sql.Begin()
 	if err != nil {
@@ -72,11 +72,15 @@ func (d *DB) SyncProducts(category string, list []Product) error {
 		keep[p.Enid] = true
 		_, err := tx.Exec(`INSERT INTO products(enid,category,kind,alias_id,class_id,title,author,intro,cover_url,total_count,publish_count,progress,is_finished,remote_group,in_library,sort_order,last_studied_at,updated_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)
-ON CONFLICT(enid) DO UPDATE SET category=excluded.category, kind=excluded.kind, alias_id=excluded.alias_id, class_id=excluded.class_id,
- title=excluded.title, author=excluded.author, intro=excluded.intro, cover_url=excluded.cover_url, total_count=excluded.total_count,
- publish_count=excluded.publish_count, progress=excluded.progress, is_finished=excluded.is_finished, remote_group=excluded.remote_group,
+ON CONFLICT(enid) DO UPDATE SET category=excluded.category, kind=excluded.kind,
+ alias_id=CASE WHEN excluded.alias_id<>'' THEN excluded.alias_id ELSE products.alias_id END,
+ class_id=CASE WHEN excluded.class_id<>0 THEN excluded.class_id ELSE products.class_id END,
+ title=excluded.title, author=excluded.author, intro=excluded.intro,
+ cover_url=CASE WHEN excluded.cover_url<>'' THEN excluded.cover_url ELSE products.cover_url END,
+ total_count=excluded.total_count, publish_count=excluded.publish_count,
+ progress=MAX(products.progress, excluded.progress), is_finished=excluded.is_finished, remote_group=excluded.remote_group,
  in_library=1, sort_order=excluded.sort_order, last_studied_at=MAX(products.last_studied_at, excluded.last_studied_at), updated_at=excluded.updated_at`,
-			p.Enid, category, nz(p.Kind, "course"), p.AliasID, p.ClassID, p.Title, p.Author, p.Intro, p.Cover, p.TotalCount, p.PublishCount, p.Progress, b2i(p.IsFinished), p.RemoteGroup, i, p.LastStudiedAt, now)
+			p.Enid, category, nz(p.Kind, defaultKindForCategory(category)), p.AliasID, p.ClassID, p.Title, p.Author, p.Intro, p.Cover, p.TotalCount, p.PublishCount, p.Progress, b2i(p.IsFinished), p.RemoteGroup, i, p.LastStudiedAt, now)
 		if err != nil {
 			return err
 		}
@@ -101,14 +105,53 @@ ON CONFLICT(enid) DO UPDATE SET category=excluded.category, kind=excluded.kind, 
 	}
 	rows.Close()
 	for _, e := range stale {
-		if _, err := tx.Exec(`DELETE FROM products WHERE enid=?`, e); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM search_index WHERE doc_type='product' AND doc_id=?`, e); err != nil {
+		if _, err := tx.Exec(`UPDATE products SET in_library=0, updated_at=? WHERE enid=?`, now, e); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+func defaultKindForCategory(cat string) string {
+	switch cat {
+	case "ebook":
+		return "ebook"
+	case "odob":
+		return "odob"
+	default:
+		return "course"
+	}
+}
+
+func upsertCatalogProductExec(x execer, p Product, now int64) error {
+	if strings.TrimSpace(p.Enid) == "" {
+		return nil
+	}
+	cat := nz(p.Category, "bauhinia")
+	explicitKind := strings.TrimSpace(p.Kind)
+	insertKind := nz(explicitKind, defaultKindForCategory(cat))
+	_, err := x.Exec(`INSERT INTO products(enid,category,kind,alias_id,class_id,title,author,intro,cover_url,total_count,publish_count,progress,is_finished,remote_group,in_library,last_studied_at,updated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)
+ON CONFLICT(enid) DO UPDATE SET
+ category=CASE WHEN excluded.category<>'' THEN excluded.category ELSE products.category END,
+ kind=CASE WHEN ?<>'' THEN ? ELSE products.kind END,
+ alias_id=CASE WHEN excluded.alias_id<>'' THEN excluded.alias_id ELSE products.alias_id END,
+ title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE products.title END,
+ author=CASE WHEN excluded.author<>'' THEN excluded.author ELSE products.author END,
+ intro=CASE WHEN excluded.intro<>'' THEN excluded.intro ELSE products.intro END,
+ cover_url=CASE WHEN excluded.cover_url<>'' THEN excluded.cover_url ELSE products.cover_url END,
+ class_id=CASE WHEN excluded.class_id<>0 THEN excluded.class_id ELSE products.class_id END,
+ total_count=CASE WHEN excluded.total_count<>0 THEN excluded.total_count ELSE products.total_count END,
+ publish_count=CASE WHEN excluded.publish_count<>0 THEN excluded.publish_count ELSE products.publish_count END,
+ progress=MAX(products.progress, excluded.progress),
+ last_studied_at=MAX(products.last_studied_at, excluded.last_studied_at),
+ updated_at=excluded.updated_at`,
+		p.Enid, cat, insertKind, p.AliasID, p.ClassID, p.Title, p.Author, p.Intro, p.Cover, p.TotalCount, p.PublishCount, p.Progress, b2i(p.IsFinished), p.RemoteGroup, p.LastStudiedAt, now,
+		explicitKind, explicitKind)
+	if err == nil && strings.TrimSpace(p.Title) != "" {
+		_ = indexDoc(x, "product", p.Enid, p.Enid, p.Title, p.Author+" "+p.Intro)
+	}
+	return err
 }
 
 // UpsertProduct 插入或更新单个已购产品的远程字段。
@@ -137,25 +180,29 @@ ON CONFLICT(enid) DO UPDATE SET
 
 // UpsertCatalogProduct 缓存官方全库浏览/试读的产品元数据：新记录标记 in_library=0（不污染已购书房），已购记录保持 in_library=1。
 func (d *DB) UpsertCatalogProduct(p Product) error {
-	_, err := d.sql.Exec(`INSERT INTO products(enid,category,kind,alias_id,class_id,title,author,intro,cover_url,total_count,publish_count,progress,is_finished,remote_group,in_library,updated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)
-ON CONFLICT(enid) DO UPDATE SET
- category=CASE WHEN excluded.category<>'' THEN excluded.category ELSE products.category END,
- kind=CASE WHEN excluded.kind<>'' THEN excluded.kind ELSE products.kind END,
- alias_id=CASE WHEN excluded.alias_id<>'' THEN excluded.alias_id ELSE products.alias_id END,
- title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE products.title END,
- author=CASE WHEN excluded.author<>'' THEN excluded.author ELSE products.author END,
- intro=CASE WHEN excluded.intro<>'' THEN excluded.intro ELSE products.intro END,
- cover_url=CASE WHEN excluded.cover_url<>'' THEN excluded.cover_url ELSE products.cover_url END,
- class_id=CASE WHEN excluded.class_id<>0 THEN excluded.class_id ELSE products.class_id END,
- total_count=CASE WHEN excluded.total_count<>0 THEN excluded.total_count ELSE products.total_count END,
- publish_count=CASE WHEN excluded.publish_count<>0 THEN excluded.publish_count ELSE products.publish_count END,
- updated_at=excluded.updated_at`,
-		p.Enid, nz(p.Category, "bauhinia"), nz(p.Kind, "course"), p.AliasID, p.ClassID, p.Title, p.Author, p.Intro, p.Cover, p.TotalCount, p.PublishCount, p.Progress, b2i(p.IsFinished), p.RemoteGroup, d.now().Unix())
-	if err == nil && strings.TrimSpace(p.Title) != "" {
-		_ = indexDoc(d.sql, "product", p.Enid, p.Enid, p.Title, p.Author+" "+p.Intro)
+	return upsertCatalogProductExec(d.sql, p, d.now().Unix())
+}
+
+// BatchUpsertCatalogProducts 在单个事务内批量写入官方目录/最近学习的课程、听书、电子书元数据（in_library=0 不污染已购书架）。
+func (d *DB) BatchUpsertCatalogProducts(list []Product) error {
+	if len(list) == 0 {
+		return nil
 	}
-	return err
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := d.now().Unix()
+	for _, p := range list {
+		if strings.TrimSpace(p.Enid) == "" {
+			continue
+		}
+		if err := upsertCatalogProductExec(tx, p, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ListProducts 列出某分类（空为全部）的已购书房产品：置顶优先，再按远程顺序。
@@ -195,6 +242,37 @@ func (d *DB) GetProduct(enid string) (Product, error) {
 		return p, ErrNotFound
 	}
 	return p, err
+}
+
+// GetProductByEnidOrAlias 按商品 enid 或听书 alias_id 查找产品。
+func (d *DB) GetProductByEnidOrAlias(id string) (Product, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return Product{}, ErrNotFound
+	}
+	p, err := d.GetProduct(id)
+	if err == nil {
+		return p, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return p, err
+	}
+	p, err = scanProduct(d.sql.QueryRow(`SELECT `+productCols+` FROM products WHERE alias_id=? AND alias_id<>'' ORDER BY in_library DESC, updated_at DESC LIMIT 1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	return p, err
+}
+
+// UpdateProductAlias 更新指定产品的 alias_id 双向映射。
+func (d *DB) UpdateProductAlias(enid, aliasID string) error {
+	enid = strings.TrimSpace(enid)
+	aliasID = strings.TrimSpace(aliasID)
+	if enid == "" || aliasID == "" {
+		return nil
+	}
+	_, err := d.sql.Exec(`UPDATE products SET alias_id=?, updated_at=? WHERE enid=?`, aliasID, d.now().Unix(), enid)
+	return err
 }
 
 // PatchProduct 修改本地字段。

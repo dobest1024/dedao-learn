@@ -194,31 +194,44 @@ func (s *Server) handleMediaProxy(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, br)
 }
 
-func (s *Server) resolveLessonAudioURL(kind, enid string) (mediaURL, title string, err error) {
+func (s *Server) resolveLessonAudioURL(kind, enid string) (mediaURL, title, canonicalEnid string, err error) {
+	canonicalEnid = enid
 	var aliasID string
-	if ar, dbErr := s.db.GetArticle(kind, enid); dbErr == nil {
+	if ar, dbErr := s.lookupArticle(kind, enid); dbErr == nil {
+		if ar.Enid != "" {
+			canonicalEnid = ar.Enid
+		}
 		title = ar.Title
 		aliasID = ar.AudioAliasID
 		if ar.DetailJSON != "" {
 			var meta cachedLessonDetail
 			if json.Unmarshal([]byte(ar.DetailJSON), &meta) == nil && meta.Audio != nil && meta.Audio.URL != "" {
-				return meta.Audio.URL, title, nil
+				return meta.Audio.URL, title, canonicalEnid, nil
 			}
 		}
 	}
-	if s.backend == nil {
-		return "", title, &UpstreamError{Kind: "not_found", Code: 404, Msg: "未找到音频地址"}
-	}
-	u, err := s.backend.LessonAudioURL(kind, enid, aliasID)
-	if err != nil {
-		return "", title, err
-	}
-	if title == "" {
-		if ar, dbErr := s.db.GetArticle(kind, enid); dbErr == nil {
-			title = ar.Title
+	if kind == "odob" && aliasID == "" {
+		if p, pErr := s.db.GetProduct(enid); pErr == nil && p.Kind != "odobGroup" && p.AliasID != "" {
+			aliasID = p.AliasID
+			canonicalEnid = p.AliasID
 		}
 	}
-	return u, title, nil
+	if s.backend == nil {
+		return "", title, canonicalEnid, &UpstreamError{Kind: "not_found", Code: 404, Msg: "未找到音频地址"}
+	}
+	u, err := s.backend.LessonAudioURL(kind, canonicalEnid, aliasID)
+	if err != nil {
+		return "", title, canonicalEnid, err
+	}
+	if title == "" {
+		if ar, dbErr := s.lookupArticle(kind, enid); dbErr == nil {
+			title = ar.Title
+			if ar.Enid != "" {
+				canonicalEnid = ar.Enid
+			}
+		}
+	}
+	return u, title, canonicalEnid, nil
 }
 
 func (s *Server) handleLessonMedia(w http.ResponseWriter, r *http.Request) {
@@ -228,17 +241,17 @@ func (s *Server) handleLessonMedia(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "无效的单讲参数")
 		return
 	}
-	if ar, err := s.db.GetArticle(kind, enid); err == nil && ar.LocalAudioPath != "" {
+	if ar, err := s.lookupArticle(kind, enid); err == nil && ar.LocalAudioPath != "" {
 		if f, err := os.Open(ar.LocalAudioPath); err == nil {
 			defer f.Close()
 			if st, err := f.Stat(); err == nil && !st.IsDir() && st.Size() > 0 {
 				w.Header().Set("Content-Type", "audio/mpeg")
-				http.ServeContent(w, r, filepathBaseMP3(enid), st.ModTime(), f)
+				http.ServeContent(w, r, filepathBaseMP3(nz(ar.Enid, enid)), st.ModTime(), f)
 				return
 			}
 		}
 	}
-	rawURL, _, err := s.resolveLessonAudioURL(kind, enid)
+	rawURL, _, _, err := s.resolveLessonAudioURL(kind, enid)
 	if err != nil {
 		s.writeBackendErr(w, err)
 		return
@@ -274,7 +287,7 @@ func (s *Server) handleDownloadLesson(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", cache.ErrNoFFmpeg.Error())
 		return
 	}
-	mediaURL, title, err := s.resolveLessonAudioURL(kind, enid)
+	mediaURL, title, canonicalEnid, err := s.resolveLessonAudioURL(kind, enid)
 	if err != nil {
 		s.writeBackendErr(w, err)
 		return
@@ -285,7 +298,7 @@ func (s *Server) handleDownloadLesson(w http.ResponseWriter, r *http.Request) {
 	}
 	status, err := s.downloader.Enqueue(cache.Job{
 		Kind:     kind,
-		Enid:     enid,
+		Enid:     nz(canonicalEnid, enid),
 		Title:    nz(title, enid),
 		MediaURL: mediaURL,
 	})

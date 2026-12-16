@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 // Run 富文本片段（与 CONTRACT §3/§4 一致）。
@@ -41,6 +42,7 @@ type Lesson struct {
 	HasVideo       bool    `json:"hasVideo"`
 	HighlightCount int     `json:"highlightCount"`
 	AudioCached    bool    `json:"audioCached"`
+	ContentCached  bool    `json:"contentCached"`
 	ListenPosition float64 `json:"listenPosition"`
 }
 
@@ -70,6 +72,23 @@ type ArticleRow struct {
 	HighlightCount int
 }
 
+// IsContentCached 判断单讲完整正文是否已落盘 SQLite（听书公开导读摘要降级块不计为完整文稿已缓存）。
+func (a ArticleRow) IsContentCached() bool {
+	b := strings.TrimSpace(a.BlocksJSON)
+	if b == "" || b == "[]" || b == "null" {
+		return false
+	}
+	if a.DetailJSON != "" {
+		var meta struct {
+			IsSummaryFallback bool `json:"isSummaryFallback"`
+		}
+		if json.Unmarshal([]byte(a.DetailJSON), &meta) == nil && meta.IsSummaryFallback {
+			return false
+		}
+	}
+	return true
+}
+
 // ToLesson 转为 API Lesson DTO。
 func (a ArticleRow) ToLesson() Lesson {
 	return Lesson{
@@ -85,6 +104,7 @@ func (a ArticleRow) ToLesson() Lesson {
 		HasVideo:       a.HasVideo,
 		HighlightCount: a.HighlightCount,
 		AudioCached:    a.LocalAudioPath != "",
+		ContentCached:  a.IsContentCached(),
 		ListenPosition: a.ListenPosition,
 	}
 }
@@ -199,6 +219,74 @@ func (d *DB) GetArticle(kind, enid string) (ArticleRow, error) {
 		return a, ErrNotFound
 	}
 	return a, err
+}
+
+// GetOdobArticle 按 audio_alias_id 或商品 topic_encode_id（enid）双向查找单本听书文稿记录。
+func (d *DB) GetOdobArticle(id string) (ArticleRow, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ArticleRow{}, ErrNotFound
+	}
+
+	var fallback *ArticleRow
+	consider := func(a ArticleRow) (ArticleRow, bool) {
+		if strings.TrimSpace(a.BlocksJSON) != "" {
+			return a, true
+		}
+		if fallback == nil {
+			cp := a
+			fallback = &cp
+		}
+		return ArticleRow{}, false
+	}
+
+	if a, err := d.GetArticle("odob", id); err == nil {
+		if hit, ok := consider(a); ok {
+			return hit, nil
+		}
+	}
+
+	prod, prodErr := d.GetProduct(id)
+	isGroup := prodErr == nil && prod.Kind == "odobGroup"
+
+	if prodErr == nil && !isGroup && prod.AliasID != "" && prod.AliasID != id {
+		if a, err := d.GetArticle("odob", prod.AliasID); err == nil {
+			if hit, ok := consider(a); ok {
+				return hit, nil
+			}
+		}
+	}
+
+	if a, err := scanArticle(d.sql.QueryRow(`SELECT `+articleCols+` FROM articles a WHERE a.kind='odob' AND a.audio_alias_id=? ORDER BY LENGTH(a.blocks_json) DESC, a.updated_at DESC LIMIT 1`, id)); err == nil {
+		if hit, ok := consider(a); ok {
+			return hit, nil
+		}
+	}
+
+	if !isGroup {
+		var cnt int
+		_ = d.sql.QueryRow(`SELECT COUNT(1) FROM articles WHERE kind='odob' AND product_enid=?`, id).Scan(&cnt)
+		if cnt == 1 {
+			if a, err := scanArticle(d.sql.QueryRow(`SELECT `+articleCols+` FROM articles a WHERE a.kind='odob' AND a.product_enid=? LIMIT 1`, id)); err == nil {
+				if hit, ok := consider(a); ok {
+					return hit, nil
+				}
+			}
+		}
+	}
+
+	if pByAlias, err := d.GetProductByEnidOrAlias(id); err == nil && pByAlias.Kind != "odobGroup" && pByAlias.Enid != "" && pByAlias.Enid != id {
+		if a, aErr := d.GetArticle("odob", pByAlias.Enid); aErr == nil {
+			if hit, ok := consider(a); ok {
+				return hit, nil
+			}
+		}
+	}
+
+	if fallback != nil {
+		return *fallback, nil
+	}
+	return ArticleRow{}, ErrNotFound
 }
 
 // ListProductArticles 获取某课程下所有单讲（按 seq 升序）。

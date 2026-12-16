@@ -1,11 +1,32 @@
 package dedao
 
 import (
+	"encoding/json"
 	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 )
+
+type flexibleString string
+
+func (s *flexibleString) UnmarshalJSON(data []byte) error {
+	t := strings.TrimSpace(string(data))
+	if t == "" || t == "null" {
+		*s = ""
+		return nil
+	}
+	if strings.HasPrefix(t, `"`) {
+		var str string
+		if err := json.Unmarshal(data, &str); err != nil {
+			return err
+		}
+		*s = flexibleString(str)
+		return nil
+	}
+	*s = flexibleString(t)
+	return nil
+}
 
 // AllCategoryNavEnid 为得到网页版官方分类页中「全部分类 / 全部」标签的固定 Enid。
 const AllCategoryNavEnid = "X9vmWzAl54WYrJ78ayq1VjKbDeZRxzpvnpXEBOlvko9L026gdm3AnGNMDkG1x8JR"
@@ -630,22 +651,25 @@ type OdobDetail struct {
 
 type rawOdobTopicDetailResp struct {
 	Detail struct {
-		ID            int          `json:"id"`
-		AudioID       string       `json:"audio_id"`
-		TopicEncodeID string       `json:"topic_encode_id"`
-		Title         string       `json:"title"`
-		Icon          string       `json:"icon"`
-		Duration      int          `json:"duration"`
-		AudioPrice    string       `json:"audio_price"`
-		AudioSummary  string       `json:"audio_summary"`
-		PublishTime   int64        `json:"publish_time"`
-		IsVip         flexibleBool `json:"is_vip"`
-		IsBuy         flexibleBool `json:"is_buy"`
-		InBookrack    flexibleBool `json:"in_bookrack"`
-		IsLimitFree   flexibleBool `json:"is_limit_free"`
-		HasPlayAuth   flexibleBool `json:"has_play_auth"`
-		LearnCount    int          `json:"learn_count"`
-		AgencyDetail  struct {
+		ID             int            `json:"id"`
+		AliasID        string         `json:"alias_id"`
+		AudioID        string         `json:"audio_id"`
+		TopicEncodeID  string         `json:"topic_encode_id"`
+		Title          string         `json:"title"`
+		Icon           string         `json:"icon"`
+		Duration       int            `json:"duration"`
+		AudioPrice     string         `json:"audio_price"`
+		AudioSummary   string         `json:"audio_summary"`
+		PublishTime    int64          `json:"publish_time"`
+		DdArticleID    flexibleString `json:"dd_article_id"`
+		DdArticleIDStr string         `json:"dd_article_id_str"`
+		IsVip          flexibleBool   `json:"is_vip"`
+		IsBuy          flexibleBool   `json:"is_buy"`
+		InBookrack     flexibleBool   `json:"in_bookrack"`
+		IsLimitFree    flexibleBool   `json:"is_limit_free"`
+		HasPlayAuth    flexibleBool   `json:"has_play_auth"`
+		LearnCount     int            `json:"learn_count"`
+		AgencyDetail   struct {
 			Name            string `json:"name"`
 			Intro           string `json:"intro"`
 			QcgMemberName   string `json:"qcg_member_name"`
@@ -660,24 +684,25 @@ type rawOdobTopicDetailResp struct {
 
 type rawOdobAliasDetailResp struct {
 	Detail struct {
-		TopicEncodeID string       `json:"topic_encode_id"`
-		AudioID       string       `json:"audio_id"`
-		AliasID       string       `json:"alias_id"`
-		Title         string       `json:"title"`
-		Summary       string       `json:"summary"`
-		ShareSummary  string       `json:"share_summary"`
-		Slogan        string       `json:"slogan"`
-		Icon          string       `json:"icon"`
-		IndexImg      string       `json:"index_img"`
-		AudioListIcon string       `json:"audio_list_icon"`
-		Duration      int          `json:"duration"`
-		ReaderName    string       `json:"reader_name"`
-		MP3PlayURL    string       `json:"mp3_play_url"`
-		TrialDuration int          `json:"trial_duration"`
-		DdArticleID   string       `json:"dd_article_id"`
-		HasPlayAuth   flexibleBool `json:"has_play_auth"`
-		IsVip         flexibleBool `json:"is_vip"`
-		IsFree        int          `json:"is_free"`
+		TopicEncodeID  string         `json:"topic_encode_id"`
+		AudioID        string         `json:"audio_id"`
+		AliasID        string         `json:"alias_id"`
+		Title          string         `json:"title"`
+		Summary        string         `json:"summary"`
+		ShareSummary   string         `json:"share_summary"`
+		Slogan         string         `json:"slogan"`
+		Icon           string         `json:"icon"`
+		IndexImg       string         `json:"index_img"`
+		AudioListIcon  string         `json:"audio_list_icon"`
+		Duration       int            `json:"duration"`
+		ReaderName     string         `json:"reader_name"`
+		MP3PlayURL     string         `json:"mp3_play_url"`
+		TrialDuration  int            `json:"trial_duration"`
+		DdArticleID    flexibleString `json:"dd_article_id"`
+		DdArticleIDStr string         `json:"dd_article_id_str"`
+		HasPlayAuth    flexibleBool   `json:"has_play_auth"`
+		IsVip          flexibleBool   `json:"is_vip"`
+		IsFree         int            `json:"is_free"`
 	} `json:"audio_detail"`
 }
 
@@ -694,7 +719,7 @@ func (c *Client) OdobAudioDetail(id string) (*OdobDetail, error) {
 		topicErr  error
 	)
 	topicErr = c.getJSON("/pc/odob/pc/audio/detail", map[string]string{"topic_id_str": id}, &topicResp)
-	if topicErr == nil && (strings.TrimSpace(topicResp.Detail.AudioID) != "" || strings.TrimSpace(topicResp.Detail.Title) != "") {
+	if topicErr == nil && (strings.TrimSpace(topicResp.Detail.AliasID) != "" || strings.TrimSpace(topicResp.Detail.AudioID) != "" || strings.TrimSpace(topicResp.Detail.Title) != "") {
 		hasTopic = true
 	}
 
@@ -704,8 +729,10 @@ func (c *Client) OdobAudioDetail(id string) (*OdobDetail, error) {
 		aliasErr  error
 	)
 	aliasQueryID := id
-	if hasTopic && strings.TrimSpace(topicResp.Detail.AudioID) != "" {
-		aliasQueryID = strings.TrimSpace(topicResp.Detail.AudioID)
+	if hasTopic {
+		if cand := firstNonEmpty(strings.TrimSpace(topicResp.Detail.AliasID), strings.TrimSpace(topicResp.Detail.AudioID)); cand != "" {
+			aliasQueryID = cand
+		}
 	}
 	aliasErr = c.postJSON("/pc/odob/pc/audio/detail/alias", map[string]any{"alias_id": aliasQueryID}, &aliasResp)
 	if aliasErr == nil && (strings.TrimSpace(aliasResp.Detail.Title) != "" || aliasResp.Detail.Duration > 0 || strings.TrimSpace(aliasResp.Detail.MP3PlayURL) != "") {
@@ -716,7 +743,7 @@ func (c *Client) OdobAudioDetail(id string) (*OdobDetail, error) {
 	if !hasTopic && hasAlias {
 		if te := strings.TrimSpace(aliasResp.Detail.TopicEncodeID); te != "" && te != id {
 			if err := c.getJSON("/pc/odob/pc/audio/detail", map[string]string{"topic_id_str": te}, &topicResp); err == nil &&
-				(strings.TrimSpace(topicResp.Detail.AudioID) != "" || strings.TrimSpace(topicResp.Detail.Title) != "") {
+				(strings.TrimSpace(topicResp.Detail.AliasID) != "" || strings.TrimSpace(topicResp.Detail.AudioID) != "" || strings.TrimSpace(topicResp.Detail.Title) != "") {
 				hasTopic = true
 			}
 		}
@@ -735,8 +762,8 @@ func (c *Client) OdobAudioDetail(id string) (*OdobDetail, error) {
 	out := &OdobDetail{}
 	if hasTopic {
 		td := topicResp.Detail
-		out.Enid = firstNonEmpty(strings.TrimSpace(td.TopicEncodeID), id)
-		out.AliasID = strings.TrimSpace(td.AudioID)
+		out.Enid = firstNonEmpty(strings.TrimSpace(td.TopicEncodeID), strings.TrimSpace(aliasResp.Detail.TopicEncodeID), id)
+		out.AliasID = firstNonEmpty(strings.TrimSpace(td.AliasID), strings.TrimSpace(td.AudioID))
 		out.Title = strings.TrimSpace(td.Title)
 		out.Summary = strings.TrimSpace(td.AudioSummary)
 		out.Cover = normalizeAssetURL(td.Icon)
@@ -745,6 +772,9 @@ func (c *Client) OdobAudioDetail(id string) (*OdobDetail, error) {
 		out.PublishTime = td.PublishTime
 		if out.PublishTime > 1_000_000_000_000 {
 			out.PublishTime /= 1000
+		}
+		if ddID := firstNonEmpty(strings.TrimSpace(td.DdArticleIDStr), strings.TrimSpace(string(td.DdArticleID))); ddID != "" && ddID != "0" {
+			out.DdArticleID = ddID
 		}
 		out.Author = strings.TrimSpace(firstNonEmpty(td.AgencyDetail.QcgMemberName, td.AgencyDetail.Name))
 		out.AuthorIntro = strings.TrimSpace(td.AgencyDetail.Intro)
@@ -773,8 +803,8 @@ func (c *Client) OdobAudioDetail(id string) (*OdobDetail, error) {
 		if out.Enid == "" {
 			out.Enid = firstNonEmpty(strings.TrimSpace(ad.TopicEncodeID), id)
 		}
-		if out.AliasID == "" {
-			out.AliasID = firstNonEmpty(strings.TrimSpace(ad.AliasID), strings.TrimSpace(ad.AudioID), aliasQueryID)
+		if out.AliasID == "" || (strings.TrimSpace(topicResp.Detail.AliasID) == "" && strings.TrimSpace(ad.AliasID) != "") {
+			out.AliasID = firstNonEmpty(strings.TrimSpace(ad.AliasID), strings.TrimSpace(ad.AudioID), out.AliasID, aliasQueryID)
 		}
 		if out.Title == "" {
 			out.Title = strings.TrimSpace(ad.Title)
@@ -802,7 +832,9 @@ func (c *Client) OdobAudioDetail(id string) (*OdobDetail, error) {
 		}
 		out.MP3PlayURL = strings.TrimSpace(ad.MP3PlayURL)
 		out.TrialDuration = ad.TrialDuration
-		out.DdArticleID = strings.TrimSpace(ad.DdArticleID)
+		if ddID := firstNonEmpty(strings.TrimSpace(ad.DdArticleIDStr), strings.TrimSpace(string(ad.DdArticleID))); ddID != "" && ddID != "0" {
+			out.DdArticleID = ddID
+		}
 	}
 
 	if out.AliasID == "" {
