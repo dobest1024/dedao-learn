@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -996,28 +997,251 @@ func (b *DedaoBackend) LessonAudioURL(kind, enid, audioAliasID string) (string, 
 	return lb.Audio.URL, nil
 }
 
-// Comments 获取单讲热门留言。
-func (b *DedaoBackend) Comments(_, enid string, page, limit int) (*CommentPage, error) {
+func proxyImgURL(u string) string {
+	u = strings.TrimSpace(u)
+	if u == "" || strings.HasPrefix(u, "/api/img?") || strings.HasPrefix(u, "data:") {
+		return u
+	}
+	if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+		return "/api/img?u=" + url.QueryEscape(u)
+	}
+	return u
+}
+
+func convertDedaoComment(c dedao.Comment) Comment {
+	imgs := make([]CommentImage, 0, len(c.Images))
+	for _, im := range c.Images {
+		if u := proxyImgURL(im.URL); u != "" {
+			imgs = append(imgs, CommentImage{URL: u, Width: im.Width, Height: im.Height})
+		}
+	}
+	var topic *CommentTopicRef
+	if c.TopicID != "" || c.TopicName != "" {
+		topic = &CommentTopicRef{ID: c.TopicID, Name: c.TopicName}
+	}
+	return Comment{
+		ID:          c.ID,
+		Author:      c.Author,
+		Avatar:      proxyImgURL(c.Avatar),
+		AuthorUID:   c.AuthorUID,
+		AuthorTag:   c.AuthorTag,
+		IsV:         c.IsV,
+		Follow:      c.Follow,
+		Content:     c.Content,
+		Images:      imgs,
+		Likes:       c.Likes,
+		IsLiked:     c.IsLiked,
+		ReplyCount:  c.ReplyCount,
+		Reply:       c.Reply,
+		ReplyAuthor: c.ReplyAuthor,
+		ReplyTime:   normUnixSec(c.ReplyTime),
+		CreateTime:  normUnixSec(c.CreateTime),
+		IsElite:     c.IsElite,
+		IsMine:      c.IsMine,
+		IsPrivate:   c.IsPrivate,
+		Topic:       topic,
+	}
+}
+
+func convertDedaoReply(r dedao.CommentReply) CommentReply {
+	subs := make([]CommentReply, 0, len(r.Replies))
+	for _, sub := range r.Replies {
+		subs = append(subs, convertDedaoReply(sub))
+	}
+	return CommentReply{
+		ID:         r.ID,
+		Author:     r.Author,
+		Avatar:     proxyImgURL(r.Avatar),
+		AuthorUID:  r.AuthorUID,
+		ReplyTo:    r.ReplyTo,
+		Content:    r.Content,
+		CreateTime: normUnixSec(r.CreateTime),
+		ReplyCount: r.ReplyCount,
+		Replies:    subs,
+	}
+}
+
+// Comments 获取单讲留言（支持精选/全部、综合排序/最新发布、只看作者回复）。
+func (b *DedaoBackend) Comments(q CommentQuery) (*CommentPage, error) {
 	cli := b.clientOrAnon()
-	cp, err := cli.ArticleComments(enid, page, limit)
+	tab := q.Tab
+	if tab != "all" {
+		tab = "elite"
+	}
+	sortBy := q.Sort
+	if sortBy != "create" {
+		sortBy = "like"
+	}
+	cp, err := cli.ArticleCommentList(dedao.CommentListQuery{
+		Enid:        q.Enid,
+		Elite:       tab == "elite",
+		SortBy:      sortBy,
+		OnlyReplied: q.OnlyReplied,
+		Page:        q.Page,
+		Limit:       q.Limit,
+	})
 	if err != nil {
 		return nil, mapDedaoErr(err)
 	}
 	out := &CommentPage{
 		List:    make([]Comment, 0, len(cp.List)),
+		Total:   cp.Total,
 		HasMore: cp.HasMore,
+		Tab:     tab,
 	}
 	for _, c := range cp.List {
-		out.List = append(out.List, Comment{
-			ID:          c.ID,
-			Author:      c.Author,
-			Avatar:      c.Avatar,
-			Content:     c.Content,
-			Likes:       c.Likes,
-			Reply:       c.Reply,
-			ReplyAuthor: c.ReplyAuthor,
-			CreateTime:  normUnixSec(c.CreateTime),
-		})
+		out.List = append(out.List, convertDedaoComment(c))
+	}
+	// 上游精选标签 total 字段返回的是全部留言总数；若第一页已取完精选，则用实际精选条数。
+	if tab == "elite" && !out.HasMore && q.Page <= 1 {
+		out.Total = len(out.List)
+	}
+	return out, nil
+}
+
+// MyComments 获取我在本讲已发表的留言。
+func (b *DedaoBackend) MyComments(_, enid string) ([]Comment, error) {
+	cli, _, err := b.activeClient()
+	if err != nil {
+		if errors.Is(err, ErrNotLoggedIn) {
+			return []Comment{}, nil
+		}
+		return nil, err
+	}
+	list, err := cli.MyArticleComments(enid)
+	if err != nil {
+		return nil, mapDedaoErr(err)
+	}
+	out := make([]Comment, 0, len(list))
+	for _, c := range list {
+		out = append(out, convertDedaoComment(c))
+	}
+	return out, nil
+}
+
+// CreateComment 发表课程单讲留言（写接口，用户已授权）。
+func (b *DedaoBackend) CreateComment(p CreateCommentParams) (*Comment, error) {
+	cli, acc, err := b.activeClient()
+	if err != nil {
+		return nil, err
+	}
+	c, err := cli.CreateComment(dedao.CreateCommentInput{
+		DetailEnid: p.Enid,
+		Content:    p.Content,
+		Private:    !p.Public,
+		TopicID:    p.TopicID,
+	})
+	if err != nil {
+		return nil, mapDedaoErr(err)
+	}
+	out := convertDedaoComment(*c)
+	out.IsMine = true
+	if out.ID == "" {
+		out.ID = "local-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+	if out.Author == "" {
+		out.Author = acc.Name
+	}
+	if out.Avatar == "" {
+		out.Avatar = proxyImgURL(acc.Avatar)
+	}
+	if out.AuthorUID == "" {
+		out.AuthorUID = acc.UIDHazy
+	}
+	if out.CreateTime == 0 {
+		out.CreateTime = time.Now().Unix()
+	}
+	return &out, nil
+}
+
+// CommentReplies 获取留言楼中楼回复列表。
+func (b *DedaoBackend) CommentReplies(noteID, cursor string, count int) (*CommentReplyPage, error) {
+	cli := b.clientOrAnon()
+	rp, err := cli.CommentReplies(noteID, cursor, count)
+	if err != nil {
+		return nil, mapDedaoErr(err)
+	}
+	out := &CommentReplyPage{
+		List:    make([]CommentReply, 0, len(rp.List)),
+		Total:   rp.Total,
+		HasMore: rp.HasMore,
+		Cursor:  rp.Cursor,
+	}
+	for _, r := range rp.List {
+		out.List = append(out.List, convertDedaoReply(r))
+	}
+	return out, nil
+}
+
+// LikeComment 点赞或取消点赞留言。
+func (b *DedaoBackend) LikeComment(noteID string, like bool) error {
+	cli, _, err := b.activeClient()
+	if err != nil {
+		return err
+	}
+	return mapDedaoErr(cli.LikeComment(noteID, like))
+}
+
+// DeleteComment 删除自己的留言。
+func (b *DedaoBackend) DeleteComment(noteID, enid string) error {
+	cli, _, err := b.activeClient()
+	if err != nil {
+		return err
+	}
+	return mapDedaoErr(cli.DeleteComment(noteID, enid))
+}
+
+// ReportReasons 获取举报原因列表。
+func (b *DedaoBackend) ReportReasons() ([]ReportReason, error) {
+	cli := b.clientOrAnon()
+	list, err := cli.ReportReasons()
+	if err != nil {
+		return nil, mapDedaoErr(err)
+	}
+	out := make([]ReportReason, 0, len(list))
+	for _, r := range list {
+		out = append(out, ReportReason{Type: r.Type, Info: r.Info, IsOther: r.IsOther})
+	}
+	return out, nil
+}
+
+// ReportComment 举报留言。
+func (b *DedaoBackend) ReportComment(noteID, authorUID, info string) error {
+	cli, _, err := b.activeClient()
+	if err != nil {
+		return err
+	}
+	return mapDedaoErr(cli.ReportComment(noteID, authorUID, info))
+}
+
+// FollowUser 关注或取消关注用户。
+func (b *DedaoBackend) FollowUser(uid string, follow bool) error {
+	cli, _, err := b.activeClient()
+	if err != nil {
+		return err
+	}
+	return mapDedaoErr(cli.FollowUser(uid, follow))
+}
+
+// CommentTopics 查询最近使用/推荐话题或按关键词搜索话题。
+func (b *DedaoBackend) CommentTopics(q string) ([]CommentTopic, error) {
+	cli := b.clientOrAnon()
+	q = strings.TrimSpace(q)
+	var (
+		list []dedao.CommentTopic
+		err  error
+	)
+	if q == "" {
+		list, err = cli.RecentTopics()
+	} else {
+		list, err = cli.SearchTopics(q)
+	}
+	if err != nil {
+		return nil, mapDedaoErr(err)
+	}
+	out := make([]CommentTopic, 0, len(list))
+	for _, t := range list {
+		out = append(out, CommentTopic{ID: t.ID, Name: t.Name, Intro: t.Intro, NotesCount: t.NotesCount})
 	}
 	return out, nil
 }

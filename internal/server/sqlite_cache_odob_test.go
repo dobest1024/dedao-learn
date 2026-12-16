@@ -247,10 +247,12 @@ func (b *countingCacheBackend) Lesson(kind, enid string) (*LessonBundle, error) 
 	}, nil
 }
 
-func (b *countingCacheBackend) Comments(kind, enid string, page, _ int) (*CommentPage, error) {
-	v := b.bump(fmt.Sprintf("comments:%s:%s:%d", kind, enid, page))
+func (b *countingCacheBackend) Comments(q CommentQuery) (*CommentPage, error) {
+	v := b.bump(fmt.Sprintf("comments:%s:%s:%d", q.Kind, q.Enid, q.Page))
 	return &CommentPage{
 		HasMore: false,
+		Total:   1,
+		Tab:     q.Tab,
 		List: []Comment{
 			{ID: "c1", Author: "同学甲", Content: fmt.Sprintf("精彩留言 v%d", v), Likes: 12},
 		},

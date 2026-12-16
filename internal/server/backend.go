@@ -118,22 +118,106 @@ type LessonBundle struct {
 	IsSummaryFallback bool
 }
 
-// Comment 单讲热门留言（CONTRACT §4）。
+// CommentImage 留言配图（url 经 /api/img 代理）。
+type CommentImage struct {
+	URL    string `json:"url"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
+// CommentTopicRef 留言关联话题引用。
+type CommentTopicRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Comment 单讲留言（CONTRACT §4「单讲评论区」）。
 type Comment struct {
-	ID          string `json:"id"`
-	Author      string `json:"author"`
-	Avatar      string `json:"avatar"`
-	Content     string `json:"content"`
-	Likes       int    `json:"likes"`
-	Reply       string `json:"reply"`
-	ReplyAuthor string `json:"replyAuthor"`
-	CreateTime  int64  `json:"createTime"`
+	ID          string           `json:"id"`
+	Author      string           `json:"author"`
+	Avatar      string           `json:"avatar"`
+	AuthorUID   string           `json:"authorUid"`
+	AuthorTag   string           `json:"authorTag"`
+	IsV         bool             `json:"isV"`
+	Follow      int              `json:"follow"`
+	Content     string           `json:"content"`
+	Images      []CommentImage   `json:"images"`
+	Likes       int              `json:"likes"`
+	IsLiked     bool             `json:"isLiked"`
+	ReplyCount  int              `json:"replyCount"`
+	Reply       string           `json:"reply"`
+	ReplyAuthor string           `json:"replyAuthor"`
+	ReplyTime   int64            `json:"replyTime"`
+	CreateTime  int64            `json:"createTime"`
+	IsElite     bool             `json:"isElite"`
+	IsMine      bool             `json:"isMine"`
+	IsPrivate   bool             `json:"isPrivate"`
+	Topic       *CommentTopicRef `json:"topic,omitempty"`
+}
+
+// CommentQuery 单讲留言列表查询条件。
+type CommentQuery struct {
+	Kind        string
+	Enid        string
+	Tab         string // "elite" | "all"
+	Sort        string // "like" | "create"
+	OnlyReplied bool
+	Page        int
+	Limit       int
 }
 
 // CommentPage 留言分页。
 type CommentPage struct {
-	List    []Comment `json:"list"`
-	HasMore bool      `json:"hasMore"`
+	List     []Comment `json:"list"`
+	Total    int       `json:"total"`
+	HasMore  bool      `json:"hasMore"`
+	Tab      string    `json:"tab"`
+	CanPost  bool      `json:"canPost"`
+	PostHint string    `json:"postHint"`
+}
+
+// CommentReply 楼中楼回复。
+type CommentReply struct {
+	ID         string         `json:"id"`
+	Author     string         `json:"author"`
+	Avatar     string         `json:"avatar"`
+	AuthorUID  string         `json:"authorUid"`
+	ReplyTo    string         `json:"replyTo,omitempty"`
+	Content    string         `json:"content"`
+	CreateTime int64          `json:"createTime"`
+	ReplyCount int            `json:"replyCount"`
+	Replies    []CommentReply `json:"replies"`
+}
+
+// CommentReplyPage 楼中楼分页。
+type CommentReplyPage struct {
+	List    []CommentReply `json:"list"`
+	Total   int            `json:"total"`
+	HasMore bool           `json:"hasMore"`
+	Cursor  string         `json:"cursor"`
+}
+
+// ReportReason 举报原因。
+type ReportReason struct {
+	Type    int    `json:"type"`
+	Info    string `json:"info"`
+	IsOther bool   `json:"isOther"`
+}
+
+// CommentTopic 留言话题。
+type CommentTopic struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Intro      string `json:"intro"`
+	NotesCount int    `json:"notesCount"`
+}
+
+// CreateCommentParams 发表评论参数。
+type CreateCommentParams struct {
+	Enid    string
+	Content string
+	Public  bool
+	TopicID string
 }
 
 // RecentEntry 远端最近学习条目。
@@ -314,7 +398,16 @@ type Backend interface {
 	Course(enid string, cached *db.Product) (*CourseBundle, error)
 	Lesson(kind, enid string) (*LessonBundle, error)
 	LessonAudioURL(kind, enid, audioAliasID string) (string, error)
-	Comments(kind, enid string, page, limit int) (*CommentPage, error)
+	Comments(q CommentQuery) (*CommentPage, error)
+	MyComments(kind, enid string) ([]Comment, error)
+	CreateComment(p CreateCommentParams) (*Comment, error)
+	CommentReplies(noteID, cursor string, count int) (*CommentReplyPage, error)
+	LikeComment(noteID string, like bool) error
+	DeleteComment(noteID, enid string) error
+	ReportReasons() ([]ReportReason, error)
+	ReportComment(noteID, authorUID, info string) error
+	FollowUser(uid string, follow bool) error
+	CommentTopics(q string) ([]CommentTopic, error)
 
 	EbookDetail(enid string) (*EbookDetail, error)
 	EbookInfo(enid string) (*EbookInfo, error)

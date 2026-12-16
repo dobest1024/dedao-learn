@@ -7,7 +7,7 @@
 
 - **严禁输出明文凭据**：任何 Cookie / GAT / ISID / token / csrf / API Key 的值，不得出现在日志、终端输出、测试快照、board 帖子、git 提交中。调试只打印键名或 `len=N`。
 - 测试数据隔离：所有自动化单测与端到端实测必须使用临时数据目录：`DEDAO_LEARN_DATA_DIR="$(mktemp -d)"`，绝不污染用户 `~/.dedao-learn/`，且软件自身不读取外部 `dedao-dl` 配置。
-- **对得到账号零写操作**：禁止调用加书架、移出书架、学习时长上报、发评论/点赞等任何写接口。只读。
+- **对得到账号零写操作，唯一例外是「单讲评论区」**：用户已授权在本软件内对自己已购课程的单讲评论区进行发表 / 删除自己的留言 / 举报 / 点赞 / 关注（接口清单见 §4「单讲评论区」）。发表、删除、举报须用户在界面点击确认对话框后才发送；点赞、关注为轻操作，但同一对象 1 秒内只发 1 次并失败回滚；发表同一用户 10 秒内只允许 1 条。其余写接口（加书架、移出书架、学习时长 / 进度上报、电子书笔记等）仍然禁止。自动化测试一律用 `httptest` 假上游，严禁对真实账号执行任何写操作。
 - 电子书 `get_pages` 必须走全局令牌桶（≤0.2 req/s，参考 `example/dedao-gui/backend/services/ebook.go`），测试时最多请求 1~2 批。其他接口测试也要克制（串行、少量）。
 - 不要 `kill` 不属于自己的进程；起本地服务用自己的端口（见 §6）。
 
@@ -124,7 +124,42 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 - `DELETE /api/course/{enid}/prefetch` → `{stopped:bool}`
 - `GET /api/lesson/{kind}/{enid}?refresh=0|1` → `{lesson: Lesson, productEnid, productTitle, author, blocks:[Block], audio?:{src, duration, title}, video?:{src, caption?, cover}, prevEnid?, nextEnid?, hasFullManuscript?:bool, isSummaryFallback?:bool}`（`kind="odob"` 同时兼容传入商品 `topic_encode_id` 与音频 `alias_id` 双向 0ms 命中同一篇听书文稿；匿名/历史摘要兜底缓存在已登录状态下自动自愈升级为完整听书逐字文稿 AST；未购锁定的付费课程讲次返回 403 `code:"forbidden"` 友好中文提示 `"该讲为付费内容，登录已购或开通会员后可学习"`）
   `audio.src` / `video.src` 一律是本地代理地址（见媒体）。Block JSON 字段：`{type, level, text, runs:[{text,bold,highlight,link}], items:[[Run]], url, legend, width, height}`，图片 url 已改写为 `/api/img?u=...`。
-- `GET /api/lesson/{kind}/{enid}/comments?page=1&refresh=0|1` → `{list:[{id, author, avatar, content, likes, reply, replyAuthor, createTime}], hasMore}`（默认走 SQLite `entity_cache("lesson_comments", ...)` 0ms 返回）
+**单讲评论区（与得到网页版对齐）**
+
+`Comment = {id(note_id_hazy), author, avatar(/api/img 代理), authorUid(uid_hazy), authorTag(认证说明 Vinfo), isV, follow(0 未关注|1 已关注|2 粉丝|3 互关), content, images:[{url(/api/img 代理), width, height}], likes, isLiked, replyCount, reply, replyAuthor, replyTime, createTime, isElite, isMine, isPrivate, topic?:{id, name}}`
+
+- `GET /api/lesson/{kind}/{enid}/comments?tab=elite|all&sort=like|create&onlyReplied=0|1&page=1&refresh=0|1` → `{list:[Comment], total, hasMore, tab, canPost, postHint}`
+  - `tab=elite`（默认，精选）→ 上游 `is_new:false`；`tab=all`（全部）→ `is_new:true`。`sort=like`（默认，网页「综合排序」）/ `create`（「最新发布」）；`onlyReplied=1` 对应「只看作者回复」。
+  - `total` 为上游总留言数（两个标签相同）；精选标签在单页取完时 `total` 改为精选条数。`isElite` = 上游 `state==6`，`isPrivate` = `state==3`。
+  - 列表走 SQLite `entity_cache("lesson_comments", "kind:enid:tab:sort:r{0|1}:p{page}")` 0ms 返回；`canPost/postHint` 每次实时计算不入缓存（未登录 → `"登录后可发表评论"`；非课程或未购 → `"仅已购课程可发表评论"`）。
+- `GET /api/lesson/{kind}/{enid}/comments/mine` → `{list:[Comment]}`（我在本讲的留言，含私密；未登录返回空列表）
+- `POST /api/lesson/course/{enid}/comments` `{content, public?:bool(默认 true), topicId?}` → `Comment`（**写**；需登录 401、该讲所属课程已购 403 `forbidden`「仅已购课程可发表评论」、`content` 去首尾空白后 1–5000 字 400、同一账号 10 秒 1 条 429；成功后清除该讲全部 `lesson_comments` 缓存）
+- `GET /api/comments/{noteId}/replies?cursor=&count=20` → `{list:[{id, author, avatar, authorUid, replyTo?, content, createTime, replies:[同结构], replyCount}], total, hasMore, cursor}`（楼中楼，只读）
+- `POST /api/comments/{noteId}/like` `{like:bool}` → `{liked}`（**写**，同一留言 1 秒 1 次，否则 429）
+- `DELETE /api/comments/{noteId}` → `{deleted:true}`（**写**，仅自己的留言，前端须确认；成功后清除本讲缓存需前端带 `?kind=&enid=`）
+- `GET /api/comments/report-reasons` → `[{type, info, isOther}]`
+- `POST /api/comments/{noteId}/report` `{info, authorUid}` → `{}`（**写**，前端须确认）
+- `POST /api/users/{uid}/follow` `{follow:bool}` → `{follow:bool}`（**写**，同一用户 1 秒 1 次）
+- `GET /api/comments/topics?q=` → `[{id, name, intro, notesCount}]`（空 `q` 返回最近使用 + 推荐话题；有 `q` 走话题搜索）
+
+上游接口清单（来源：得到网页版 `igetWeb` 前端 `chunk-vendors` API 定义 + 单讲页 chunk，2026-12 只读整理；`/pc/...` 与 `/api/pc/...` 均相对 `https://www.dedao.cn`，写接口需请求头 `Xi-Csrf-Token`=会话 `csrfToken`）：
+
+| 用途 | 方法 路径 | 关键参数 |
+| --- | --- | --- |
+| 列表（全部/精选/筛选） | POST `/pc/ledgers/notes/article_comment_list` | `detail_enid, is_new(true 全部/false 精选), sort_by(like/create), only_replied, page, page_count, note_type:2, source_type:65` |
+| 我的留言 | POST `/pc/ledgers/notes/article_user_comment_list` | `detail_enid, note_type:2, source_type:65` |
+| 发表 | POST `/api/pc/ledgers/discuss/create` | `detail_enid, note, note_type:2, source_type:65, state(5 公开/3 私密), notes_topic_id_hazy` |
+| 删除 | POST `/api/pc/ledgers/notes/destory` | `note_id_hazy` |
+| 点赞/取消 | POST `/pc/ledgers/notes/note_like_unlike` | `is_like(1/0), note_id_hazy` |
+| 楼中楼 | POST `/pc/ledgers/comment/list_v2` | `note_id_hazy, count, max_id_and_timestamp` |
+| 关注/取关 | POST `/pc/ledgers/friendship/create` / `/destroy` | `target_id_hazy` |
+| 举报原因 | POST `/pc/ledgers/report/get` | 无 |
+| 举报 | POST `/pc/ledgers/report/create` | `info, source_id_hazy(note_id_hazy), source_type:63(留言)/64(回复), target_id_hazy(作者 uid_hazy)` |
+| 最近话题 | POST `/api/pc/ledgers/topic/select` | 无 |
+| 话题搜索 | POST `/api/search/v2/pc/searchtopic` | `content, page, size, hl_num, request_id` |
+| 发言权限 | POST `/pc/ledgers/notes/is_user_postable` | `topic_id_hazy`（未接入，仅记录） |
+
+留言图片：上游 `extra.images` 为 JSON 字符串数组（`{url,width,height,...}`），后端解析后经 `/api/img` 代理。
 - `POST /api/lesson/{kind}/{enid}/progress` `{position, duration, read?:bool}` → `{}`
 
 **媒体代理**
@@ -174,7 +209,7 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 ## 5. 前端约定（shell 与 reader 共用）
 
 - `src/api/client.ts`（shell 维护）：导出全部类型（与 §4 同名：`Product, Lesson, LessonDetail, Block, Run, Highlight, Comment, Stats, Settings, EbookPage, EbookPrefetchStatus, CoursePrefetchStatus ...`）和 `api` 对象，方法名：
-  `api.appInfo, me, accounts, createQr, pollQr, loginCookie, switchAccount, logout, libraryCounts, library, patchProduct, recent, catalogFilter, catalogProducts, catalogSearch, course, startCoursePrefetch, coursePrefetchStatus, stopCoursePrefetch, lesson, comments, saveProgress, downloadLesson, downloads, highlights, createHighlight, updateHighlight, deleteHighlight, exportMarkdownUrl, walk, search, pulse, stats, settings, saveSettings, savePoster, posterToClipboard, reveal, ebookDetail, ebookInfo, ebookPages, ebookNotes, startEbookPrefetch, ebookPrefetchStatus, stopEbookPrefetch`，以及 `streamSSE(path, body, onDelta, signal)`、`imgUrl(u)`。
+  `api.appInfo, me, accounts, createQr, pollQr, loginCookie, switchAccount, logout, libraryCounts, library, patchProduct, recent, catalogFilter, catalogProducts, catalogSearch, course, startCoursePrefetch, coursePrefetchStatus, stopCoursePrefetch, lesson, comments, myComments, createComment, commentReplies, likeComment, deleteComment, reportReasons, reportComment, followUser, commentTopics, saveProgress, downloadLesson, downloads, highlights, createHighlight, updateHighlight, deleteHighlight, exportMarkdownUrl, walk, search, pulse, stats, settings, saveSettings, savePoster, posterToClipboard, reveal, ebookDetail, ebookInfo, ebookPages, ebookNotes, startEbookPrefetch, ebookPrefetchStatus, stopEbookPrefetch`，以及 `streamSSE(path, body, onDelta, signal)`、`imgUrl(u)`。
 - `src/stores/app.ts`（shell 维护，zustand）：`route`（`{view:"home"|"library"|"course"|"lesson"|"walk"|"knowledge"|"stats"|"ebook"|"ebookReader"|"settings", ...params}`）、`navigate(route)`、`settings`、`user`、`sidebarCollapsed`、`companionOpen`、`toast(msg, kind)`。
 - `src/stores/player.ts`（reader 维护）：全局播放器状态（当前 lesson、queue、rate、currentTime），供 shell 底栏显示迷你播放条。
 - 主题：`src/theme/tokens.ts`（shell）照搬 `example/sip/src/utils/tokens.ts` 五套四字主题，注入 CSS 变量 `--paper --list --card --border --ink --muted --accent --accent-dot --btn-bg --btn-fg`，`<html data-theme data-mode>`。组件只用变量，不写死颜色（海报除外）。

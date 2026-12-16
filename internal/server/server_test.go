@@ -262,11 +262,29 @@ func (f *fakeBackend) LessonAudioURL(_, _, _ string) (string, error) {
 	return f.mediaServer + "/hls/master.m3u8", nil
 }
 
-func (f *fakeBackend) Comments(_, _ string, _, _ int) (*CommentPage, error) {
+func (f *fakeBackend) Comments(q CommentQuery) (*CommentPage, error) {
 	return &CommentPage{
 		List:    []Comment{{ID: "c1", Author: "同学甲", Content: "醍醐灌顶", Likes: 42, CreateTime: 1700000100}},
+		Total:   1,
 		HasMore: false,
+		Tab:     q.Tab,
 	}, nil
+}
+
+func (f *fakeBackend) MyComments(_, _ string) ([]Comment, error) { return []Comment{}, nil }
+func (f *fakeBackend) CreateComment(p CreateCommentParams) (*Comment, error) {
+	return &Comment{ID: "new-c1", Author: "细品测试者", Content: p.Content, IsMine: true, IsPrivate: !p.Public, CreateTime: 1700000200}, nil
+}
+func (f *fakeBackend) CommentReplies(_, _ string, _ int) (*CommentReplyPage, error) {
+	return &CommentReplyPage{List: []CommentReply{}}, nil
+}
+func (f *fakeBackend) LikeComment(_ string, _ bool) error       { return nil }
+func (f *fakeBackend) DeleteComment(_, _ string) error          { return nil }
+func (f *fakeBackend) ReportReasons() ([]ReportReason, error)   { return []ReportReason{}, nil }
+func (f *fakeBackend) ReportComment(_, _, _ string) error       { return nil }
+func (f *fakeBackend) FollowUser(_ string, _ bool) error        { return nil }
+func (f *fakeBackend) CommentTopics(_ string) ([]CommentTopic, error) {
+	return []CommentTopic{}, nil
 }
 
 func (f *fakeBackend) EbookDetail(enid string) (*EbookDetail, error) {

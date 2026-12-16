@@ -68,6 +68,9 @@ type Server struct {
 
 	lessonUpgradeMu    sync.Mutex
 	lessonUpgradeTried map[string]time.Time
+
+	commentLimitMu sync.Mutex
+	commentLimits  map[string]time.Time
 }
 
 type qrEntry struct {
@@ -150,6 +153,7 @@ func New(cfg Config) (*Server, error) {
 		qrSessions:         map[string]qrEntry{},
 		statsHealTried:     map[string]time.Time{},
 		lessonUpgradeTried: map[string]time.Time{},
+		commentLimits:      map[string]time.Time{},
 	}
 	s.handler = s.withSecurity(s.buildMux())
 	return s, nil
@@ -217,6 +221,15 @@ func (s *Server) buildMux() http.Handler {
 	mux.HandleFunc("DELETE /api/course/{enid}/prefetch", s.handleStopCoursePrefetch)
 	mux.HandleFunc("GET /api/lesson/{kind}/{enid}", s.handleLesson)
 	mux.HandleFunc("GET /api/lesson/{kind}/{enid}/comments", s.handleComments)
+	mux.HandleFunc("GET /api/lesson/{kind}/{enid}/comments/mine", s.handleMyComments)
+	mux.HandleFunc("POST /api/lesson/course/{enid}/comments", s.handleCreateComment)
+	mux.HandleFunc("GET /api/comments/report-reasons", s.handleReportReasons)
+	mux.HandleFunc("GET /api/comments/topics", s.handleCommentTopics)
+	mux.HandleFunc("GET /api/comments/{noteId}/replies", s.handleCommentReplies)
+	mux.HandleFunc("POST /api/comments/{noteId}/like", s.handleLikeComment)
+	mux.HandleFunc("DELETE /api/comments/{noteId}", s.handleDeleteComment)
+	mux.HandleFunc("POST /api/comments/{noteId}/report", s.handleReportComment)
+	mux.HandleFunc("POST /api/users/{uid}/follow", s.handleFollowUser)
 	mux.HandleFunc("POST /api/lesson/{kind}/{enid}/progress", s.handleSaveProgress)
 
 	// 媒体与图片代理
@@ -1663,53 +1676,6 @@ func nzInt(a, b int) int {
 		return a
 	}
 	return b
-}
-
-func (s *Server) handleComments(w http.ResponseWriter, r *http.Request) {
-	kind := r.PathValue("kind")
-	enid := strings.TrimSpace(r.PathValue("enid"))
-	if !validLessonKind(kind) || enid == "" {
-		writeErr(w, http.StatusBadRequest, "bad_request", "无效的单讲参数")
-		return
-	}
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	if page <= 0 {
-		page = 1
-	}
-	refresh := isRefreshQuery(r)
-	cacheKey := fmt.Sprintf("%s:%s:p%d", kind, enid, page)
-
-	if !refresh {
-		if payload, _, _, ok, err := s.db.GetEntityCache("lesson_comments", cacheKey); err == nil && ok && payload != "" {
-			var cached CommentPage
-			if json.Unmarshal([]byte(payload), &cached) == nil {
-				if cached.List == nil {
-					cached.List = []Comment{}
-				}
-				writeOK(w, &cached)
-				return
-			}
-		}
-	}
-
-	if s.backend == nil {
-		writeOK(w, CommentPage{List: []Comment{}, HasMore: false})
-		return
-	}
-	s.coursePrefetch.beginForeground()
-	cp, err := s.backend.Comments(kind, enid, page, 20)
-	s.coursePrefetch.endForeground()
-	if err != nil {
-		s.writeBackendErr(w, err)
-		return
-	}
-	if cp.List == nil {
-		cp.List = []Comment{}
-	}
-	if raw, mErr := json.Marshal(cp); mErr == nil {
-		_ = s.db.PutEntityCache("lesson_comments", cacheKey, string(raw), s.authStateInt())
-	}
-	writeOK(w, cp)
 }
 
 func (s *Server) handleSaveProgress(w http.ResponseWriter, r *http.Request) {

@@ -35,3 +35,22 @@ func (d *DB) DeleteEntityCache(namespace, key string) error {
 	_, err := d.sql.Exec(`DELETE FROM entity_cache WHERE namespace=? AND cache_key=?`, namespace, key)
 	return err
 }
+
+// DeleteEntityCacheByPrefix 删除指定 namespace 下以 keyPrefix 开头的全部缓存条目。
+func (d *DB) DeleteEntityCacheByPrefix(namespace, keyPrefix string) error {
+	_, err := d.sql.Exec(`DELETE FROM entity_cache WHERE namespace=? AND cache_key LIKE ? ESCAPE '\'`, namespace, escapeLikePrefix(keyPrefix)+"%")
+	return err
+}
+
+func escapeLikePrefix(s string) string {
+	var b []byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '%' || c == '_' || c == '\\' {
+			b = append(b, '\\')
+		}
+		b = append(b, c)
+	}
+	return string(b)
+}
+
