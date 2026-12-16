@@ -132,6 +132,7 @@ export function StatsView() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState<{ date: string; seconds: number } | null>(null);
+  const [brokenCovers, setBrokenCovers] = useState<Record<string, boolean>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -513,78 +514,118 @@ export function StatsView() {
                 <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                   {(() => {
                     const maxTop = Math.max(1, ...stats.topProducts.map((p) => p.seconds));
-                    return stats.topProducts.map((p, idx) => (
-                      <button
-                        key={p.enid}
-                        type="button"
-                        onClick={() => navigate({ view: "course", enid: p.enid })}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 12,
-                          padding: "8px 10px",
-                          borderRadius: 8,
-                          background: "var(--paper)",
-                          border: "1px solid var(--border)",
-                          textAlign: "left",
-                        }}
-                      >
-                        <span
+                    return stats.topProducts.map((p, idx) => {
+                      const isEbook = p.category === "ebook" || p.modality === "ebook";
+                      const isOdob = !isEbook && (p.category === "odob" || p.modality === "listen");
+                      const showCover = Boolean(p.cover && !brokenCovers[p.enid]);
+                      return (
+                        <button
+                          key={p.enid}
+                          type="button"
+                          data-testid={`stats-top-item-${p.enid}`}
+                          onClick={() =>
+                            navigate(
+                              isEbook
+                                ? { view: "ebookReader", enid: p.enid }
+                                : { view: "course", enid: p.enid },
+                            )
+                          }
                           style={{
-                            width: 18,
-                            fontSize: 12,
-                            fontWeight: 600,
-                            color: idx < 3 ? "var(--accent)" : "var(--muted)",
-                            textAlign: "center",
-                            flexShrink: 0,
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 12,
+                            padding: "8px 10px",
+                            borderRadius: 8,
+                            background: "var(--paper)",
+                            border: "1px solid var(--border)",
+                            textAlign: "left",
                           }}
                         >
-                          {idx + 1}
-                        </span>
-                        {p.cover && (
-                          <img
-                            src={imgUrl(p.cover)}
-                            alt={p.title}
+                          <span
                             style={{
-                              width: 34,
-                              height: 34,
-                              borderRadius: 6,
-                              objectFit: "cover",
-                              border: "1px solid var(--border)",
+                              width: 18,
+                              fontSize: 12,
+                              fontWeight: 600,
+                              color: idx < 3 ? "var(--accent)" : "var(--muted)",
+                              textAlign: "center",
                               flexShrink: 0,
                             }}
-                          />
-                        )}
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 5 }}>
-                            <span
+                          >
+                            {idx + 1}
+                          </span>
+                          {showCover ? (
+                            <img
+                              src={imgUrl(p.cover)}
+                              alt={p.title}
+                              onError={() =>
+                                setBrokenCovers((prev) => ({ ...prev, [p.enid]: true }))
+                              }
                               style={{
-                                fontSize: 13,
-                                fontWeight: 600,
-                                color: "var(--ink)",
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {p.title}
-                            </span>
-                            <span style={{ fontSize: 12, color: "var(--muted)", flexShrink: 0 }}>
-                              {formatSpan(p.seconds)}
-                            </span>
-                          </div>
-                          <div style={{ height: 4, borderRadius: 99, background: "var(--card)", overflow: "hidden" }}>
-                            <div
-                              style={{
-                                width: `${(p.seconds / maxTop) * 100}%`,
-                                height: "100%",
-                                background: "var(--accent-dot)",
+                                width: 34,
+                                height: 34,
+                                borderRadius: 6,
+                                objectFit: "cover",
+                                border: "1px solid var(--border)",
+                                flexShrink: 0,
                               }}
                             />
+                          ) : (
+                            <span
+                              data-testid={`stats-top-placeholder-${p.enid}`}
+                              aria-hidden="true"
+                              style={{
+                                width: 34,
+                                height: 34,
+                                borderRadius: 6,
+                                background: "var(--card)",
+                                border: "1px solid var(--border)",
+                                color: "var(--muted)",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                flexShrink: 0,
+                              }}
+                            >
+                              {isEbook ? (
+                                <BookOpen size={15} />
+                              ) : isOdob ? (
+                                <Headphones size={15} />
+                              ) : (
+                                <GraduationCap size={15} />
+                              )}
+                            </span>
+                          )}
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 5 }}>
+                              <span
+                                style={{
+                                  fontSize: 13,
+                                  fontWeight: 600,
+                                  color: "var(--ink)",
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {p.title}
+                              </span>
+                              <span style={{ fontSize: 12, color: "var(--muted)", flexShrink: 0 }}>
+                                {formatSpan(p.seconds)}
+                              </span>
+                            </div>
+                            <div style={{ height: 4, borderRadius: 99, background: "var(--card)", overflow: "hidden" }}>
+                              <div
+                                style={{
+                                  width: `${(p.seconds / maxTop) * 100}%`,
+                                  height: "100%",
+                                  background: "var(--accent-dot)",
+                                }}
+                              />
+                            </div>
                           </div>
-                        </div>
-                      </button>
-                    ));
+                        </button>
+                      );
+                    });
                   })()}
                 </div>
               </section>

@@ -26,6 +26,7 @@ import {
   type EbookChapter,
   type EbookInfo,
   type EbookPage,
+  type EbookPrefetchStatus,
 } from "../../api/client";
 import { useAppStore } from "../../stores/app";
 import { Splitter } from "../common";
@@ -43,6 +44,7 @@ export const EBOOK_TOC_MIN_W = 200;
 export const EBOOK_TOC_MAX_W = 440;
 export const EBOOK_RESIZE_DEBOUNCE_MS = 520;
 export const EBOOK_RESIZE_MIN_DELTA_W = 24;
+export const EBOOK_PREFETCH_POLL_MS = 3500;
 
 export const EBOOK_WIDTH_MAX: Record<EbookWidthMode, number> = {
   standard: 820,
@@ -320,6 +322,9 @@ export function EbookReader(props: EbookReaderProps) {
 
   const [loadingInfo, setLoadingInfo] = useState(true);
   const [loadingPages, setLoadingPages] = useState(false);
+  const [firstChunkReady, setFirstChunkReady] = useState(false);
+  const [prefetchStatus, setPrefetchStatus] = useState<EbookPrefetchStatus | null>(null);
+  const [localDoneChapters, setLocalDoneChapters] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
   const [permDenied, setPermDenied] = useState(false);
   const [svgSelection, setSvgSelection] = useState<{ text: string; top: number; left: number } | null>(
@@ -332,6 +337,11 @@ export function EbookReader(props: EbookReaderProps) {
   const widthModeRef = useRef<EbookWidthMode>(prefs.widthMode);
   widthModeRef.current = prefs.widthMode;
   const inFlightRef = useRef(false);
+  const drainingRef = useRef(false);
+  const nextIndexRef = useRef(0);
+  nextIndexRef.current = nextIndex;
+  const isEndRef = useRef(false);
+  isEndRef.current = isEnd;
   const loadedIndicesRef = useRef<Set<number>>(new Set());
   const sessionTokenRef = useRef(0);
   const lastActivityRef = useRef(Date.now());
@@ -385,6 +395,9 @@ export function EbookReader(props: EbookReaderProps) {
     setError(null);
     setPermDenied(false);
     setPages([]);
+    setFirstChunkReady(false);
+    setPrefetchStatus(null);
+    setLocalDoneChapters(new Set());
     setChapterIdx(0);
     setTocQuery("");
 
@@ -496,6 +509,15 @@ export function EbookReader(props: EbookReaderProps) {
     };
   }, [prefs.widthMode, tocOpen, companionOpen, loadingInfo]);
 
+  // 版式参数（宽 / 高 / 字号 / 行距 / 字体）改变时重置本地已完成章节集合，等待新版式首屏完成后重新预取
+  const clientLayoutSig = dims
+    ? `${dims.w}x${dims.h}:${debouncedLayout.fs}:${debouncedLayout.fl}:${debouncedLayout.ff}`
+    : "";
+  useEffect(() => {
+    setPrefetchStatus(null);
+    setLocalDoneChapters(new Set());
+  }, [enid, clientLayoutSig]);
+
   // 拉取单批分页（严格串行、防重入）
   const fetchChunk = useCallback(
     async (indexToLoad: number, token: number) => {
@@ -521,12 +543,25 @@ export function EbookReader(props: EbookReaderProps) {
         const incoming = res.pages || [];
         setPages((prev) => (indexToLoad === 0 ? incoming : [...prev, ...incoming]));
         const reachedEnd = Boolean(res.isEnd || incoming.length === 0);
+        isEndRef.current = reachedEnd;
         setIsEnd(reachedEnd);
         const computedNext =
           res.nextIndex && res.nextIndex > indexToLoad
             ? res.nextIndex
             : indexToLoad + incoming.length;
+        nextIndexRef.current = computedNext;
         setNextIndex(computedNext);
+        if (indexToLoad === 0) {
+          setFirstChunkReady(true);
+        }
+        if (reachedEnd) {
+          setLocalDoneChapters((prev) => {
+            if (prev.has(activeChapter.chapterId)) return prev;
+            const next = new Set(prev);
+            next.add(activeChapter.chapterId);
+            return next;
+          });
+        }
         return true;
       } catch (e) {
         if (token === sessionTokenRef.current) {
@@ -545,12 +580,84 @@ export function EbookReader(props: EbookReaderProps) {
     [enid, activeChapter, dims, debouncedLayout, toast],
   );
 
-  // 章节或排版参数变化时重置并只拉首批 index=0（绝不自动连拉多批）
+  // 当前章无缝静默续页：仅消费本地 SQLite 已缓存分片（onlyCached=true），零上游请求、零 loading 打扰
+  const drainCachedChunks = useCallback(
+    async (token: number) => {
+      if (!enid || !activeChapter || !dims) return;
+      if (drainingRef.current || inFlightRef.current || isEndRef.current) return;
+      let cursor = nextIndexRef.current;
+      if (cursor <= 0) return;
+
+      drainingRef.current = true;
+      try {
+        for (let step = 0; step < 32; step++) {
+          if (
+            token !== sessionTokenRef.current ||
+            inFlightRef.current ||
+            isEndRef.current ||
+            loadedIndicesRef.current.has(cursor)
+          ) {
+            break;
+          }
+          const res = await api.ebookPages(enid, {
+            chapterId: activeChapter.chapterId,
+            index: cursor,
+            w: dims.w,
+            h: dims.h,
+            fs: debouncedLayout.fs,
+            fl: debouncedLayout.fl,
+            ff: debouncedLayout.ff,
+            onlyCached: true,
+          });
+          if (token !== sessionTokenRef.current || inFlightRef.current) break;
+          if (!res.cached) break;
+          if (loadedIndicesRef.current.has(cursor)) break;
+          loadedIndicesRef.current.add(cursor);
+
+          const incoming = res.pages || [];
+          if (incoming.length > 0) {
+            setPages((prev) => [...prev, ...incoming]);
+          }
+          const reachedEnd = Boolean(res.isEnd || incoming.length === 0);
+          isEndRef.current = reachedEnd;
+          setIsEnd(reachedEnd);
+          if (reachedEnd) {
+            setLocalDoneChapters((prev) => {
+              if (prev.has(activeChapter.chapterId)) return prev;
+              const next = new Set(prev);
+              next.add(activeChapter.chapterId);
+              return next;
+            });
+            break;
+          }
+          const computedNext =
+            res.nextIndex && res.nextIndex > cursor ? res.nextIndex : cursor + incoming.length;
+          if (computedNext <= cursor) break;
+          nextIndexRef.current = computedNext;
+          setNextIndex(computedNext);
+          cursor = computedNext;
+        }
+      } catch {
+        // 静默忽略本地续页异常，不打扰前台阅读
+      } finally {
+        if (token === sessionTokenRef.current) {
+          drainingRef.current = false;
+        }
+      }
+    },
+    [enid, activeChapter, dims, debouncedLayout],
+  );
+
+  // 章节或排版参数变化时重置并只拉首批 index=0（首屏优先，绝不自动连拉多批）
   useEffect(() => {
     if (loadingInfo || !dims || !activeChapter) return;
     const token = ++sessionTokenRef.current;
     inFlightRef.current = false;
+    drainingRef.current = false;
     loadedIndicesRef.current = new Set();
+    nextIndexRef.current = 0;
+    isEndRef.current = false;
+    setFirstChunkReady(false);
     setPages([]);
     setPageCursor(0);
     setNextIndex(0);
@@ -559,6 +666,77 @@ export function EbookReader(props: EbookReaderProps) {
     stageRef.current?.scrollTo({ top: 0 });
     void fetchChunk(0, token);
   }, [loadingInfo, dims, activeChapter?.chapterId, debouncedLayout, fetchChunk]);
+
+  // 当前章首屏 index=0 就绪后，自动静默启动/重定向后端全书环形缓存（组件卸载时不强杀，保留后台继续缓存）
+  useEffect(() => {
+    if (!firstChunkReady || loadingInfo || !enid || !dims || chapters.length === 0 || error) {
+      return;
+    }
+    let cancelled = false;
+    const token = sessionTokenRef.current;
+    void api
+      .startEbookPrefetch(enid, {
+        startChapterIndex: chapterIdx,
+        w: dims.w,
+        h: dims.h,
+        fs: debouncedLayout.fs,
+        fl: debouncedLayout.fl,
+        ff: debouncedLayout.ff,
+        chapters,
+      })
+      .then((st) => {
+        if (cancelled || token !== sessionTokenRef.current) return;
+        setPrefetchStatus(st);
+        if (!isEndRef.current && (st.cachedPages > 0 || st.status === "done")) {
+          void drainCachedChunks(token);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    firstChunkReady,
+    loadingInfo,
+    enid,
+    chapterIdx,
+    dims,
+    debouncedLayout,
+    chapters,
+    error,
+    drainCachedChunks,
+  ]);
+
+  // 当后台预取处于 running 时每 3.5 秒轻量轮询进度，并顺手把当前章新落盘的分片静默追加进 pages
+  useEffect(() => {
+    if (!enid || !dims || loadingInfo || prefetchStatus?.status !== "running") {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      const token = sessionTokenRef.current;
+      void api
+        .ebookPrefetchStatus(enid, {
+          w: dims.w,
+          h: dims.h,
+          fs: debouncedLayout.fs,
+          fl: debouncedLayout.fl,
+          ff: debouncedLayout.ff,
+        })
+        .then((st) => {
+          if (cancelled) return;
+          setPrefetchStatus(st);
+          if (!isEndRef.current && token === sessionTokenRef.current && st.cachedPages > 0) {
+            void drainCachedChunks(token);
+          }
+        })
+        .catch(() => {});
+    }, EBOOK_PREFETCH_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [enid, dims, debouncedLayout, loadingInfo, prefetchStatus?.status, drainCachedChunks]);
 
   // 电子书阅读心跳（每 15 秒活跃阅读上报 modality:"ebook"）
   useEffect(() => {
@@ -600,9 +778,12 @@ export function EbookReader(props: EbookReaderProps) {
       }
       if (target < pages.length) {
         setPageCursor(target);
-        // 仅在抵达已加载最后一页且本章未完时预取下一批
-        if (delta > 0 && target >= pages.length - 1 && !isEnd && nextIndex > 0) {
-          void fetchChunk(nextIndex, sessionTokenRef.current);
+        if (delta > 0 && !isEnd && nextIndex > 0) {
+          if (target >= pages.length - 1) {
+            void fetchChunk(nextIndex, sessionTokenRef.current);
+          } else if (target >= pages.length - 4) {
+            void drainCachedChunks(sessionTokenRef.current);
+          }
         }
         return;
       }
@@ -635,6 +816,44 @@ export function EbookReader(props: EbookReaderProps) {
 
   const currentPage = useMemo(() => pages[pageCursor] || null, [pages, pageCursor]);
   const chapterContextText = useMemo(() => extractEbookPagesText(pages), [pages]);
+
+  const doneChapterIdSet = useMemo(() => {
+    const s = new Set<string>(localDoneChapters);
+    if (prefetchStatus?.doneChapterIds) {
+      for (const cid of prefetchStatus.doneChapterIds) {
+        if (cid) s.add(cid);
+      }
+    }
+    return s;
+  }, [localDoneChapters, prefetchStatus?.doneChapterIds]);
+
+  const totalChapterCount = chapters.length || prefetchStatus?.totalChapters || 0;
+  const cachedChapterCount =
+    totalChapterCount > 0
+      ? Math.min(
+          totalChapterCount,
+          Math.max(prefetchStatus?.cachedChapters ?? 0, doneChapterIdSet.size),
+        )
+      : 0;
+  const isAllCached =
+    totalChapterCount > 0 &&
+    Boolean(
+      prefetchStatus &&
+        (prefetchStatus.status === "done" || cachedChapterCount >= totalChapterCount),
+    );
+  const isPrefetchRunning = !isAllCached && prefetchStatus?.status === "running";
+  const isPrefetchPaused = !isAllCached && prefetchStatus?.status === "paused";
+  const showCacheBadge = isAllCached || isPrefetchRunning || isPrefetchPaused;
+  const cacheBadgeLabel = isAllCached
+    ? "全书已缓存 ✓"
+    : isPrefetchRunning
+      ? `缓存中 ${cachedChapterCount}/${totalChapterCount} 章`
+      : `已缓存 ${cachedChapterCount}/${totalChapterCount} 章`;
+  const cacheBadgeTitle = isAllCached
+    ? `全书 ${totalChapterCount} 章已缓存至本地，支持秒翻页与瞬时切章`
+    : isPrefetchPaused
+      ? prefetchStatus?.error || "后台缓存已暂停"
+      : `正在后台按阅读顺序静默缓存全书（${cachedChapterCount}/${totalChapterCount} 章）`;
 
   const inspectSvgSelection = useCallback(() => {
     const stage = stageRef.current;
@@ -747,6 +966,18 @@ export function EbookReader(props: EbookReaderProps) {
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 6 }} className="wails-no-drag">
+          {showCacheBadge ? (
+            <span
+              data-testid="ebook-topbar-cache-status"
+              className={`dd-ebook-cache-pill ${
+                isAllCached ? "is-done" : isPrefetchRunning ? "is-running" : "is-paused"
+              }`}
+              title={cacheBadgeTitle}
+            >
+              {isPrefetchRunning ? <span className="dd-ebook-cache-dot" aria-hidden="true" /> : null}
+              <span>{cacheBadgeLabel}</span>
+            </span>
+          ) : null}
           <button
             type="button"
             className="sip-btn sip-btn--ghost sip-btn--sm"
@@ -957,6 +1188,20 @@ export function EbookReader(props: EbookReaderProps) {
             >
               <div className="dd-ebook-toc-head">
                 <span>章节目录（{chapters.length}）</span>
+                {showCacheBadge ? (
+                  <span
+                    data-testid="ebook-toc-cache-status"
+                    className={`dd-ebook-cache-status ${
+                      isAllCached ? "is-done" : isPrefetchRunning ? "is-running" : "is-paused"
+                    }`}
+                    title={cacheBadgeTitle}
+                  >
+                    {isPrefetchRunning ? (
+                      <span className="dd-ebook-cache-dot" aria-hidden="true" />
+                    ) : null}
+                    <span>{cacheBadgeLabel}</span>
+                  </span>
+                ) : null}
               </div>
               {chapters.length > 12 ? (
                 <div className="dd-ebook-toc-filter">
@@ -991,6 +1236,7 @@ export function EbookReader(props: EbookReaderProps) {
                 ) : (
                   filteredTocItems.map(({ ch, idx, level }) => {
                     const isActive = idx === chapterIdx;
+                    const isChapterCached = doneChapterIdSet.has(ch.chapterId);
                     const titleText = ch.title || `第 ${idx + 1} 章`;
                     return (
                       <button
@@ -1004,6 +1250,16 @@ export function EbookReader(props: EbookReaderProps) {
                         onClick={() => selectChapter(idx)}
                       >
                         <span className="dd-ebook-toc-btn-text">{titleText}</span>
+                        {isChapterCached ? (
+                          <span
+                            className="dd-ebook-toc-cached-mark"
+                            data-testid={`ebook-toc-cached-${idx}`}
+                            title="本章已完整缓存，可秒开"
+                            aria-label="已缓存"
+                          >
+                            ✓
+                          </span>
+                        ) : null}
                       </button>
                     );
                   })
@@ -1037,8 +1293,11 @@ export function EbookReader(props: EbookReaderProps) {
             }
             const el = e.currentTarget;
             const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
-            // 用户主动滚至距底部 320px 内才拉取下一批（克制预取）
-            if (el.scrollTop > 20 && remaining < 320) {
+            if (el.scrollTop > 20 && remaining < 960 && remaining >= 320) {
+              // 接近底部前顺手把本地 SQLite 已预取的分片无缝接上（零上游请求、零 loading）
+              void drainCachedChunks(sessionTokenRef.current);
+            } else if (el.scrollTop > 20 && remaining < 320) {
+              // 用户主动滚至距底部 320px 内拉取下一批
               void fetchChunk(nextIndex, sessionTokenRef.current);
             }
           }}

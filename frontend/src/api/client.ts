@@ -283,6 +283,15 @@ export interface PulseBody {
   seconds: number;
 }
 
+export interface TopProductStat {
+  enid: string;
+  title: string;
+  cover: string;
+  seconds: number;
+  category?: Category;
+  modality?: Modality;
+}
+
 export interface Stats {
   totalSeconds: number;
   todaySeconds: number;
@@ -293,7 +302,7 @@ export interface Stats {
   days: { date: string; seconds: number }[];
   hours: number[];
   modalities: { read: number; listen: number; ebook: number };
-  topProducts: { enid: string; title: string; cover: string; seconds: number }[];
+  topProducts: TopProductStat[];
 }
 
 export type ThemeId = "frost-amber" | "pure-ink" | "cloud-indigo" | "bone-seal" | "celadon-rain";
@@ -337,6 +346,7 @@ export interface EbookPagesQuery {
   fs?: number;
   fl?: number;
   ff?: string;
+  onlyCached?: boolean;
 }
 
 export interface EbookPages {
@@ -344,6 +354,33 @@ export interface EbookPages {
   isEnd: boolean;
   nextIndex: number;
   cached: boolean;
+}
+
+export type EbookPrefetchState = "idle" | "running" | "done" | "paused";
+
+export interface EbookPrefetchLayoutQuery {
+  w: number;
+  h: number;
+  fs?: number;
+  fl?: number;
+  ff?: string;
+}
+
+export interface EbookPrefetchReq extends EbookPrefetchLayoutQuery {
+  startChapterIndex: number;
+  chapters?: EbookChapter[];
+}
+
+export interface EbookPrefetchStatus {
+  enid: string;
+  layoutKey: string;
+  status: EbookPrefetchState;
+  cachedChapters: number;
+  totalChapters: number;
+  cachedPages: number;
+  currentChapterIndex: number;
+  doneChapterIds: string[];
+  error?: string;
 }
 
 export interface EbookNote {
@@ -911,11 +948,32 @@ export const api = {
   // 电子书
   ebookDetail: (enid: string) => get<EbookDetail>(`/api/ebook/${enc(enid)}/detail`),
   ebookInfo: (enid: string) => get<EbookInfo>(`/api/ebook/${enc(enid)}/info`),
-  ebookPages: (enid: string, q: EbookPagesQuery) =>
-    get<EbookPages>(
-      `/api/ebook/${enc(enid)}/pages${qs({ index: 0, fs: 16, fl: 2, ff: "pingfang", ...q } as Record<string, unknown>)}`,
-    ),
+  ebookPages: (enid: string, q: EbookPagesQuery) => {
+    const { onlyCached, ...rest } = q;
+    return get<EbookPages>(
+      `/api/ebook/${enc(enid)}/pages${qs({
+        index: 0,
+        fs: 16,
+        fl: 2,
+        ff: "pingfang",
+        ...rest,
+        onlyCached: onlyCached ? 1 : undefined,
+      } as Record<string, unknown>)}`,
+    );
+  },
   ebookNotes: (enid: string) => get<EbookNote[]>(`/api/ebook/${enc(enid)}/notes`),
+  startEbookPrefetch: (enid: string, body: EbookPrefetchReq) =>
+    post<EbookPrefetchStatus>(`/api/ebook/${enc(enid)}/prefetch`, {
+      fs: 16,
+      fl: 2,
+      ff: "pingfang",
+      ...body,
+    }),
+  ebookPrefetchStatus: (enid: string, q: EbookPrefetchLayoutQuery) =>
+    get<EbookPrefetchStatus>(
+      `/api/ebook/${enc(enid)}/prefetch${qs({ fs: 16, fl: 2, ff: "pingfang", ...q } as Record<string, unknown>)}`,
+    ),
+  stopEbookPrefetch: (enid: string) => del<{ stopped?: boolean }>(`/api/ebook/${enc(enid)}/prefetch`),
 
   // AI 模型路由、本机 Agent、知识卡片与流式对话/导读
   aiAgents: () => get<AiAgentsPoolResp>("/api/ai/agents"),

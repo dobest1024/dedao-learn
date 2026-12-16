@@ -4,10 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, type EbookChapter } from "../../api/client";
 import { DEFAULT_SETTINGS, useAppStore } from "../../stores/app";
+import { StatsView } from "../hub/StatsView";
 import { isReaderWidthPresetActive, LessonView } from "../reader/LessonView";
 import { SettingsView } from "../settings/SettingsView";
 import {
   computeEbookStageDims,
+  EBOOK_PREFETCH_POLL_MS,
   EBOOK_RESIZE_DEBOUNCE_MS,
   EbookReader,
   normalizeEbookTocLevels,
@@ -28,6 +30,16 @@ describe("EbookReader helpers & full-width / 120-chapter TOC", () => {
       route: { view: "ebookReader", enid: "eb_autonomy" },
       settings: { ...DEFAULT_SETTINGS, readerWidth: 680 },
     });
+    vi.spyOn(api, "startEbookPrefetch").mockImplementation(async (enid, req) => ({
+      enid,
+      layoutKey: `v2:w=${req.w}&h=${req.h}&fs=${req.fs ?? 16}&fl=${req.fl ?? 2}&ff=${req.ff ?? "pingfang"}`,
+      status: "idle",
+      cachedChapters: 0,
+      totalChapters: req.chapters?.length ?? 0,
+      cachedPages: 0,
+      currentChapterIndex: req.startChapterIndex,
+      doneChapterIds: [],
+    }));
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
@@ -245,6 +257,21 @@ describe("EbookReader helpers & full-width / 120-chapter TOC", () => {
     vi.spyOn(api, "accounts").mockResolvedValue([]);
     vi.spyOn(api, "localSessions").mockResolvedValue([]);
     vi.spyOn(api, "downloads").mockResolvedValue([]);
+    vi.spyOn(api, "aiAgents").mockResolvedValue({ concurrency: 2, active: 0, queued: 0, agents: [] });
+    vi.spyOn(api, "aiProviders").mockResolvedValue({
+      defaultProvider: "deepseek",
+      defaultModel: "deepseek-chat",
+      cliConcurrency: 2,
+      scenarios: {
+        chatProvider: "",
+        chatModel: "",
+        guideProvider: "",
+        guideModel: "",
+        cardsProvider: "",
+        cardsModel: "",
+      },
+      providers: [],
+    });
     await act(async () => {
       root.render(<SettingsView />);
       await Promise.resolve();
@@ -256,5 +283,216 @@ describe("EbookReader helpers & full-width / 120-chapter TOC", () => {
       await Promise.resolve();
     });
     expect(useAppStore.getState().settings.readerWidth).toBe(0);
+  });
+
+  it("starts silent prefetch only after index=0 finishes, appends cached chunks seamlessly, and shows quiet progress", async () => {
+    vi.useFakeTimers();
+
+    const chapters: EbookChapter[] = [
+      { chapterId: "ch_0", title: "序言", index: 0, level: 1 },
+      { chapterId: "ch_1", title: "第一章（长章）", index: 1, level: 1 },
+      { chapterId: "ch_2", title: "第二章", index: 2, level: 1 },
+    ];
+
+    useAppStore.setState({
+      loggedIn: true,
+      route: { view: "ebookReader", enid: "eb_silent", tab: "1" },
+    });
+
+    vi.spyOn(api, "ebookInfo").mockResolvedValue({
+      title: "自洽大脑",
+      author: "作者",
+      cover: "data:image/png;base64,iVBORw0KGgo=",
+      chapters,
+    });
+
+    let resolveFirstChunk!: (v: Awaited<ReturnType<typeof api.ebookPages>>) => void;
+    let backgroundChunkReady = false;
+
+    const pagesSpy = vi.spyOn(api, "ebookPages").mockImplementation((_enid, q) => {
+      if (q.chapterId === "ch_1" && (q.index ?? 0) === 0) {
+        return new Promise((resolve) => {
+          resolveFirstChunk = resolve;
+        });
+      }
+      if (q.chapterId === "ch_1" && q.index === 20 && q.onlyCached) {
+        if (!backgroundChunkReady) {
+          return Promise.resolve({ pages: [], isEnd: false, nextIndex: 20, cached: false });
+        }
+        return Promise.resolve({
+          pages: [
+            { svg: "<svg viewBox='0 0 820 832'><text>第21页</text></svg>", width: 820, height: 832 },
+            { svg: "<svg viewBox='0 0 820 832'><text>第22页</text></svg>", width: 820, height: 832 },
+          ],
+          isEnd: true,
+          nextIndex: 40,
+          cached: true,
+        });
+      }
+      return Promise.resolve({
+        pages: [{ svg: "<svg></svg>", width: q.w, height: q.h }],
+        isEnd: true,
+        nextIndex: 20,
+        cached: true,
+      });
+    });
+
+    const startPrefetchSpy = vi.spyOn(api, "startEbookPrefetch").mockImplementation(async (enid, req) => ({
+      enid,
+      layoutKey: `v2:w=${req.w}&h=${req.h}&fs=${req.fs}&fl=${req.fl}&ff=${req.ff}`,
+      status: "running",
+      cachedChapters: 0,
+      totalChapters: 3,
+      cachedPages: 1,
+      currentChapterIndex: req.startChapterIndex,
+      doneChapterIds: [],
+    }));
+
+    let pollCount = 0;
+    const pollPrefetchSpy = vi.spyOn(api, "ebookPrefetchStatus").mockImplementation(async (enid, q) => {
+      pollCount++;
+      if (pollCount === 1) {
+        backgroundChunkReady = true;
+        return {
+          enid,
+          layoutKey: `v2:w=${q.w}&h=${q.h}&fs=${q.fs}&fl=${q.fl}&ff=${q.ff}`,
+          status: "running",
+          cachedChapters: 1,
+          totalChapters: 3,
+          cachedPages: 3,
+          currentChapterIndex: 2,
+          doneChapterIds: ["ch_1"],
+        };
+      }
+      return {
+        enid,
+        layoutKey: `v2:w=${q.w}&h=${q.h}&fs=${q.fs}&fl=${q.fl}&ff=${q.ff}`,
+        status: "done",
+        cachedChapters: 3,
+        totalChapters: 3,
+        cachedPages: 5,
+        currentChapterIndex: 0,
+        doneChapterIds: ["ch_0", "ch_1", "ch_2"],
+      };
+    });
+
+    await act(async () => {
+      root.render(<EbookReader enid="eb_silent" />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 首屏 index=0 尚未返回前，绝不提前触发后台预取抢占令牌桶
+    expect(pagesSpy).toHaveBeenCalledTimes(1);
+    expect(startPrefetchSpy).not.toHaveBeenCalled();
+
+    // 首屏 index=0 返回（本章尚未完结 isEnd=false, nextIndex=20）
+    await act(async () => {
+      resolveFirstChunk({
+        pages: [{ svg: "<svg viewBox='0 0 820 832'><text>第1页</text></svg>", width: 820, height: 832 }],
+        isEnd: false,
+        nextIndex: 20,
+        cached: false,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(startPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(startPrefetchSpy.mock.calls[0][1].startChapterIndex).toBe(1);
+    expect(host.querySelectorAll('[data-testid="ebook-svg-page"]').length).toBe(1);
+    expect(host.querySelector('[data-testid="ebook-toc-cache-status"]')?.textContent).toContain("缓存中 0/3 章");
+    expect(host.querySelector('[data-testid="ebook-topbar-cache-status"]')?.textContent).toContain("缓存中 0/3 章");
+
+    // 3.5 秒后第一次轻量轮询：发现后台已落盘 ch_1 后续分片，前端通过 onlyCached=true 无缝静默追加 2 页，总页数变 3 页
+    await act(async () => {
+      vi.advanceTimersByTime(EBOOK_PREFETCH_POLL_MS + 50);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(pollPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(host.querySelectorAll('[data-testid="ebook-svg-page"]').length).toBe(3);
+    expect(host.querySelector('[data-testid="ebook-toc-cached-1"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="ebook-toc-cache-status"]')?.textContent).toContain("缓存中 1/3 章");
+
+    // 再过 3.5 秒第二次轮询：全书缓存完毕，显示「全书已缓存 ✓」且停止后续轮询
+    await act(async () => {
+      vi.advanceTimersByTime(EBOOK_PREFETCH_POLL_MS + 50);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(pollPrefetchSpy).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('[data-testid="ebook-toc-cache-status"]')?.textContent).toContain("全书已缓存 ✓");
+    expect(host.querySelector('[data-testid="ebook-topbar-cache-status"]')?.textContent).toContain("全书已缓存 ✓");
+    expect(host.querySelector('[data-testid="ebook-toc-cached-0"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="ebook-toc-cached-2"]')).toBeTruthy();
+
+    await act(async () => {
+      vi.advanceTimersByTime(EBOOK_PREFETCH_POLL_MS * 3);
+      await Promise.resolve();
+    });
+    expect(pollPrefetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("navigates to ebookReader for ebook items and renders cover placeholder in StatsView", async () => {
+    vi.spyOn(api, "stats").mockResolvedValue({
+      totalSeconds: 3600,
+      todaySeconds: 600,
+      streakDays: 3,
+      activeDays: 5,
+      lessonsRead: 4,
+      highlightCount: 2,
+      days: Array.from({ length: 364 }, (_, i) => ({ date: `2026-01-${String((i % 28) + 1).padStart(2, "0")}`, seconds: 0 })),
+      hours: Array.from({ length: 24 }, () => 0),
+      modalities: { read: 1200, listen: 0, ebook: 2400 },
+      topProducts: [
+        {
+          enid: "ORa2P4NNLqmQPG2178z5gvkDndlOxWyYrMGWajK6BEVXYRrJpA9M4oybeZpqAKQg",
+          title: "自洽大脑",
+          cover: "",
+          seconds: 2400,
+          category: "ebook",
+          modality: "ebook",
+        },
+        {
+          enid: "prod_econ",
+          title: "薛兆丰的经济学课",
+          cover: "data:image/png;base64,iVBORw0KGgo=",
+          seconds: 1200,
+          category: "bauhinia",
+          modality: "read",
+        },
+      ],
+    });
+
+    await act(async () => {
+      root.render(<StatsView />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const ebookEnid = "ORa2P4NNLqmQPG2178z5gvkDndlOxWyYrMGWajK6BEVXYRrJpA9M4oybeZpqAKQg";
+    expect(host.querySelector(`[data-testid="stats-top-placeholder-${ebookEnid}"]`)).toBeTruthy();
+
+    const ebookBtn = host.querySelector(`[data-testid="stats-top-item-${ebookEnid}"]`) as HTMLButtonElement;
+    expect(ebookBtn).toBeTruthy();
+    expect(ebookBtn.textContent).toContain("自洽大脑");
+    await act(async () => {
+      ebookBtn.click();
+    });
+    expect(useAppStore.getState().route).toMatchObject({ view: "ebookReader", enid: ebookEnid });
+
+    const courseBtn = host.querySelector('[data-testid="stats-top-item-prod_econ"]') as HTMLButtonElement;
+    expect(courseBtn).toBeTruthy();
+    await act(async () => {
+      courseBtn.click();
+    });
+    expect(useAppStore.getState().route).toMatchObject({ view: "course", enid: "prod_econ" });
   });
 });

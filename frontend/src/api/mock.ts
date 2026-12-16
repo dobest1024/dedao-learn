@@ -969,7 +969,18 @@ function statsData(): Stats {
     days,
     hours,
     modalities: { read: Math.floor(total * 0.45), listen: Math.floor(total * 0.42), ebook: Math.floor(total * 0.13) },
-    topProducts: products.slice(0, 5).map((p, i) => ({ enid: p.enid, title: p.title, cover: p.cover, seconds: 40000 - i * 6000 })),
+    topProducts: [
+      ...products.slice(0, 3),
+      ...products.filter((p) => p.category === "ebook").slice(0, 1),
+      ...products.filter((p) => p.category === "odob").slice(0, 1),
+    ].map((p, i) => ({
+      enid: p.enid,
+      title: p.title,
+      cover: p.cover,
+      seconds: 40000 - i * 6000,
+      category: p.category,
+      modality: p.category === "ebook" ? "ebook" : p.category === "odob" ? "listen" : "read",
+    })),
   };
 }
 
@@ -1487,6 +1498,45 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
     }
     case seg[0] === "ebook" && seg[2] === "notes":
       return [{ text: PARAS[0], note: "好句", chapterTitle: "第 1 章", createTime: now() - DAY }];
+    case seg[0] === "ebook" && seg[2] === "prefetch" && method === "POST": {
+      const chs = Array.isArray(body?.chapters) && body.chapters.length > 0
+        ? body.chapters
+        : [1, 2, 3, 4, 5].map((i) => ({ chapterId: `ec${i}`, title: `第 ${i} 章`, index: i - 1 }));
+      const w = Number(body?.w || 720),
+        h = Number(body?.h || 960),
+        fs = Number(body?.fs || 16),
+        fl = Number(body?.fl || 2),
+        ff = String(body?.ff || "pingfang");
+      return {
+        enid: seg[1],
+        layoutKey: `v2:w=${w}&h=${h}&fs=${fs}&fl=${fl}&ff=${ff}`,
+        status: "done",
+        cachedChapters: chs.length,
+        totalChapters: chs.length,
+        cachedPages: chs.length * 3,
+        currentChapterIndex: Number(body?.startChapterIndex || 0),
+        doneChapterIds: chs.map((c: { chapterId: string }) => c.chapterId),
+      };
+    }
+    case seg[0] === "ebook" && seg[2] === "prefetch" && method === "GET": {
+      const w = Number(q.get("w") || 720),
+        h = Number(q.get("h") || 960),
+        fs = Number(q.get("fs") || 16),
+        fl = Number(q.get("fl") || 2),
+        ff = q.get("ff") || "pingfang";
+      return {
+        enid: seg[1],
+        layoutKey: `v2:w=${w}&h=${h}&fs=${fs}&fl=${fl}&ff=${ff}`,
+        status: "done",
+        cachedChapters: 5,
+        totalChapters: 5,
+        cachedPages: 15,
+        currentChapterIndex: 0,
+        doneChapterIds: ["ec1", "ec2", "ec3", "ec4", "ec5"],
+      };
+    }
+    case seg[0] === "ebook" && seg[2] === "prefetch" && method === "DELETE":
+      return { stopped: true };
   }
   throw new ApiError("not_found", `mock 未实现：${key}`);
 }
