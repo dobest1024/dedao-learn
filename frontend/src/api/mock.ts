@@ -5,15 +5,20 @@
 import type {
   Account,
   Block,
+  CatalogFilterResp,
+  CatalogItem,
+  CatalogOption,
   Category,
   Chapter,
   CourseDetail,
+  EbookDetail,
   Highlight,
   HighlightColor,
   Lesson,
   LessonDetail,
   LessonKind,
   Product,
+  ProductKind,
   RecentItem,
   Settings,
   Stats,
@@ -184,7 +189,7 @@ const LESSON_NAMES = [
   "认知的边界",
 ];
 
-function mkLesson(p: Product, i: number, enid: string, title: string, kind: LessonKind): Lesson {
+function mkLesson(p: Product, i: number, enid: string, title: string, kind: LessonKind, isFreeTry?: boolean): Lesson {
   return {
     enid,
     kind,
@@ -193,12 +198,401 @@ function mkLesson(p: Product, i: number, enid: string, title: string, kind: Less
     orderNum: i + 1,
     duration: 600 + ((i * 97) % 900),
     publishTime: now() - (100 - i) * DAY,
-    isRead: i < 5,
+    isRead: i < 5 && p.progress > 0,
     hasVideo: i === 2,
-    highlightCount: i % 4 === 1 ? 2 : 0,
-    audioCached: i % 5 === 0,
-    listenPosition: i === 5 ? 120 : 0,
+    highlightCount: i % 4 === 1 && p.progress > 0 ? 2 : 0,
+    audioCached: i % 5 === 0 && p.progress > 0,
+    listenPosition: i === 5 && p.progress > 0 ? 120 : 0,
+    isFreeTry,
   };
+}
+
+// ───────────────────── 官方全库 Mock 数据 ─────────────────────
+
+const CATALOG_NAVIGATIONS: CatalogOption[] = [
+  { name: "全部分类", value: "" },
+  {
+    name: "心理学",
+    value: "nav_psych",
+    subOptions: [
+      { name: "全部", value: "" },
+      { name: "认知与行为", value: "lbl_psych_cog" },
+      { name: "情绪与压力", value: "lbl_psych_emo" },
+      { name: "亲密与人际", value: "lbl_psych_rel" },
+      { name: "社会心理学", value: "lbl_psych_soc" },
+    ],
+  },
+  { name: "自然科学", value: "nav_science" },
+  { name: "年度日更", value: "nav_daily" },
+  {
+    name: "金融学",
+    value: "nav_finance",
+    subOptions: [
+      { name: "全部", value: "" },
+      { name: "投资理财", value: "lbl_fin_inv" },
+      { name: "宏观与货币", value: "lbl_fin_macro" },
+      { name: "公司金融", value: "lbl_fin_corp" },
+    ],
+  },
+  { name: "家庭亲子", value: "nav_family" },
+  { name: "经济学", value: "nav_econ" },
+  { name: "法律", value: "nav_law" },
+  { name: "政治学", value: "nav_politics" },
+  { name: "管理学", value: "nav_mgmt" },
+  { name: "自我提升", value: "nav_growth" },
+  { name: "医学与健康", value: "nav_health" },
+  { name: "职场", value: "nav_career" },
+  { name: "历史", value: "nav_history" },
+  { name: "中国历史", value: "nav_cnhistory" },
+  { name: "社会学", value: "nav_sociology" },
+  { name: "哲学", value: "nav_philo" },
+  { name: "科技", value: "nav_tech" },
+  { name: "科幻", value: "nav_scifi" },
+  { name: "艺术", value: "nav_art" },
+  { name: "文学", value: "nav_lit" },
+  { name: "互联网", value: "nav_internet" },
+  { name: "品牌营销", value: "nav_brand" },
+  { name: "商业", value: "nav_biz" },
+  { name: "创业", value: "nav_startup" },
+];
+
+interface MockCatalogRecord extends CatalogItem {
+  navId: string;
+  subLabelId: string;
+  createdRank: number;
+}
+
+const CATALOG_EXTRA_SEED: Array<{
+  enid: string;
+  kind: ProductKind;
+  title: string;
+  author: string;
+  intro: string;
+  navId: string;
+  subLabelId?: string;
+  episodes: number;
+  duration: number;
+  score: string;
+  learners: number;
+  isBuy?: boolean;
+}> = [
+  {
+    enid: "cat_c_psych1",
+    kind: "course",
+    title: "武志红的心理学课",
+    author: "武志红 · 资深心理咨询师",
+    intro: "拥有自己说了算的人生，从看见内在关系模式开始。",
+    navId: "nav_psych",
+    subLabelId: "lbl_psych_rel",
+    episodes: 261,
+    duration: 0,
+    score: "4.8",
+    learners: 186420,
+  },
+  {
+    enid: "cat_c_psych2",
+    kind: "course",
+    title: "陈海贤·自我发展心理学",
+    author: "陈海贤 · 浙江大学心理学博士",
+    intro: "突破人生瓶颈的心理行动指南，完成从知道到做到的跨越。",
+    navId: "nav_psych",
+    subLabelId: "lbl_psych_cog",
+    episodes: 62,
+    duration: 0,
+    score: "4.9",
+    learners: 98310,
+  },
+  {
+    enid: "cat_o_psych3",
+    kind: "odob",
+    title: "被讨厌的勇气",
+    author: "岸见一郎 / 古贺史健 著 · 成甲 解读",
+    intro: "阿德勒心理学哲学课：课题分离，决定我们自身的不是过去的经历。",
+    navId: "nav_psych",
+    subLabelId: "lbl_psych_emo",
+    episodes: 1,
+    duration: 1680,
+    score: "4.9",
+    learners: 214500,
+  },
+  {
+    enid: "cat_e_psych4",
+    kind: "ebook",
+    title: "蛤蟆先生去看心理医生",
+    author: "罗伯特·戴博德",
+    intro: "英国经典心理咨询入门书，见证心理疗愈与自我觉醒的真实过程。",
+    navId: "nav_psych",
+    subLabelId: "lbl_psych_emo",
+    episodes: 0,
+    duration: 0,
+    score: "4.9",
+    learners: 142300,
+  },
+  {
+    enid: "cat_c_philo1",
+    kind: "course",
+    title: "刘擎西方现代思想讲义",
+    author: "刘擎 · 华东师范大学政治学系教授",
+    intro: "带你理解现代世界的思想底色，回应今天的精神困境。",
+    navId: "nav_philo",
+    episodes: 45,
+    duration: 0,
+    score: "4.9",
+    learners: 120540,
+  },
+  {
+    enid: "cat_e_lit1",
+    kind: "ebook",
+    title: "红楼梦（人民文学出版社校注本）",
+    author: "曹雪芹 著 / 高鹗 续",
+    intro: "中国古典小说巅峰之作，字字看来皆是血，十年辛苦不寻常。",
+    navId: "nav_lit",
+    episodes: 0,
+    duration: 0,
+    score: "5.0",
+    learners: 88600,
+  },
+  {
+    enid: "cat_og_hist1",
+    kind: "odobGroup",
+    title: "名家讲书 · 资治通鉴精讲合集",
+    author: "张宏杰 等名家联袂解读",
+    intro: "12 期深度讲书带你读透中国古代政治智慧与历史得失。",
+    navId: "nav_cnhistory",
+    episodes: 12,
+    duration: 21600,
+    score: "4.8",
+    learners: 46200,
+  },
+  {
+    enid: "cat_c_fin1",
+    kind: "course",
+    title: "陆铭·大国经济30讲",
+    author: "陆铭 · 上海交通大学特聘教授",
+    intro: "从空间政治经济学视角看懂区域经济与城市未来。",
+    navId: "nav_finance",
+    subLabelId: "lbl_fin_macro",
+    episodes: 32,
+    duration: 0,
+    score: "4.8",
+    learners: 54120,
+  },
+  {
+    enid: "cat_c_law1",
+    kind: "course",
+    title: "何兵的法律思维课",
+    author: "何兵 · 中国政法大学教授",
+    intro: "用真实案例拆解法律人的证据意识、程序意识与边界意识。",
+    navId: "nav_law",
+    episodes: 35,
+    duration: 0,
+    score: "4.7",
+    learners: 39800,
+  },
+  {
+    enid: "cat_o_health1",
+    kind: "odob",
+    title: "为什么要睡觉",
+    author: "马修·沃克 著",
+    intro: "加州大学伯克利分校睡眠科学家的权威睡眠科普代表作。",
+    navId: "nav_health",
+    episodes: 1,
+    duration: 1540,
+    score: "4.9",
+    learners: 163200,
+  },
+  {
+    enid: "cat_e_mgmt1",
+    kind: "ebook",
+    title: "卓有成效的管理者",
+    author: "彼得·德鲁克",
+    intro: "现代管理学奠基之作：有效性是可以学会的习惯。",
+    navId: "nav_mgmt",
+    episodes: 0,
+    duration: 0,
+    score: "4.8",
+    learners: 73400,
+  },
+  {
+    enid: "cat_c_daily1",
+    kind: "course",
+    title: "得到头条 · 年度日更专栏",
+    author: "李翔 · 资深商业观察家",
+    intro: "每天 10 分钟，洞察全球值得关注的商业、科技与认知新变量。",
+    navId: "nav_daily",
+    episodes: 365,
+    duration: 0,
+    score: "",
+    learners: 91200,
+  },
+];
+
+const NAV_MAP_BY_GROUP: Record<string, string> = {
+  经济学: "nav_econ",
+  科技: "nav_tech",
+  商业: "nav_biz",
+  认知: "nav_growth",
+  科学: "nav_science",
+  历史: "nav_cnhistory",
+};
+
+const catalogItems: MockCatalogRecord[] = [];
+{
+  let rank = 1;
+  for (const p of products) {
+    const itemType = p.kind === "course" ? 66 : p.kind === "ebook" ? 2 : 13;
+    const productType = p.kind === "odobGroup" ? 1013 : itemType;
+    const navId =
+      NAV_MAP_BY_GROUP[p.remoteGroup] ||
+      (p.title.includes("三体")
+        ? "nav_scifi"
+        : p.title.includes("金融") || p.title.includes("查理")
+          ? "nav_finance"
+          : p.title.includes("叔本华")
+            ? "nav_philo"
+            : p.title.includes("乡土")
+              ? "nav_sociology"
+              : p.title.includes("思考")
+                ? "nav_psych"
+                : "nav_econ");
+    catalogItems.push({
+      enid: p.enid,
+      kind: p.kind,
+      itemType,
+      productType,
+      title: p.title,
+      intro: p.intro,
+      author: p.kind === "course" ? `${p.author} · 得到主讲人` : p.author,
+      cover: p.cover,
+      episodeCount: p.kind === "course" ? p.totalCount : p.kind === "odobGroup" ? 4 : 0,
+      priceDesc: p.kind === "course" ? "讲" : p.kind === "ebook" ? "电子书会员可读" : "VIP 免费听",
+      duration: p.kind === "odob" ? 1560 : 0,
+      score: (4.7 + ((rank % 3) * 0.1)).toFixed(1),
+      userScoreCount: 320 + rank * 47,
+      learnCount: 18500 + rank * 6130,
+      isBuy: true,
+      isVip: p.kind !== "course",
+      hasPlayAuth: true,
+      inShelf: true,
+      aliasId: p.aliasId,
+      navId,
+      subLabelId: navId === "nav_psych" ? "lbl_psych_cog" : navId === "nav_finance" ? "lbl_fin_inv" : "",
+      createdRank: rank++,
+    });
+  }
+
+  CATALOG_EXTRA_SEED.forEach((item, idx) => {
+    const itemType = item.kind === "course" ? 66 : item.kind === "ebook" ? 2 : 13;
+    const productType = item.kind === "odobGroup" ? 1013 : itemType;
+    catalogItems.push({
+      enid: item.enid,
+      kind: item.kind,
+      itemType,
+      productType,
+      title: item.title,
+      intro: item.intro,
+      author: item.author,
+      cover: cover(item.title, idx + 2, item.kind === "ebook" || item.kind === "odob"),
+      episodeCount: item.episodes,
+      priceDesc: item.kind === "course" ? "讲" : item.kind === "ebook" ? "¥39.99" : "每天听本书",
+      duration: item.duration,
+      score: item.score,
+      userScoreCount: item.score ? 540 + idx * 83 : 0,
+      learnCount: item.learners,
+      isBuy: Boolean(item.isBuy),
+      isVip: item.kind !== "course",
+      hasPlayAuth: item.kind !== "course",
+      inShelf: false,
+      aliasId: item.kind === "odob" ? `alias_${item.enid}` : undefined,
+      navId: item.navId,
+      subLabelId: item.subLabelId || "",
+      createdRank: 100 + idx,
+    });
+  });
+}
+
+const catalogProductMap = new Map<string, { product: Product; chapters: Chapter[]; lockedAfter: number }>();
+for (const c of catalogItems) {
+  if (products.some((p) => p.enid === c.enid)) continue;
+  const cat: Category = c.kind === "ebook" ? "ebook" : c.kind === "course" ? "bauhinia" : "odob";
+  const fakeProd: Product = {
+    enid: c.enid,
+    category: cat,
+    title: c.title,
+    author: c.author.split("·")[0].trim(),
+    intro: c.intro,
+    cover: c.cover,
+    progress: 0,
+    totalCount: c.episodeCount || 1,
+    publishCount: c.episodeCount || 1,
+    isFinished: true,
+    remoteGroup: "",
+    customGroup: "",
+    pinned: false,
+    lastStudiedAt: 0,
+    kind: c.kind,
+    aliasId: c.aliasId,
+  };
+  let chs: Chapter[] = [];
+  if (c.kind === "odob") {
+    const l = mkLesson(fakeProd, 0, c.aliasId || `${c.enid}_audio`, `《${c.title}》音频精讲`, "odob", true);
+    l.duration = c.duration || 1620;
+    chs = [{ id: "", title: "", lessons: [l] }];
+  } else if (c.kind === "odobGroup") {
+    const ls = [0, 1, 2, 3, 4, 5].map((i) =>
+      mkLesson(fakeProd, i, `${c.enid}_g${i + 1}`, `第 ${i + 1} 期｜《${c.title.replace(/^.*·\s*/, "")}》核心导读`, "odob", i < 2),
+    );
+    chs = [{ id: "", title: "", lessons: ls }];
+  } else if (c.kind === "course") {
+    chs = [0, 1].map((ci) => ({
+      id: `${c.enid}_ch${ci + 1}`,
+      title: `第${"一二"[ci]}部分 · ${CHAPTER_NAMES[ci]}`,
+      lessons: [0, 1, 2, 3].map((li) => {
+        const ord = ci * 4 + li;
+        const labelPrefix = ord === 0 ? "发刊词" : `${String(ord).padStart(2, "0")}`;
+        return mkLesson(
+          fakeProd,
+          ord,
+          `${c.enid}_l${ord + 1}`,
+          `${labelPrefix}｜${LESSON_NAMES[ord % LESSON_NAMES.length]}`,
+          "course",
+          ord < 2,
+        );
+      }),
+    }));
+  }
+  const lockedAfter = c.isBuy || c.kind === "odob" ? 999 : 2;
+  catalogProductMap.set(c.enid, { product: fakeProd, chapters: chs, lockedAfter });
+  for (const ch of chs) {
+    for (const l of ch.lessons) {
+      lessonIndex.set(l.enid, { p: fakeProd, l });
+    }
+  }
+}
+
+function filterCatalogItems(q: URLSearchParams): MockCatalogRecord[] {
+  const pt = q.get("productType") || "0";
+  const navId = q.get("navigationId") || "";
+  const labelId = q.get("labelId") || "";
+  const sort = q.get("sort") || "HOT";
+
+  let list = catalogItems.filter((item) => {
+    if (pt && pt !== "0") {
+      if (pt === "66" && item.itemType !== 66) return false;
+      if (pt === "13" && item.itemType !== 13) return false;
+      if (pt === "2" && item.itemType !== 2) return false;
+    }
+    if (navId && item.navId !== navId) return false;
+    if (labelId && item.subLabelId !== labelId) return false;
+    return true;
+  });
+
+  if (sort === "NEW") {
+    list = [...list].sort((a, b) => b.createdRank - a.createdRank);
+  } else {
+    list = [...list].sort((a, b) => b.learnCount - a.learnCount);
+  }
+  return list;
 }
 
 const lessonIndex = new Map<string, { p: Product; l: Lesson }>();
@@ -262,7 +656,8 @@ const highlights: Highlight[] = [];
   });
 }
 
-let loggedIn = true;
+let loggedIn =
+  typeof window === "undefined" || new URLSearchParams(window.location.search).get("anon") !== "1";
 const user: User = { uidHazy: "u_mock", nickname: "细品同学", avatar: "", todayStudyTime: 1260, studySerialDays: 12 };
 let accounts: Account[] = [
   { uidHazy: "u_mock", name: "细品同学", avatar: "", active: true },
@@ -319,8 +714,9 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
   const seg = path.split("/").filter(Boolean).slice(1).map(decodeURIComponent); // drop 'api'
   const key = `${method} /${seg.join("/")}`;
 
-  const needAuth = !["app", "auth"].includes(seg[0]);
-  if (needAuth && !loggedIn) throw new ApiError("unauthorized", "请先登录");
+  // 仅个人已购书房与最近在学同步要求登录；官方全库、试读单讲、电子书详情与本地知识库均支持免登录访问
+  const needAuth = seg[0] === "library" || seg[0] === "recent";
+  if (needAuth && !loggedIn) throw new ApiError("unauthorized", "请先登录得到账号以同步已购书房", 401);
 
   switch (true) {
     case key === "GET /app/info":
@@ -384,21 +780,84 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
           };
         });
 
+    case key === "GET /catalog/filter": {
+      const matched = filterCatalogItems(q);
+      const resp: CatalogFilterResp = {
+        total: matched.length,
+        productTypes: [
+          { name: "全部", value: "0" },
+          { name: "课程", value: "66" },
+          { name: "听书", value: "13" },
+          { name: "电子书", value: "2" },
+        ],
+        navigations: CATALOG_NAVIGATIONS,
+        sorts: [
+          { name: "最热", value: "HOT" },
+          { name: "最新", value: "NEW" },
+        ],
+      };
+      return resp;
+    }
+    case key === "GET /catalog/products": {
+      const matched = filterCatalogItems(q);
+      const page = Math.max(0, Number(q.get("page") || 0));
+      const pageSize = Math.max(1, Number(q.get("pageSize") || 18));
+      const start = page * pageSize;
+      // 模拟上游翻页偶发 1 条边界重叠，以验证前端 ${kind}-${enid} 去重
+      const sliceStart = page > 0 && start > 0 ? start - 1 : start;
+      const list = matched.slice(sliceStart, start + pageSize);
+      return {
+        list,
+        total: matched.length,
+        hasMore: start + pageSize < matched.length,
+        requestId: q.get("requestId") || `req_mock_${Date.now()}`,
+      };
+    }
+    case key === "GET /catalog/search": {
+      const kw = (q.get("q") || "").trim().toLowerCase();
+      const hot = ["心理学", "经济学", "刘擎", "红楼梦", "三体", "人类简史", "薛兆丰"];
+      if (!kw) {
+        return { hot, list: [] };
+      }
+      const hits = catalogItems.filter((c) =>
+        `${c.title} ${c.author} ${c.intro}`.toLowerCase().includes(kw),
+      );
+      return { hot, list: hits };
+    }
+
     case seg[0] === "course" && method === "GET": {
       const p = products.find((x) => x.enid === seg[1]);
-      if (!p) throw new ApiError("not_found", "课程不存在");
-      const d: CourseDetail = {
-        product: p,
-        intro: p.intro,
-        lecturer: { name: p.author, title: "得到 App 主讲人", avatar: "" },
-        chapters: lessonsFor(p),
-      };
-      return d;
+      if (p) {
+        const d: CourseDetail = {
+          product: p,
+          intro: p.intro,
+          lecturer: { name: p.author, title: "得到 App 主讲人", avatar: "" },
+          chapters: lessonsFor(p),
+        };
+        return d;
+      }
+      const catEntry = catalogProductMap.get(seg[1]);
+      if (!catEntry) throw new ApiError("not_found", "课程不存在", 404);
+      const rawAuthor = catalogItems.find((x) => x.enid === seg[1])?.author || catEntry.product.author;
+      const [lecName, lecTitle = "得到官方特邀讲师"] = rawAuthor.split("·").map((s) => s.trim());
+      return {
+        product: catEntry.product,
+        intro: `${catEntry.product.intro}\n\n本课程为你系统梳理学科底层逻辑，支持前两讲免费试读与音频试听，帮助你快速建立全局认知坐标系。`,
+        lecturer: { name: lecName || catEntry.product.author, title: lecTitle, avatar: "" },
+        chapters: catEntry.chapters,
+      } satisfies CourseDetail;
     }
     case seg[0] === "lesson" && seg.length === 3 && method === "GET": {
       const hit = lessonIndex.get(seg[2]);
-      if (!hit) throw new ApiError("not_found", "单讲不存在");
-      const all = lessonsFor(hit.p).flatMap((c) => c.lessons);
+      if (!hit) throw new ApiError("not_found", "单讲不存在", 404);
+      const catEntry = catalogProductMap.get(hit.p.enid);
+      if (catEntry && hit.l.orderNum > catEntry.lockedAfter && !loggedIn) {
+        throw new ApiError("forbidden", "该讲为付费内容，登录已购或开通会员后可学习", 403);
+      }
+      if (catEntry && hit.l.orderNum > catEntry.lockedAfter) {
+        throw new ApiError("forbidden", "该讲为付费内容，登录已购或开通会员后可学习", 403);
+      }
+      const all = (catEntry ? catEntry.chapters : lessonsFor(hit.p)).flatMap((c) => c.lessons);
       const idx = all.findIndex((l) => l.enid === hit.l.enid);
       const d: LessonDetail = {
         lesson: hit.l,
@@ -525,12 +984,68 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
     case key === "POST /reveal":
       return {};
 
+    case seg[0] === "ebook" && seg[2] === "detail": {
+      const c = catalogItems.find((x) => x.enid === seg[1] && x.kind === "ebook");
+      const p = products.find((x) => x.enid === seg[1]);
+      if (!c && !p) throw new ApiError("not_found", "电子书不存在", 404);
+      const title = c?.title || p?.title || "电子书";
+      const author = c?.author || p?.author || "佚名";
+      const isBuy = Boolean(c?.isBuy || p);
+      const canRead = isBuy || loggedIn;
+      const chapters = [
+        { chapterId: "ec1", title: "序言 · 推开思想之门", index: 1 },
+        { chapterId: "ec2", title: "第一章 · 问题的起源", index: 2 },
+        { chapterId: "ec3", title: "第二章 · 结构与演化", index: 3 },
+        { chapterId: "ec4", title: "第三章 · 实践的智慧", index: 4 },
+        { chapterId: "ec5", title: "结语 · 走向更广阔的世界", index: 5 },
+      ];
+      const detail: EbookDetail = {
+        enid: seg[1],
+        title,
+        author,
+        cover: c?.cover || p?.cover || cover(title, 5, true),
+        intro: `${c?.intro || p?.intro || ""}\n\n本书收录权威校订全本，兼具学术深度与可读性。通过层层递进的论述与鲜活案例，帮助读者建立跨越周期的独立思考框架。`,
+        score: c?.score || "4.9",
+        doubanScore: "9.1",
+        publisher: "中信出版集团 · 新思文化",
+        publishTime: "2024-06",
+        wordCount: 186000,
+        priceDesc: c?.priceDesc || "电子书会员免费读",
+        isVip: true,
+        isBuy,
+        canTrialRead: true,
+        canRead,
+        chapters: canRead ? chapters : chapters.slice(0, 3),
+        comments: [
+          {
+            id: "ebc1",
+            author: "山间读书人",
+            avatar: "",
+            score: "5.0",
+            content: "排版非常舒服，核心章节反复读了两遍，每次都有新的启发，强烈推荐细读。",
+            likes: 186,
+            createTime: now() - 3 * DAY,
+          },
+          {
+            id: "ebc2",
+            author: "知行合一",
+            avatar: "",
+            score: "4.8",
+            content: "把复杂的概念讲得深入浅出，和得到课程里的框架正好互相印证。",
+            likes: 94,
+            createTime: now() - 9 * DAY,
+          },
+        ],
+      };
+      return detail;
+    }
     case seg[0] === "ebook" && seg[2] === "info": {
       const p = products.find((x) => x.enid === seg[1]);
+      const c = catalogItems.find((x) => x.enid === seg[1]);
       return {
-        title: p?.title || "电子书",
-        author: p?.author || "",
-        cover: p?.cover || "",
+        title: p?.title || c?.title || "电子书",
+        author: p?.author || c?.author || "",
+        cover: p?.cover || c?.cover || "",
         chapters: [1, 2, 3, 4, 5].map((i) => ({ chapterId: `ec${i}`, title: `第 ${i} 章`, index: i })),
       };
     }

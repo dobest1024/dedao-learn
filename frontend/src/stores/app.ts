@@ -11,6 +11,7 @@ import {
   type ColorMode,
   type LessonKind,
   type LibraryCount,
+  type ProductKind,
   type Settings,
   type ThemeId,
   type User,
@@ -18,6 +19,7 @@ import {
 import { applyTheme, DEFAULT_COLOR_MODE, DEFAULT_THEME_ID, SIP_LAYOUT } from "../theme/tokens";
 
 export type RouteView =
+  | "catalog"
   | "home"
   | "library"
   | "course"
@@ -26,6 +28,7 @@ export type RouteView =
   | "knowledge"
   | "stats"
   | "ebook"
+  | "ebookDetail"
   | "ebookReader"
   | "settings";
 
@@ -33,10 +36,12 @@ export interface AppRoute {
   view: RouteView;
   /** library 分类：bauhinia | odob | ebook */
   category?: Category;
-  /** course / lesson / ebook / ebookReader 的目标 enid */
+  /** course / lesson / ebook / ebookDetail / ebookReader 的目标 enid */
   enid?: string;
   /** lesson 视图单讲类型 */
   kind?: LessonKind;
+  /** course 视图产品类型（course | odob | odobGroup），供 /api/course/{enid}?kind=... 使用 */
+  productKind?: ProductKind;
   /** lesson 所属课程 enid（便于中栏保持展开对应课程目录） */
   productEnid?: string;
   /** 跳转到单讲时定位的块下标或划线 ID */
@@ -44,6 +49,10 @@ export interface AppRoute {
   highlightId?: string;
   /** 是否从随机漫步跳入原讲（顶栏可提供返回漫步按钮） */
   fromWalk?: boolean;
+  /** 是否从官方全库进入（详情/单讲/阅读器提供「← 返回官方全库」并保留列表状态） */
+  fromCatalog?: boolean;
+  /** 是否从电子书详情页进入电子书阅读器 */
+  fromEbookDetail?: boolean;
   /** 子面板标签（如 settings / knowledge） */
   tab?: string;
 }
@@ -136,6 +145,8 @@ export interface AppState {
   prevRoute: AppRoute | null;
   /** 当前中栏驻留的课程 enid（进入单讲后仍保留中栏章节流） */
   activeCourseEnid: string | null;
+  activeCourseKind: ProductKind | null;
+  activeCourseFromCatalog: boolean;
 
   settings: Settings;
   sidebarCollapsed: boolean;
@@ -144,6 +155,7 @@ export interface AppState {
   companionTab: CompanionTab;
 
   commandOpen: boolean;
+  loginModalOpen: boolean;
   posterDraft: PosterDraft | null;
   aiSelectionDraft: AiSelectionDraft | null;
 
@@ -166,6 +178,7 @@ export interface AppState {
   setCompanionTab: (tab: CompanionTab) => void;
 
   setCommandOpen: (open: boolean) => void;
+  setLoginModalOpen: (open: boolean) => void;
   openPoster: (draft: PosterDraftInput) => void;
   closePoster: () => void;
   askAiWithSelection: (selection: string, question?: string) => void;
@@ -192,9 +205,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   accounts: [],
   libraryCounts: [],
 
-  route: { view: "home" },
+  route: { view: "catalog" },
   prevRoute: null,
   activeCourseEnid: null,
+  activeCourseKind: null,
+  activeCourseFromCatalog: false,
 
   settings: {
     ...DEFAULT_SETTINGS,
@@ -207,6 +222,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   companionTab: "guide",
 
   commandOpen: false,
+  loginModalOpen: false,
   posterDraft: null,
   aiSelectionDraft: null,
 
@@ -290,17 +306,45 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   navigate: (next) => {
-    const prev = get().route;
-    let nextActiveCourse = get().activeCourseEnid;
+    const state = get();
+    const prev = state.route;
+    let nextActiveCourse = state.activeCourseEnid;
+    let nextActiveKind = state.activeCourseKind;
+    let nextFromCatalog = state.activeCourseFromCatalog;
+    let normalizedNext: AppRoute = { ...next };
+
     if (next.view === "course" && next.enid) {
+      const sameCourse = next.enid === state.activeCourseEnid;
       nextActiveCourse = next.enid;
-    } else if (next.view === "lesson" && next.productEnid) {
-      nextActiveCourse = next.productEnid;
+      nextActiveKind = next.productKind ?? (sameCourse ? state.activeCourseKind : null);
+      nextFromCatalog = next.fromCatalog ?? (sameCourse ? state.activeCourseFromCatalog : false);
+      normalizedNext = {
+        ...normalizedNext,
+        productKind: nextActiveKind ?? undefined,
+        fromCatalog: nextFromCatalog,
+      };
+    } else if (next.view === "lesson") {
+      const targetCourse = next.productEnid || state.activeCourseEnid;
+      const sameCourse = Boolean(targetCourse && targetCourse === state.activeCourseEnid);
+      if (targetCourse) nextActiveCourse = targetCourse;
+      nextActiveKind = next.productKind ?? (sameCourse ? state.activeCourseKind : null);
+      nextFromCatalog = next.fromCatalog ?? (sameCourse ? state.activeCourseFromCatalog : false);
+      normalizedNext = {
+        ...normalizedNext,
+        productEnid: targetCourse ?? next.productEnid,
+        productKind: nextActiveKind ?? undefined,
+        fromCatalog: nextFromCatalog,
+      };
+    } else if (next.view === "catalog" || next.view === "library" || next.view === "home") {
+      nextFromCatalog = next.view === "catalog";
     }
+
     set({
       prevRoute: prev,
-      route: next,
+      route: normalizedNext,
       activeCourseEnid: nextActiveCourse,
+      activeCourseKind: nextActiveKind,
+      activeCourseFromCatalog: nextFromCatalog,
     });
   },
 
@@ -309,7 +353,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (prev) {
       set({ route: prev, prevRoute: null });
     } else {
-      set({ route: { view: "home" } });
+      set({ route: { view: "catalog" } });
     }
   },
 
@@ -321,6 +365,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setCompanionTab: (tab) => set({ companionTab: tab }),
 
   setCommandOpen: (open) => set({ commandOpen: open }),
+  setLoginModalOpen: (open) => set({ loginModalOpen: open }),
   openPoster: (draft) => {
     const q = draft.quote ?? draft.text ?? "";
     set({

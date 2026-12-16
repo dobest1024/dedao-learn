@@ -106,6 +106,7 @@ export interface Lesson {
   highlightCount: number;
   audioCached: boolean;
   listenPosition: number;
+  isFreeTry?: boolean;
 }
 
 export interface Chapter {
@@ -349,6 +350,104 @@ export interface EbookNote {
   createTime: number;
 }
 
+export interface EbookComment {
+  id: string;
+  author: string;
+  avatar: string;
+  score?: string | number;
+  content: string;
+  likes: number;
+  createTime: number | string;
+}
+
+export interface EbookDetail {
+  enid: string;
+  title: string;
+  author: string;
+  cover: string;
+  intro: string;
+  score: string;
+  doubanScore?: string;
+  publisher: string;
+  publishTime: string | number;
+  wordCount: number;
+  priceDesc: string;
+  isVip: boolean;
+  isBuy: boolean;
+  canTrialRead?: boolean;
+  canRead?: boolean;
+  chapters: EbookChapter[];
+  comments: EbookComment[];
+}
+
+// 官方全库（分类筛选、商品广场与全站搜索）
+export type CatalogProductType = "0" | "66" | "13" | "2" | string;
+export type CatalogSort = "HOT" | "NEW" | string;
+
+export interface CatalogOption {
+  name: string;
+  value: string;
+  subOptions?: CatalogOption[] | null;
+}
+
+export interface CatalogFilterQuery {
+  productType?: CatalogProductType;
+  navigationId?: string;
+  labelId?: string;
+  classfcName?: string;
+  navType?: number;
+  sort?: CatalogSort;
+}
+
+export interface CatalogFilterResp {
+  total: number;
+  productTypes: CatalogOption[];
+  navigations: CatalogOption[];
+  sorts: CatalogOption[];
+}
+
+export interface CatalogProductsQuery extends CatalogFilterQuery {
+  page?: number;
+  pageSize?: number;
+  requestId?: string;
+}
+
+export interface CatalogItem {
+  enid: string;
+  kind: ProductKind;
+  itemType: number;
+  productType: number;
+  title: string;
+  intro: string;
+  author: string;
+  cover: string;
+  cornerImg?: string;
+  episodeCount: number;
+  priceDesc: string;
+  duration: number;
+  score: string;
+  userScoreCount: number;
+  learnCount: number;
+  isBuy: boolean;
+  isVip: boolean;
+  hasPlayAuth: boolean;
+  inShelf: boolean;
+  aliasId?: string;
+  ddUrl?: string;
+}
+
+export interface CatalogProductsResp {
+  list: CatalogItem[];
+  total: number;
+  hasMore: boolean;
+  requestId: string;
+}
+
+export interface CatalogSearchResp {
+  hot: string[];
+  list: CatalogItem[];
+}
+
 export interface ChatMessage {
   role: "user" | "assistant" | "system";
   content: string;
@@ -356,6 +455,7 @@ export interface ChatMessage {
 
 export type ApiErrorCode =
   | "unauthorized"
+  | "forbidden"
   | "rate_limited"
   | "captcha"
   | "not_found"
@@ -582,9 +682,44 @@ export const api = {
     patch<Product>(`/api/products/${enc(enid)}`, body),
   recent: () => get<RecentItem[]>("/api/recent"),
 
+  // 官方全库广场与全站搜索
+  catalogFilter: (q: CatalogFilterQuery = {}) =>
+    get<CatalogFilterResp>(
+      `/api/catalog/filter${qs({
+        productType: q.productType ?? "0",
+        navigationId: q.navigationId,
+        labelId: q.labelId,
+        classfcName: q.classfcName,
+        navType: q.navType ?? 0,
+        sort: q.sort ?? "HOT",
+      })}`,
+    ),
+  catalogProducts: (q: CatalogProductsQuery = {}) =>
+    get<CatalogProductsResp>(
+      `/api/catalog/products${qs({
+        productType: q.productType ?? "0",
+        navigationId: q.navigationId,
+        labelId: q.labelId,
+        classfcName: q.classfcName,
+        navType: q.navType ?? 0,
+        sort: q.sort ?? "HOT",
+        page: q.page ?? 0,
+        pageSize: q.pageSize ?? 18,
+        requestId: q.requestId,
+      })}`,
+    ),
+  catalogSearch: async (q = ""): Promise<CatalogSearchResp> => {
+    const raw = await get<CatalogSearchResp | CatalogItem[]>(`/api/catalog/search${qs({ q })}`);
+    if (Array.isArray(raw)) return { hot: [], list: raw };
+    return {
+      hot: Array.isArray(raw?.hot) ? raw.hot : [],
+      list: Array.isArray(raw?.list) ? raw.list : [],
+    };
+  },
+
   // 课程与单讲
-  course: (enid: string, refresh = false) =>
-    get<CourseDetail>(`/api/course/${enc(enid)}${qs({ refresh: refresh ? 1 : 0 })}`),
+  course: (enid: string, refresh = false, kind?: ProductKind) =>
+    get<CourseDetail>(`/api/course/${enc(enid)}${qs({ refresh: refresh ? 1 : 0, kind })}`),
   lesson: (kind: LessonKind, enid: string, refresh = false) =>
     get<LessonDetail>(`/api/lesson/${kind}/${enc(enid)}${qs({ refresh: refresh ? 1 : 0 })}`),
   comments: (kind: LessonKind, enid: string, page = 1) =>
@@ -622,6 +757,7 @@ export const api = {
   reveal: (path: string) => post<{}>("/api/reveal", { path }),
 
   // 电子书
+  ebookDetail: (enid: string) => get<EbookDetail>(`/api/ebook/${enc(enid)}/detail`),
   ebookInfo: (enid: string) => get<EbookInfo>(`/api/ebook/${enc(enid)}/info`),
   ebookPages: (enid: string, q: EbookPagesQuery) =>
     get<EbookPages>(
