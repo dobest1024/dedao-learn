@@ -6,7 +6,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
+	"net/url"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -40,8 +43,10 @@ var (
 		"DeDaoJinKai":    true,
 	}
 
-	svgElementRe  = regexp.MustCompile(`<(text|image)\b[^>]*>`)
-	svgGeomAttrRe = regexp.MustCompile(`\b(x|y|width|height)="(-?[0-9.]+)"`)
+	svgRootRe     = regexp.MustCompile(`(?i)<svg\b[^>]*>`)
+	svgElementRe  = regexp.MustCompile(`(?i)<(text|tspan|image)\b[^>]*>`)
+	svgGeomAttrRe = regexp.MustCompile(`(?i)\b(x|y|width|height|font-size|viewBox)\s*=\s*["']([^"']+)["']`)
+	svgFloatRe    = regexp.MustCompile(`-?\d+(?:\.\d+)?`)
 )
 
 // requestLimiter 令牌桶限流器：桶空时按到达顺序预支排队，避免并发突发。
@@ -447,6 +452,7 @@ type EbookChapter struct {
 	ChapterID string `json:"chapterId"`
 	Title     string `json:"title"`
 	Index     int    `json:"index"`
+	Level     int    `json:"level,omitempty"`
 }
 
 type rawEbookInfo struct {
@@ -511,30 +517,169 @@ func (c *Client) EbookChapters(enid string) ([]EbookChapter, error) {
 		return nil, err
 	}
 
-	titleByChapter := make(map[string]string, len(raw.BookInfo.Toc))
-	for _, toc := range raw.BookInfo.Toc {
-		href := strings.TrimSpace(toc.Href)
-		if idx := strings.IndexByte(href, '#'); idx >= 0 {
-			href = href[:idx]
+	return buildEbookChapters(raw), nil
+}
+
+type ebookTocEntry struct {
+	title string
+	level int
+}
+
+func normalizeTocHrefVariants(raw string) (exact []string, bases []string) {
+	s := strings.TrimSpace(raw)
+	if idx := strings.IndexByte(s, '#'); idx >= 0 {
+		s = s[:idx]
+	}
+	if idx := strings.IndexByte(s, '?'); idx >= 0 {
+		s = s[:idx]
+	}
+	s = strings.TrimSpace(strings.ReplaceAll(s, `\`, "/"))
+	if s == "" {
+		return nil, nil
+	}
+
+	seenExact := make(map[string]bool, 4)
+	seenBase := make(map[string]bool, 2)
+	addCandidate := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
 		}
-		if href == "" {
-			continue
+		if !seenExact[p] {
+			seenExact[p] = true
+			exact = append(exact, p)
 		}
-		if _, exists := titleByChapter[href]; !exists && strings.TrimSpace(toc.Text) != "" {
-			titleByChapter[href] = strings.TrimSpace(toc.Text)
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(p, "./"), "/")
+		if trimmed != "" && !seenExact[trimmed] {
+			seenExact[trimmed] = true
+			exact = append(exact, trimmed)
+		}
+		cleaned := strings.TrimPrefix(path.Clean("/"+p), "/")
+		if cleaned != "" && cleaned != "." && !seenExact[cleaned] {
+			seenExact[cleaned] = true
+			exact = append(exact, cleaned)
+		}
+		base := path.Base(p)
+		if base != "" && base != "." && base != "/" && !seenBase[base] {
+			seenBase[base] = true
+			bases = append(bases, base)
 		}
 	}
 
+	addCandidate(s)
+	if unescaped, err := url.PathUnescape(s); err == nil && unescaped != "" && unescaped != s {
+		addCandidate(unescaped)
+	}
+	return exact, bases
+}
+
+func buildEbookChapters(raw rawEbookInfo) []EbookChapter {
+	hasAnyToc := false
+	minLevel := 0
+	for _, toc := range raw.BookInfo.Toc {
+		if strings.TrimSpace(toc.Text) == "" {
+			continue
+		}
+		if !hasAnyToc || toc.Level < minLevel {
+			minLevel = toc.Level
+			hasAnyToc = true
+		}
+	}
+	levelOffset := 0
+	if hasAnyToc && minLevel <= 0 {
+		levelOffset = 1 - minLevel
+	}
+
+	exactByPath := make(map[string]ebookTocEntry, len(raw.BookInfo.Toc)*2)
+	baseByName := make(map[string]ebookTocEntry, len(raw.BookInfo.Toc))
+	for _, toc := range raw.BookInfo.Toc {
+		title := strings.TrimSpace(toc.Text)
+		if title == "" {
+			continue
+		}
+		lvl := toc.Level + levelOffset
+		if lvl < 1 {
+			lvl = 1
+		}
+		entry := ebookTocEntry{title: title, level: lvl}
+		exactKeys, baseKeys := normalizeTocHrefVariants(toc.Href)
+		for _, k := range exactKeys {
+			if _, exists := exactByPath[k]; !exists {
+				exactByPath[k] = entry
+			}
+		}
+		for _, b := range baseKeys {
+			if _, exists := baseByName[b]; !exists {
+				baseByName[b] = entry
+			}
+		}
+	}
+
+	matchOrder := func(chapterID, pathInEpub string) (ebookTocEntry, bool) {
+		idExact, idBases := normalizeTocHrefVariants(chapterID)
+		epExact, epBases := normalizeTocHrefVariants(pathInEpub)
+		for _, k := range idExact {
+			if e, ok := exactByPath[k]; ok {
+				return e, true
+			}
+		}
+		for _, k := range epExact {
+			if e, ok := exactByPath[k]; ok {
+				return e, true
+			}
+		}
+		for _, b := range idBases {
+			if e, ok := baseByName[b]; ok {
+				return e, true
+			}
+		}
+		for _, b := range epBases {
+			if e, ok := baseByName[b]; ok {
+				return e, true
+			}
+		}
+		return ebookTocEntry{}, false
+	}
+
 	chapters := make([]EbookChapter, 0, len(raw.BookInfo.Orders))
+	prevMatchedTitle := ""
+	prevMatchedLevel := 1
 	for i, ord := range raw.BookInfo.Orders {
-		title := titleByChapter[ord.ChapterID]
+		if entry, ok := matchOrder(ord.ChapterID, ord.PathInEpub); ok {
+			chapters = append(chapters, EbookChapter{
+				ChapterID: ord.ChapterID,
+				Title:     entry.title,
+				Index:     i,
+				Level:     entry.level,
+			})
+			prevMatchedTitle = entry.title
+			prevMatchedLevel = entry.level
+			continue
+		}
+
+		var fallbackTitle string
+		fallbackLevel := 1
+		if i == 0 {
+			fallbackTitle = "封面 / 扉页"
+		} else if prevMatchedTitle != "" {
+			fallbackTitle = prevMatchedTitle + "（续）"
+			if prevMatchedLevel >= 2 {
+				fallbackLevel = prevMatchedLevel
+			} else {
+				fallbackLevel = 2
+			}
+		} else {
+			fallbackTitle = fmt.Sprintf("附页 %d", i+1)
+		}
+		prevMatchedTitle = ""
 		chapters = append(chapters, EbookChapter{
 			ChapterID: ord.ChapterID,
-			Title:     title,
+			Title:     fallbackTitle,
 			Index:     i,
+			Level:     fallbackLevel,
 		})
 	}
-	return chapters, nil
+	return chapters
 }
 
 // PageLayout 表示电子书阅读器版式参数（见 CONTRACT §3/§4）。
@@ -685,7 +830,7 @@ func (c *Client) EbookPages(enid, chapterID string, index int, layout PageLayout
 		if decErr != nil || strings.TrimSpace(svg) == "" {
 			continue
 		}
-		w, h := svgPageBounds(svg)
+		w, h := svgPageBounds(svg, normLayout)
 		pages = append(pages, EbookPage{
 			SVG:    svg,
 			Width:  w,
@@ -756,37 +901,191 @@ func pkcs7Unpad(data []byte, blockSize int) ([]byte, error) {
 	return data[:n-pad], nil
 }
 
-func svgPageBounds(svg string) (float64, float64) {
-	var maxX, maxY float64
-	for _, el := range svgElementRe.FindAllString(svg, -1) {
-		var x, y, w, h float64
+func parseMaxSVGFloat(raw string) (float64, bool) {
+	matches := svgFloatRe.FindAllString(raw, -1)
+	if len(matches) == 0 {
+		return 0, false
+	}
+	var maxVal float64
+	found := false
+	for _, m := range matches {
+		v, err := strconv.ParseFloat(m, 64)
+		if err != nil {
+			continue
+		}
+		if !found || v > maxVal {
+			maxVal = v
+			found = true
+		}
+	}
+	return maxVal, found
+}
+
+func parseSVGViewBoxSize(raw string) (float64, float64) {
+	matches := svgFloatRe.FindAllString(raw, -1)
+	if len(matches) < 4 {
+		return 0, 0
+	}
+	w, errW := strconv.ParseFloat(matches[2], 64)
+	h, errH := strconv.ParseFloat(matches[3], 64)
+	if errW != nil || errH != nil {
+		return 0, 0
+	}
+	return w, h
+}
+
+func svgPageBounds(svg string, layout PageLayout) (float64, float64) {
+	fs := float64(layout.FontSize)
+	if fs <= 0 {
+		fs = 16
+	}
+	layoutW := float64(layout.Width)
+
+	var rootWidth, rootHeight float64
+	if rootTag := svgRootRe.FindString(svg); rootTag != "" {
+		var vbW, vbH float64
+		for _, attr := range svgGeomAttrRe.FindAllStringSubmatch(rootTag, -1) {
+			name := strings.ToLower(attr[1])
+			switch name {
+			case "width":
+				if v, ok := parseMaxSVGFloat(attr[2]); ok && v > 0 {
+					rootWidth = v
+				}
+			case "height":
+				if v, ok := parseMaxSVGFloat(attr[2]); ok && v > 0 {
+					rootHeight = v
+				}
+			case "viewbox":
+				vbW, vbH = parseSVGViewBoxSize(attr[2])
+			}
+		}
+		if rootWidth <= 0 && vbW > 0 {
+			rootWidth = vbW
+		}
+		if rootHeight <= 0 && vbH > 0 {
+			rootHeight = vbH
+		}
+	}
+
+	var (
+		maxX           float64
+		maxTextY       float64
+		maxImageBottom float64
+		minImageX      = math.MaxFloat64
+		minImageY      = math.MaxFloat64
+		hasText        bool
+		hasImage       bool
+	)
+
+	for _, m := range svgElementRe.FindAllStringSubmatch(svg, -1) {
+		tag := strings.ToLower(m[1])
+		el := m[0]
+		var (
+			x, y, w, h float64
+			hasX, hasY bool
+			hasW, hasH bool
+			elFS       = fs
+		)
 		for _, attr := range svgGeomAttrRe.FindAllStringSubmatch(el, -1) {
-			v, err := strconv.ParseFloat(attr[2], 64)
-			if err != nil {
+			name := strings.ToLower(attr[1])
+			if name == "viewbox" {
 				continue
 			}
-			switch attr[1] {
+			v, ok := parseMaxSVGFloat(attr[2])
+			if !ok {
+				continue
+			}
+			switch name {
 			case "x":
-				x = v
+				x, hasX = v, true
 			case "y":
-				y = v
+				y, hasY = v, true
 			case "width":
-				w = v
+				w, hasW = v, true
 			case "height":
-				h = v
+				h, hasH = v, true
+			case "font-size":
+				if v > elFS {
+					elFS = v
+				}
 			}
 		}
-		if x+w > maxX {
-			maxX = x + w
-		}
-		if y+h > maxY {
-			maxY = y + h
+
+		if tag == "image" {
+			if hasX || hasW {
+				if x < minImageX {
+					minImageX = x
+				}
+				if x+w > maxX {
+					maxX = x + w
+				}
+			}
+			if hasY || hasH {
+				hasImage = true
+				if y < minImageY {
+					minImageY = y
+				}
+				if y+h > maxImageBottom {
+					maxImageBottom = y + h
+				}
+			}
+		} else {
+			// <text> 或 <tspan>：x 可能为多字坐标列表（如 x="40 56 ... 748"），预留至少一个字宽余量
+			if hasX || hasW {
+				glyphSpan := elFS
+				if hasW && w > glyphSpan {
+					glyphSpan = w
+				}
+				if x+glyphSpan > maxX {
+					maxX = x + glyphSpan
+				}
+			}
+			if hasY {
+				hasText = true
+				if y+h > maxTextY {
+					maxTextY = y + h
+				}
+			}
 		}
 	}
-	if maxX <= 0 || maxY <= 0 {
-		return 600, 120
+
+	// 水平方向强制保证不小于 layout.Width 与 rootWidth，彻底杜绝因窄插图导致右侧汉字被裁切
+	fullBleedCover := !hasText && hasImage && minImageX <= 1 && rootWidth > 0 && math.Abs(maxX-rootWidth) <= 2
+	var contentW float64
+	if maxX > 0 {
+		if fullBleedCover {
+			contentW = maxX
+		} else {
+			contentW = maxX + 24
+		}
 	}
-	return maxX + 20, maxY + 30
+	pageWidth := math.Max(layoutW, math.Max(rootWidth, contentW))
+	if pageWidth <= 0 {
+		pageWidth = 600
+	}
+
+	// 垂直方向：既给底行文字留足字高余量（避免底行裁切），又不在章末短页留超大空白
+	var textBottom, imageBottom float64
+	if hasText {
+		textBottom = maxTextY + fs*1.8 + 24
+	}
+	if hasImage {
+		if !hasText && minImageY <= 1 && rootHeight > 0 && math.Abs(maxImageBottom-rootHeight) <= 2 {
+			imageBottom = rootHeight
+		} else {
+			imageBottom = maxImageBottom + 24
+		}
+	}
+	pageHeight := math.Max(textBottom, imageBottom)
+	if pageHeight <= 0 {
+		if rootHeight > 0 {
+			pageHeight = rootHeight
+		} else {
+			pageHeight = 120
+		}
+	}
+
+	return pageWidth, pageHeight
 }
 
 // EbookNote 表示电子书云端划线与书摘笔记（见 CONTRACT §3/§4）。

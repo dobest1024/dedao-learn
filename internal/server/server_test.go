@@ -793,3 +793,85 @@ func TestLessonCountClamping(t *testing.T) {
 		t.Fatalf("serial course expected 12/30, got publish=%d total=%d", serialProd.PublishCount, serialProd.TotalCount)
 	}
 }
+
+func TestSettingsReaderWidthZeroFullWidthAndEbookCacheV2(t *testing.T) {
+	fb := newFakeBackend("http://127.0.0.1:9")
+	fb.activeUID = "u_local"
+	dataDir := t.TempDir()
+
+	srv, err := New(Config{
+		DataDir: dataDir,
+		Backend: fb,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	ts := httptest.NewServer(srv)
+
+	// 1. PUT readerWidth=0（全面撑开 100%）必须原样保存与返回，绝不被重置为默认 680
+	code, putZero, _ := apiCall(t, ts.URL, http.MethodPut, "/api/settings", map[string]any{
+		"readerWidth": 0,
+	})
+	if code != 200 {
+		t.Fatalf("PUT readerWidth=0 status=%d body=%+v", code, putZero)
+	}
+	if gotW := int(putZero["data"].(map[string]any)["readerWidth"].(float64)); gotW != 0 {
+		t.Fatalf("PUT readerWidth=0 returned %d, want 0", gotW)
+	}
+
+	// 部分字段更新（未传 readerWidth）不得把已保存的 readerWidth=0 覆盖掉
+	code, putTheme, _ := apiCall(t, ts.URL, http.MethodPut, "/api/settings", map[string]any{
+		"theme": "pure-ink",
+	})
+	if code != 200 || int(putTheme["data"].(map[string]any)["readerWidth"].(float64)) != 0 {
+		t.Fatalf("partial PUT overwrote readerWidth=0: %d %+v", code, putTheme)
+	}
+
+	// 2. 注入旧版未带 v2: 前缀且 width=540 偏小的历史脏缓存，请求 w=772 应跳过旧 key 重新拉取并保证 width >= 772
+	_ = srv.db.PutEbookChunk("eb_1", "ch_a", 0, "w=772&h=960&fs=16&fl=2&ff=pingfang", `{"pages":[{"svg":"<svg></svg>","width":540,"height":900}],"isEnd":true,"nextIndex":1}`)
+	code, ebFresh, _ := apiCall(t, ts.URL, http.MethodGet, "/api/ebook/eb_1/pages?chapterId=ch_a&index=0&w=772&h=960&fs=16&fl=2&ff=pingfang", nil)
+	if code != 200 {
+		t.Fatalf("GET ebook pages v2: %d %+v", code, ebFresh)
+	}
+	ebFreshData := ebFresh["data"].(map[string]any)
+	if ebFreshData["cached"] != false {
+		t.Fatalf("expected legacy v1 cache key to be ignored (cached=false), got %+v", ebFreshData)
+	}
+	freshPage0 := ebFreshData["pages"].([]any)[0].(map[string]any)
+	if freshPage0["width"].(float64) < 772 {
+		t.Fatalf("expected fresh page width >= 772, got %v", freshPage0["width"])
+	}
+
+	// 3. 即使 v2 缓存条目中存在窄 width=540，读取缓存返回时也必须兜底钳制到 >= layout.Width (920)
+	_ = srv.db.PutEbookChunk("eb_1", "ch_a", 0, "v2:w=920&h=960&fs=16&fl=2&ff=pingfang", `{"pages":[{"svg":"<svg></svg>","width":540,"height":900}],"isEnd":true,"nextIndex":1}`)
+	code, ebClamped, _ := apiCall(t, ts.URL, http.MethodGet, "/api/ebook/eb_1/pages?chapterId=ch_a&index=0&w=920&h=960&fs=16&fl=2&ff=pingfang", nil)
+	if code != 200 {
+		t.Fatalf("GET ebook pages clamped cache: %d %+v", code, ebClamped)
+	}
+	ebClampedData := ebClamped["data"].(map[string]any)
+	clampedPage0 := ebClampedData["pages"].([]any)[0].(map[string]any)
+	if ebClampedData["cached"] != true || clampedPage0["width"].(float64) != 920 {
+		t.Fatalf("expected cached=true and clamped width=920, got cached=%v width=%v", ebClampedData["cached"], clampedPage0["width"])
+	}
+
+	ts.Close()
+	_ = srv.Close()
+
+	// 4. 重启 Server 重新从 SQLite learn.db 读取设置，断言 readerWidth 仍为 0
+	srv2, err := New(Config{
+		DataDir: dataDir,
+		Backend: fb,
+	})
+	if err != nil {
+		t.Fatalf("reopen New: %v", err)
+	}
+	defer srv2.Close()
+	ts2 := httptest.NewServer(srv2)
+	defer ts2.Close()
+
+	code, getAfterRestart, _ := apiCall(t, ts2.URL, http.MethodGet, "/api/settings", nil)
+	if code != 200 || int(getAfterRestart["data"].(map[string]any)["readerWidth"].(float64)) != 0 {
+		t.Fatalf("GET /api/settings after restart lost readerWidth=0: %d %+v", code, getAfterRestart)
+	}
+}

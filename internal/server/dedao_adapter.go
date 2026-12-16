@@ -1079,10 +1079,26 @@ func (b *DedaoBackend) EbookDetail(enid string) (*EbookDetail, error) {
 				ChapterID: c.ChapterID,
 				Title:     c.Title,
 				Index:     c.Index,
+				Level:     c.Level,
 			})
 		}
 	} else {
 		// 未登录或无 read/token 权限时，用公开 catalog_list 提供完整目录预览且不阻塞详情展示
+		hasCatalog := false
+		minCatalogLevel := 0
+		for _, c := range det.CatalogList {
+			if strings.TrimSpace(c.Text) == "" {
+				continue
+			}
+			if !hasCatalog || c.Level < minCatalogLevel {
+				minCatalogLevel = c.Level
+				hasCatalog = true
+			}
+		}
+		levelOffset := 0
+		if hasCatalog && minCatalogLevel <= 0 {
+			levelOffset = 1 - minCatalogLevel
+		}
 		for i, c := range det.CatalogList {
 			title := strings.TrimSpace(c.Text)
 			if title == "" {
@@ -1095,10 +1111,15 @@ func (b *DedaoBackend) EbookDetail(enid string) (*EbookDetail, error) {
 			if href == "" {
 				href = "toc_" + strconv.Itoa(i)
 			}
+			lvl := c.Level + levelOffset
+			if lvl < 1 {
+				lvl = 1
+			}
 			chapters = append(chapters, EbookChapter{
 				ChapterID: href,
 				Title:     title,
 				Index:     len(chapters),
+				Level:     lvl,
 			})
 		}
 	}
@@ -1164,6 +1185,7 @@ func (b *DedaoBackend) EbookInfo(enid string) (*EbookInfo, error) {
 			ChapterID: c.ChapterID,
 			Title:     c.Title,
 			Index:     c.Index,
+			Level:     c.Level,
 		})
 	}
 	return &EbookInfo{

@@ -1511,7 +1511,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		ReaderFont       string  `json:"readerFont"`
 		ReaderFontSize   int     `json:"readerFontSize"`
 		ReaderLineHeight float64 `json:"readerLineHeight"`
-		ReaderWidth      int     `json:"readerWidth"`
+		ReaderWidth      *int    `json:"readerWidth"`
 		AI               *struct {
 			BaseURL string  `json:"baseUrl"`
 			Model   string  `json:"model"`
@@ -1538,8 +1538,12 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if req.ReaderLineHeight >= 1.2 && req.ReaderLineHeight <= 3.0 {
 		cur.ReaderLineHeight = req.ReaderLineHeight
 	}
-	if req.ReaderWidth >= 480 && req.ReaderWidth <= 1200 {
-		cur.ReaderWidth = req.ReaderWidth
+	if req.ReaderWidth != nil {
+		rw := *req.ReaderWidth
+		// readerWidth == 0 代表中间阅读内容区「全面撑开（100%）」
+		if rw == 0 || (rw >= 480 && rw <= 1600) {
+			cur.ReaderWidth = rw
+		}
 	}
 	if req.AI != nil {
 		cur.AI.BaseURL = strings.TrimSpace(req.AI.BaseURL)
@@ -1943,7 +1947,9 @@ func (s *Server) handleEbookPages(w http.ResponseWriter, r *http.Request) {
 	if ff == "" {
 		ff = "pingfang"
 	}
-	layoutKey := fmt.Sprintf("w=%d&h=%d&fs=%d&fl=%g&ff=%s", width, height, fsVal, flVal, ff)
+	// v2 升级：修复窄插图页 SVG 包围盒宽度被截断的问题，避免命中旧版偏小 width 缓存
+	layoutKey := fmt.Sprintf("v2:w=%d&h=%d&fs=%d&fl=%g&ff=%s", width, height, fsVal, flVal, ff)
+	minPageW := float64(width)
 
 	type ebookPagesResp struct {
 		Pages     []EbookPage `json:"pages"`
@@ -1958,6 +1964,7 @@ func (s *Server) handleEbookPages(w http.ResponseWriter, r *http.Request) {
 			if chunk.Pages == nil {
 				chunk.Pages = []EbookPage{}
 			}
+			clampEbookPagesMinWidth(chunk.Pages, minPageW)
 			next := chunk.NextIndex
 			if next <= index {
 				next = index + len(chunk.Pages)
@@ -1990,6 +1997,7 @@ func (s *Server) handleEbookPages(w http.ResponseWriter, r *http.Request) {
 	if chunk.Pages == nil {
 		chunk.Pages = []EbookPage{}
 	}
+	clampEbookPagesMinWidth(chunk.Pages, minPageW)
 	if chunk.NextIndex <= index {
 		chunk.NextIndex = index + len(chunk.Pages)
 	}
@@ -2002,6 +2010,17 @@ func (s *Server) handleEbookPages(w http.ResponseWriter, r *http.Request) {
 		NextIndex: chunk.NextIndex,
 		Cached:    false,
 	})
+}
+
+func clampEbookPagesMinWidth(pages []EbookPage, minW float64) {
+	if minW <= 0 {
+		return
+	}
+	for i := range pages {
+		if pages[i].Width < minW {
+			pages[i].Width = minW
+		}
+	}
 }
 
 func (s *Server) handleEbookNotes(w http.ResponseWriter, r *http.Request) {

@@ -678,7 +678,7 @@ func TestEbookAESDecryptLimiterAndAPIs(t *testing.T) {
 	if err != nil || !chunk.IsEnd || len(chunk.Pages) != 1 {
 		t.Fatalf("EbookPages() = %+v, err=%v", chunk, err)
 	}
-	if chunk.Pages[0].SVG != rawSVG || chunk.Pages[0].Width != 580 || chunk.Pages[0].Height != 910 {
+	if chunk.Pages[0].SVG != rawSVG || chunk.Pages[0].Width != 900 || chunk.Pages[0].Height != 936.4 {
 		t.Fatalf("decrypted SVG / bounds mismatch: w=%v h=%v", chunk.Pages[0].Width, chunk.Pages[0].Height)
 	}
 	// read token 应在单 Client 实例内复用，只请求过 1 次
@@ -689,5 +689,109 @@ func TestEbookAESDecryptLimiterAndAPIs(t *testing.T) {
 	notes, err := cli.EbookNotes("ebk_1")
 	if err != nil || len(notes) != 1 || notes[0].ChapterTitle != "第一章 系统1与系统2" {
 		t.Fatalf("EbookNotes() = %+v, err=%v", notes, err)
+	}
+}
+
+func TestSvgPageBoundsNoRightTextClip(t *testing.T) {
+	// 1. 窄插图（宽 420px）+ 无 width 属性的长文本页：绝不能收缩到 ~560px 裁切右侧 x=560..772 的汉字
+	layout := PageLayout{Width: 772, Height: 1000, FontSize: 16, LineHeight: 2, FontFamily: "pingfang"}
+	narrowImgWithLongText := `<svg xmlns="http://www.w3.org/2000/svg" width="772" height="1000">` +
+		`<text x="20" y="60">这是一段横跨整行直到 x=752 处的完整中文段落内容</text>` +
+		`<image x="120" y="100" width="420" height="260" href="https://pic.dedao.cn/fig1.png"/>` +
+		`<text x="20" y="880">插图下方的长段落同样排满整行版心宽度</text>` +
+		`</svg>`
+	w, h := svgPageBounds(narrowImgWithLongText, layout)
+	if w < float64(layout.Width) || w != 772 {
+		t.Fatalf("narrow image caused horizontal clipping: got w=%v, want >= %d", w, layout.Width)
+	}
+	wantH := 880 + 16*1.8 + 24
+	if h != wantH {
+		t.Fatalf("unexpected page height: got h=%v, want %v", h, wantH)
+	}
+
+	// 即使根 <svg> 未携带 width 属性，也必须兜底 >= layout.Width
+	noRootSizeSVG := `<svg xmlns="http://www.w3.org/2000/svg"><image x="80" y="60" width="360" height="200"/><text x="20" y="500">无根尺寸长文本</text></svg>`
+	wNoRoot, _ := svgPageBounds(noRootSizeSVG, layout)
+	if wNoRoot < float64(layout.Width) {
+		t.Fatalf("missing root width must still guarantee w >= layout.Width (%d), got %v", layout.Width, wNoRoot)
+	}
+
+	// 2. 多值字坐标列表 x="40 56 72 ... 756" 与 <tspan>：取最大浮点坐标并留足字宽余量
+	multiXSVG := `<svg xmlns="http://www.w3.org/2000/svg" width="772" height="1000">` +
+		`<text x="40 56 72 680 748" y="620">逐字定位文本<tspan x="60 760" y="660">跨行尾字</tspan></text>` +
+		`</svg>`
+	wMulti, hMulti := svgPageBounds(multiXSVG, PageLayout{Width: 772, Height: 1000, FontSize: 18})
+	if wMulti < 760+18+24 {
+		t.Fatalf("multi-value x list should expand beyond rightmost glyph: got w=%v, want >= %v", wMulti, 760+18+24)
+	}
+	if hMulti != 660+18*1.8+24 {
+		t.Fatalf("multi-value tspan height mismatch: got %v, want %v", hMulti, 660+18*1.8+24)
+	}
+
+	// 3. 章末短页：垂直高度紧贴末行文字，不留 rootHeight=1100 的超大空白
+	shortEndSVG := `<svg xmlns="http://www.w3.org/2000/svg" width="772" height="1100"><text x="40" y="180">本章完。</text></svg>`
+	wShort, hShort := svgPageBounds(shortEndSVG, PageLayout{Width: 772, Height: 1100, FontSize: 16})
+	if wShort != 772 || hShort >= 300 {
+		t.Fatalf("chapter-end short page should not leave huge blank space: w=%v h=%v", wShort, hShort)
+	}
+
+	// 4. 满版封面纯图页与纯矢量装饰页兜底
+	coverSVG := `<svg xmlns="http://www.w3.org/2000/svg" width="772" height="1024"><image x="0" y="0" width="772" height="1024"/></svg>`
+	wCover, hCover := svgPageBounds(coverSVG, layout)
+	if wCover != 772 || hCover != 1024 {
+		t.Fatalf("full-bleed cover image bounds mismatch: w=%v h=%v", wCover, hCover)
+	}
+	vectorOnlySVG := `<svg xmlns="http://www.w3.org/2000/svg" width="772" height="320"><path d="M0 0 L772 320"/></svg>`
+	wVec, hVec := svgPageBounds(vectorOnlySVG, layout)
+	if wVec != 772 || hVec != 320 {
+		t.Fatalf("vector-only page bounds mismatch: w=%v h=%v", wVec, hVec)
+	}
+}
+
+func TestBuildEbookChaptersPathMatchingAndLevels(t *testing.T) {
+	var raw rawEbookInfo
+	raw.BookInfo.Orders = []struct {
+		ChapterID  string `json:"chapterId"`
+		PathInEpub string `json:"pathInEpub"`
+	}{
+		{ChapterID: "spine_0", PathInEpub: "OEBPS/Text/cover.xhtml"},
+		{ChapterID: "spine_1", PathInEpub: "OEBPS/Text/copyright.xhtml"},
+		{ChapterID: "spine_2", PathInEpub: "OEBPS/Text/part01.xhtml"},
+		{ChapterID: "spine_3", PathInEpub: "OEBPS/Text/Chapter 01.xhtml"},
+		{ChapterID: "spine_4", PathInEpub: "OEBPS/Text/Chapter 01_split_001.xhtml"},
+		{ChapterID: "ch_1_1", PathInEpub: "OEBPS/Text/sec1_1.xhtml"},
+	}
+	raw.BookInfo.Toc = []struct {
+		Href      string `json:"href"`
+		Level     int    `json:"level"`
+		PlayOrder int    `json:"playOrder"`
+		Offset    int    `json:"offset"`
+		Text      string `json:"text"`
+	}{
+		{Href: "OEBPS/Text/part01.xhtml#top", Level: 0, Text: "第一部分 演化的大脑"},
+		{Href: "../Text/Chapter%2001.xhtml#sec1", Level: 1, Text: "第1章 自治与协同"},
+		{Href: "ch_1_1#anchor", Level: 2, Text: "1.1 神经元局部规则"},
+	}
+
+	got := buildEbookChapters(raw)
+	if len(got) != 6 {
+		t.Fatalf("len(chapters) = %d, want 6", len(got))
+	}
+
+	want := []struct {
+		title string
+		level int
+	}{
+		{title: "封面 / 扉页", level: 1},
+		{title: "附页 2", level: 1},
+		{title: "第一部分 演化的大脑", level: 1},
+		{title: "第1章 自治与协同", level: 2},
+		{title: "第1章 自治与协同（续）", level: 2},
+		{title: "1.1 神经元局部规则", level: 3},
+	}
+	for i, w := range want {
+		if got[i].Title != w.title || got[i].Level != w.level || got[i].Index != i {
+			t.Fatalf("chapter[%d] = %+v, want title=%q level=%d index=%d", i, got[i], w.title, w.level, i)
+		}
 	}
 }

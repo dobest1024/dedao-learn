@@ -156,6 +156,7 @@ type EbookChapter struct {
 	ChapterID string `json:"chapterId"`
 	Title     string `json:"title"`
 	Index     int    `json:"index"`
+	Level     int    `json:"level,omitempty"`
 }
 
 // EbookInfo 电子书详情与目录（CONTRACT §4）。
