@@ -62,6 +62,12 @@ func (c *Client) User() (*User, error)          // User{UIDHazy, Nickname, Avata
 // 已购
 func (c *Client) Categories() ([]Category, error)                          // Category{Name, Category, Count}
 func (c *Client) ProductsAll(category string) ([]Product, error)           // 展开分组（is_group → group/list），Product 带 GroupTitle；category: "bauhinia"|"odob"|"ebook"
+// 官方全库与全站搜索（支持匿名与已登录双态）
+func (c *Client) CatalogFilter(param CatalogQuery) (*CatalogFilterResult, error) // POST /pc/label/v2/algo/pc/filter/list
+func (c *Client) CatalogProducts(param CatalogQuery) (*CatalogPage, error)       // POST /pc/label/v2/algo/pc/product/list
+func (c *Client) SearchHot() ([]string, error)                                   // POST /api/search/pc/hot
+func (c *Client) SearchSuggest(query string, searchType int) ([]CatalogItem, error) // POST /api/search/pc/suggest
+func (c *Client) OdobAudioDetail(id string) (*OdobDetail, error)                 // 兼容 topic_encode_id 与 alias_id
 // 课程
 func (c *Client) CourseInfo(enid string) (*CourseInfo, error)               // 含 ClassInfo、ChapterList
 func (c *Client) ArticlesAll(enid string, count int) ([]ArticleIntro, error) // 分页拉全（max_id 游标）
@@ -78,6 +84,7 @@ func (c *Client) ArticleComments(enid string, page, limit int) (*CommentPage, er
 //   VideoSource{URL string; Caption string(vtt url 可空); Cover string; Duration int}
 // 电子书（必须限流）
 func (c *Client) EbookDetail(enid string) (*EbookDetail, error)
+func (c *Client) EbookComments(enid string, page, limit int) (*EbookCommentPage, error) // POST /pc/ebook2/v1/comment/list
 func (c *Client) EbookChapters(enid string) ([]EbookChapter, error)        // {ChapterID, Title, Index}
 func (c *Client) EbookPages(enid, chapterID string, index int, layout PageLayout) (*EbookChunk, error) // 已 AES 解密：Pages []EbookPage{SVG string; Width, Height float64}; IsEnd bool
 func (c *Client) EbookNotes(enid string) ([]EbookNote, error)
@@ -87,7 +94,7 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 
 ## 4. HTTP API（core 实现，前端调用）
 
-统一 JSON 包：成功 `{"ok":true,"data":...}`，失败 `{"ok":false,"error":{"code":"unauthorized|rate_limited|captcha|not_found|bad_request|upstream|internal","message":"中文提示"}}`。
+统一 JSON 包：成功 `{"ok":true,"data":...}`，失败 `{"ok":false,"error":{"code":"unauthorized|forbidden|rate_limited|captcha|not_found|bad_request|upstream|internal","message":"中文提示"}}`。
 所有字段 camelCase。时间戳为 Unix 秒。安全：只监听 127.0.0.1；校验 Host 为 127.0.0.1/localhost；带 Origin 的请求只允许同源与 `wails://wails`、`http://wails.localhost`。
 
 **应用与认证**
@@ -106,11 +113,17 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 - `PATCH /api/products/{enid}` `{customGroup?, pinned?}` → Product
 - `GET /api/recent` → 最近学习（本地 + 远程合并）`[{enid, category, title, cover, lastStudiedAt, lastLesson?: {enid, title}, progress}]`
 
-**课程与单讲**
-- `GET /api/course/{enid}?refresh=0|1` → `{product: Product, intro, lecturer:{name,title,avatar}, chapters:[{id, title, lessons:[Lesson]}]}`（无章节时一个 id="" 的章节）
-  `Lesson = {enid, kind:"course"|"odob", title, summary, orderNum, duration, publishTime, isRead, hasVideo, highlightCount, audioCached, listenPosition}`
+**官方全库与全站搜索（免登录可用）**
+- `GET /api/catalog/filter?productType=0&navigationId=&labelId=&classfcName=全部分类&navType=0&sort=HOT` → `{total, productTypes:[{name,value}], navigations:[{name,value,subOptions?:[{name,value}]}], sorts:[{name,value}]}`（`productType` 传 `"0"` 全部 / `"66"` 课程 / `"13"` 听书+讲书合集 / `"2"` 电子书）
+- `GET /api/catalog/products?productType=0&navigationId=&labelId=&classfcName=全部分类&navType=0&sort=HOT&page=0&pageSize=18&requestId=` → `{list:[CatalogItem], total, hasMore:bool, requestId}`
+  `CatalogItem = {enid, kind:"course"|"odob"|"odobGroup"|"ebook", itemType, productType, title, intro, author, cover, cornerImg, episodeCount, priceDesc, duration, score, userScoreCount, learnCount, isBuy:bool, isVip:bool, hasPlayAuth:bool, inShelf:bool, aliasId, ddUrl}`
+- `GET /api/catalog/search?q=<keyword>` → `{hot:[string], list:[CatalogItem]}`（`q` 为空返回热搜词与空列表；有词返回剥离 `<hl>` 并补全封面的官方课程/听书/电子书条目）
+
+**课程与单讲（支持免登录试读/试听）**
+- `GET /api/course/{enid}?refresh=0|1&kind=course|odob|odobGroup` → `{product: Product, intro, lecturer:{name,title,avatar}, chapters:[{id, title, lessons:[Lesson]}]}`（无章节时一个 id="" 的章节；`kind` 可选，未传时自动探测课程 / 讲书合集 / 单本听书；浏览未购条目写入 `in_library=0` 不污染已购书房）
+  `Lesson = {enid, kind:"course"|"odob", title, summary, orderNum, duration, publishTime, isRead, isFreeTry, hasVideo, highlightCount, audioCached, listenPosition}`
   听书单本：chapters 只有一个 lesson（enid = audio alias id，kind=odob）；名家讲书合集：每个 item 一个 lesson。
-- `GET /api/lesson/{kind}/{enid}?refresh=0|1` → `{lesson: Lesson, productEnid, productTitle, author, blocks:[Block], audio?:{src, duration, title}, video?:{src, caption?, cover}, prevEnid?, nextEnid?}`
+- `GET /api/lesson/{kind}/{enid}?refresh=0|1` → `{lesson: Lesson, productEnid, productTitle, author, blocks:[Block], audio?:{src, duration, title}, video?:{src, caption?, cover}, prevEnid?, nextEnid?}`（未购锁定的付费讲次返回 403 `code:"forbidden"` 友好中文提示 `"该讲为付费内容，登录已购或开通会员后可学习"`）
   `audio.src` / `video.src` 一律是本地代理地址（见媒体）。Block JSON 字段：`{type, level, text, runs:[{text,bold,highlight,link}], items:[[Run]], url, legend, width, height}`，图片 url 已改写为 `/api/img?u=...`。
 - `GET /api/lesson/{kind}/{enid}/comments?page=1` → `{list:[{id, author, avatar, content, likes, reply, replyAuthor, createTime}], hasMore}`
 - `POST /api/lesson/{kind}/{enid}/progress` `{position, duration, read?:bool}` → `{}`
@@ -141,10 +154,11 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 **海报**
 - `POST /api/posters` `{dataUri, name?}` → `{path}`；`POST /api/posters/clipboard` `{dataUri}` → `{}`（macOS `osascript` 写剪贴板，前端 Clipboard API 失败时兜底）；`POST /api/reveal` `{path}`（只允许数据目录内路径，`open -R`）
 
-**电子书**
+**电子书（支持免登录公开详情与书评）**
+- `GET /api/ebook/{enid}/detail` → `{enid, title, author, cover, intro, score, doubanScore?, publisher, publishTime, wordCount, priceDesc, isVip, isBuy, canTrialRead, canRead, chapters:[{chapterId, title, index}], comments:[{id, author, avatar, score, title?, content, likes, createTime}]}`（未登录或无 `read/token` 时 `canRead:false`，`chapters` 回退公开 `catalog_list` 目录预览而不阻塞展示）
 - `GET /api/ebook/{enid}/info` → `{title, author, cover, chapters:[{chapterId, title, index}]}`
 - `GET /api/ebook/{enid}/pages?chapterId=&index=0&w=&h=&fs=16&fl=2&ff=pingfang` → `{pages:[{svg, width, height}], isEnd, nextIndex, cached}`（结果按版式缓存进 SQLite）
-- `GET /api/ebook/{enid}/notes` → `[{text, note, chapterTitle, createTime}]`
+- `GET /api/ebook/{enid}/notes` → `[{text, note, chapterTitle, createTime}]`（未登录或无权限时优雅降级返回 `[]`）
 
 ## 5. 前端约定（shell 与 reader 共用）
 
