@@ -205,12 +205,14 @@ export interface Download {
   error?: string;
 }
 
+export type HighlightKind = LessonKind | "ebook";
+
 export interface Highlight {
   id: string;
   productEnid: string;
   productTitle: string;
   lessonEnid: string;
-  lessonKind: LessonKind;
+  lessonKind: HighlightKind;
   lessonTitle: string;
   author: string;
   blockIndex: number;
@@ -453,6 +455,154 @@ export interface CatalogSearchResp {
 export interface ChatMessage {
   role: "user" | "assistant" | "system";
   content: string;
+}
+
+// ───────────────────────── AI 模型与路由 + 知识卡片 ─────────────────────────
+
+export type AiLoginStatus = "ready" | "needsLogin" | "unknown";
+
+export interface AiAgentModelTier {
+  id: string;
+  name: string;
+}
+
+export interface AiAgentInfo {
+  id: string;
+  kind: string;
+  name: string;
+  binary: string;
+  version: string;
+  loginStatus: AiLoginStatus;
+  models: AiAgentModelTier[];
+  defaultModel: string;
+}
+
+export interface AiAgentsPoolResp {
+  concurrency: number;
+  active: number;
+  queued: number;
+  agents: AiAgentInfo[];
+}
+
+export interface AiScenarios {
+  chatProvider: string;
+  chatModel: string;
+  guideProvider: string;
+  guideModel: string;
+  cardsProvider: string;
+  cardsModel: string;
+}
+
+export interface AiProviderItem {
+  id: string;
+  name: string;
+  protocol: string;
+  isLocal: boolean;
+  freeNoKey: boolean;
+  baseUrl: string;
+  defaultBaseUrl: string;
+  model: string;
+  savedModels: string[];
+  hasKey: boolean;
+  ready: boolean;
+}
+
+export interface AiProvidersResp {
+  defaultProvider: string;
+  defaultModel: string;
+  cliConcurrency: number;
+  scenarios: AiScenarios;
+  providers: AiProviderItem[];
+}
+
+export interface AiProviderUpdatePayload {
+  defaultProvider?: string;
+  defaultModel?: string;
+  cliConcurrency?: number;
+  scenarios?: Partial<AiScenarios>;
+  providerUpdate?: {
+    id: string;
+    baseUrl?: string;
+    model?: string;
+    apiKey?: string;
+    clearKey?: boolean;
+    savedModels?: string[];
+  };
+}
+
+export interface AiTestResp {
+  ok: boolean;
+  reply: string;
+  latencyMs: number;
+  model?: string;
+}
+
+export type AiTargetKind = "course" | "odob" | "ebook";
+
+export type CardSlideKind = "cover" | "point" | "summary";
+
+export interface CardSlide {
+  kind: CardSlideKind;
+  kicker?: string;
+  title: string;
+  subtitle?: string;
+  bullets: string[];
+  quote?: string;
+  timestamp?: string;
+}
+
+export interface CardDeck {
+  targetKey: string;
+  title: string;
+  sourceTitle: string;
+  author?: string;
+  modelLabel: string;
+  isFallback: boolean;
+  updatedAt: number;
+  slides: CardSlide[];
+}
+
+export interface AiCardsGetResp {
+  cached: boolean;
+  deck: CardDeck | null;
+}
+
+export interface AiCardsGenerateReq {
+  targetKind: AiTargetKind;
+  targetId: string;
+  title: string;
+  sourceTitle: string;
+  author?: string;
+  contextText?: string;
+  refresh?: boolean;
+  providerId?: string;
+  model?: string;
+}
+
+export interface AiChatReq {
+  lessonKind?: LessonKind;
+  lessonEnid?: string;
+  targetKind?: AiTargetKind;
+  chapterId?: string;
+  title?: string;
+  contextText?: string;
+  providerId?: string;
+  model?: string;
+  question: string;
+  selection?: string;
+  history: ChatMessage[];
+}
+
+export interface AiGuideReq {
+  lessonKind?: LessonKind;
+  lessonEnid?: string;
+  targetKind?: AiTargetKind;
+  chapterId?: string;
+  title?: string;
+  contextText?: string;
+  providerId?: string;
+  model?: string;
+  refresh?: boolean;
 }
 
 export type ApiErrorCode =
@@ -767,14 +917,28 @@ export const api = {
     ),
   ebookNotes: (enid: string) => get<EbookNote[]>(`/api/ebook/${enc(enid)}/notes`),
 
-  // AI（SSE 便捷封装）
+  // AI 模型路由、本机 Agent、知识卡片与流式对话/导读
+  aiAgents: () => get<AiAgentsPoolResp>("/api/ai/agents"),
+  scanAiAgents: () => post<AiAgentsPoolResp>("/api/ai/agents/scan"),
+  fetchAiAgentModels: (kind: string) =>
+    post<{ models: AiAgentModelTier[] }>(`/api/ai/agents/${enc(kind)}/models`),
+  resetAiPool: () => post<AiAgentsPoolResp>("/api/ai/pool/reset"),
+  aiProviders: () => get<AiProvidersResp>("/api/ai/providers"),
+  saveAiProviders: (body: AiProviderUpdatePayload) => put<AiProvidersResp>("/api/ai/providers", body),
+  fetchAiProviderModels: (id: string, body: { baseUrl?: string; apiKey?: string } = {}) =>
+    post<{ models: string[] }>(`/api/ai/providers/${enc(id)}/models`, body),
+  testAi: (body: { providerId: string; model?: string; baseUrl?: string; apiKey?: string }) =>
+    post<AiTestResp>("/api/ai/test", body),
+  aiCards: (targetKind: AiTargetKind, targetId: string) =>
+    get<AiCardsGetResp>(`/api/ai/cards${qs({ targetKind, targetId })}`),
+  generateAiCards: (body: AiCardsGenerateReq) => post<CardDeck>("/api/ai/cards", body),
   aiChat: (
-    body: { lessonKind: LessonKind; lessonEnid: string; question: string; selection?: string; history: ChatMessage[] },
+    body: AiChatReq,
     onDelta: (d: string, full: string) => void,
     signal?: AbortSignal,
   ) => streamSSE("/api/ai/chat", body, onDelta, signal),
   aiGuide: (
-    body: { lessonKind: LessonKind; lessonEnid: string; refresh?: boolean },
+    body: AiGuideReq,
     onDelta: (d: string, full: string) => void,
     signal?: AbortSignal,
   ) => streamSSE("/api/ai/guide", body, onDelta, signal),

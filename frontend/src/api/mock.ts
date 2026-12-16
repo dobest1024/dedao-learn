@@ -4,7 +4,12 @@
  */
 import type {
   Account,
+  AiAgentInfo,
+  AiProviderItem,
+  AiProvidersResp,
   Block,
+  CardDeck,
+  CardSlide,
   CatalogFilterResp,
   CatalogItem,
   CatalogOption,
@@ -674,6 +679,269 @@ let settings: Settings = {
 };
 let qrPolls = 0;
 
+let mockCliConcurrency = 3;
+let mockAgents: AiAgentInfo[] = [
+  {
+    id: "cli-claude",
+    kind: "claude",
+    name: "Claude Code",
+    binary: "/Users/mock/.local/bin/claude",
+    version: "1.0.28",
+    loginStatus: "ready",
+    models: [
+      { id: "sonnet", name: "Claude Sonnet" },
+      { id: "opus", name: "Claude Opus" },
+      { id: "haiku", name: "Claude Haiku" },
+    ],
+    defaultModel: "sonnet",
+  },
+  {
+    id: "cli-codex",
+    kind: "codex",
+    name: "Codex",
+    binary: "/opt/homebrew/bin/codex",
+    version: "0.42.0",
+    loginStatus: "ready",
+    models: [
+      { id: "gpt-5.3-codex", name: "gpt-5.3-codex" },
+      { id: "gpt-5.2", name: "gpt-5.2" },
+      { id: "o4-mini", name: "o4-mini" },
+    ],
+    defaultModel: "gpt-5.3-codex",
+  },
+  {
+    id: "cli-antigravity",
+    kind: "antigravity",
+    name: "Antigravity CLI",
+    binary: "/Users/mock/.local/bin/agy",
+    version: "0.9.4",
+    loginStatus: "ready",
+    models: [
+      { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
+      { id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+    ],
+    defaultModel: "gemini-2.5-pro",
+  },
+  {
+    id: "cli-gemini",
+    kind: "gemini",
+    name: "Gemini CLI",
+    binary: "/opt/homebrew/bin/gemini",
+    version: "0.6.1",
+    loginStatus: "ready",
+    models: [
+      { id: "gemini-2.5-pro", name: "gemini-2.5-pro" },
+      { id: "gemini-2.5-flash", name: "gemini-2.5-flash" },
+    ],
+    defaultModel: "gemini-2.5-pro",
+  },
+  {
+    id: "cli-kimi",
+    kind: "kimi",
+    name: "Kimi Code",
+    binary: "/Users/mock/.local/bin/kimi",
+    version: "0.3.2",
+    loginStatus: "needsLogin",
+    models: [{ id: "kimi-k2", name: "Kimi K2" }],
+    defaultModel: "kimi-k2",
+  },
+  {
+    id: "cli-opencode",
+    kind: "opencode",
+    name: "OpenCode",
+    binary: "/opt/homebrew/bin/opencode",
+    version: "0.2.9",
+    loginStatus: "unknown",
+    models: [{ id: "default", name: "默认档位" }],
+    defaultModel: "default",
+  },
+];
+
+function mkMockProvider(
+  id: string,
+  name: string,
+  defaultBaseUrl: string,
+  model: string,
+  savedModels: string[],
+  opts: { protocol?: string; isLocal?: boolean; freeNoKey?: boolean } = {},
+): AiProviderItem {
+  const freeNoKey = Boolean(opts.freeNoKey);
+  return {
+    id,
+    name,
+    protocol: opts.protocol || "openai",
+    isLocal: Boolean(opts.isLocal),
+    freeNoKey,
+    baseUrl: defaultBaseUrl,
+    defaultBaseUrl,
+    model,
+    savedModels,
+    hasKey: false,
+    ready: freeNoKey,
+  };
+}
+
+let mockAiConfig: AiProvidersResp = {
+  defaultProvider: "cli-codex",
+  defaultModel: "gpt-5.3-codex",
+  cliConcurrency: 3,
+  scenarios: {
+    chatProvider: "",
+    chatModel: "",
+    guideProvider: "",
+    guideModel: "",
+    cardsProvider: "",
+    cardsModel: "",
+  },
+  providers: [
+    mkMockProvider("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", [
+      "deepseek-chat",
+      "deepseek-reasoner",
+    ]),
+    mkMockProvider("siliconflow", "硅基流动", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3", [
+      "deepseek-ai/DeepSeek-V3",
+      "deepseek-ai/DeepSeek-R1",
+      "Qwen/Qwen2.5-72B-Instruct",
+    ]),
+    mkMockProvider("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "anthropic/claude-3.5-sonnet", [
+      "anthropic/claude-3.5-sonnet",
+      "google/gemini-2.5-pro",
+      "deepseek/deepseek-chat-v3-0324:free",
+    ]),
+    mkMockProvider(
+      "anthropic",
+      "Claude (Anthropic)",
+      "https://api.anthropic.com/v1",
+      "claude-sonnet-4-20250514",
+      ["claude-sonnet-4-20250514", "claude-3-5-haiku-20241022"],
+      { protocol: "anthropic" },
+    ),
+    mkMockProvider("openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini", ["gpt-4o-mini", "gpt-4o", "o4-mini"]),
+    mkMockProvider(
+      "gemini",
+      "Google Gemini",
+      "https://generativelanguage.googleapis.com/v1beta/openai",
+      "gemini-2.5-flash",
+      ["gemini-2.5-flash", "gemini-2.5-pro"],
+    ),
+    mkMockProvider("kimi", "Kimi (月之暗面)", "https://api.moonshot.cn/v1", "moonshot-v1-32k", [
+      "moonshot-v1-32k",
+      "kimi-k2-0711-preview",
+    ]),
+    mkMockProvider("zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash", [
+      "glm-4-flash",
+      "glm-4-plus",
+    ]),
+    mkMockProvider(
+      "qwen",
+      "通义千问 (百炼)",
+      "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "qwen-plus",
+      ["qwen-plus", "qwen-max", "qwen-turbo"],
+    ),
+    mkMockProvider(
+      "doubao",
+      "豆包 (火山方舟)",
+      "https://ark.cn-beijing.volces.com/api/v3",
+      "doubao-1-5-pro-32k-250115",
+      ["doubao-1-5-pro-32k-250115"],
+    ),
+    mkMockProvider("minimax", "MiniMax", "https://api.minimax.chat/v1", "MiniMax-Text-01", ["MiniMax-Text-01"]),
+    mkMockProvider("groq", "Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", [
+      "llama-3.3-70b-versatile",
+    ]),
+    mkMockProvider(
+      "ollama",
+      "Ollama",
+      "http://127.0.0.1:11434/v1",
+      "qwen2.5:7b",
+      ["qwen2.5:7b", "deepseek-r1:14b", "llama3.2:latest"],
+      { isLocal: true, freeNoKey: true },
+    ),
+    mkMockProvider(
+      "lmstudio",
+      "LM Studio",
+      "http://127.0.0.1:1234/v1",
+      "qwen2.5-7b-instruct",
+      ["qwen2.5-7b-instruct"],
+      { isLocal: true, freeNoKey: true },
+    ),
+    mkMockProvider("custom", "其他 (OpenAI 兼容)", "https://api.openai.com/v1", "gpt-4o-mini", ["gpt-4o-mini"]),
+  ],
+};
+
+const mockCardDecks = new Map<string, CardDeck>();
+
+function buildMockSlides(title: string, sourceTitle: string, author?: string): CardSlide[] {
+  return [
+    {
+      kind: "cover",
+      kicker: sourceTitle || "细品得到 · 核心精读",
+      title: title || "机会成本与边际决策框架",
+      subtitle: author ? `${author} · 用底层思维穿透复杂表象` : "用底层思维穿透复杂表象",
+      bullets: ["每一次选择背后真正放弃了什么", "从存量纠结转向增量边际判断"],
+      quote: "真正的学习不是把知识装进脑袋，而是让它改变你看待世界的方式。",
+    },
+    {
+      kind: "point",
+      kicker: "核心洞察 01",
+      title: "成本是放弃掉的最大代价",
+      subtitle: "没有稀缺就没有选择，没有选择就没有成本",
+      bullets: [
+        "衡量一项决策的成本，不看已经花了多少钱，而看如果不做这件事还能获得的最高回报",
+        "时间与注意力的机会成本往往远高于账面显性支出",
+        "做减法的本质是把稀缺资源集中投向高复利方向",
+      ],
+      quote: "选择意味着放弃，放弃的最大价值就是成本。",
+    },
+    {
+      kind: "point",
+      kicker: "核心洞察 02",
+      title: "沉没成本不是成本",
+      subtitle: "不要让昨天的错误绑架今天的行动",
+      bullets: [
+        "凡是无法收回的过去投入，都不应进入当下的决策天平",
+        "及时止损不是承认失败，而是重新夺回未来的选择权",
+        "问自己：如果今天从零开始，我还会做同样的决定吗？",
+      ],
+      quote: "往者不可谏，来者犹可追。",
+    },
+    {
+      kind: "point",
+      kicker: "核心洞察 03",
+      title: "边际思维：在新增处找最优解",
+      subtitle: "决定下一步的不是历史平均，而是下一单位的得失",
+      bullets: [
+        "每多投入一小时，带来的新增收获是否仍大于其他选项？",
+        "高手通过高频微调边际投入，持续逼近动态均衡",
+      ],
+    },
+    {
+      kind: "point",
+      kicker: "实践迁移 04",
+      title: "知识复利与长期主义坐标系",
+      subtitle: "把孤立概念织成可迁移的认知网络",
+      bullets: [
+        "每天多打通一个底层概念，未来就能多连接一片跨学科网络",
+        "人们常高估一年的短期变化，却低估十年的复利累积",
+      ],
+      quote: "知识的价值在于连接，长期主义本质上是对时间的信任。",
+    },
+    {
+      kind: "summary",
+      kicker: "行动清单 · TAKEAWAY",
+      title: "今天就能用上的三步决策自检",
+      subtitle: `源自《${sourceTitle || title}》`,
+      bullets: [
+        "列备选：写下做这件事所放弃的最佳替代方案（机会成本）",
+        "清沉没：划掉所有「已经投入所以不甘心」的历史包袱",
+        "看边际：只评估下一步新增投入与新增产出的性价比",
+      ],
+      quote: "好问题比好答案更稀缺，换个坐标系世界便豁然开朗。",
+    },
+  ];
+}
+
 function me() {
   return loggedIn ? { loggedIn: true, user } : { loggedIn: false };
 }
@@ -720,7 +988,16 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
 
   switch (true) {
     case key === "GET /app/info":
-      return { version: "0.1.0-mock", dataDir: "~/.dedao-learn", loggedIn, ffmpeg: true, aiConfigured: settings.ai.hasKey };
+      return {
+        version: "0.1.0-mock",
+        dataDir: "~/.dedao-learn",
+        loggedIn,
+        ffmpeg: true,
+        aiConfigured:
+          settings.ai.hasKey ||
+          mockAgents.some((a) => a.loginStatus === "ready") ||
+          mockAiConfig.providers.some((p) => p.ready || p.hasKey),
+      };
     case key === "GET /auth/me":
       return me();
     case key === "GET /auth/accounts":
@@ -978,6 +1255,155 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
       settings = { ...settings, ...body, ai: { ...settings.ai, ...ai, hasKey: settings.ai.hasKey || !!apiKey } };
       return settings;
     }
+
+    case key === "GET /ai/agents" || key === "POST /ai/agents/scan" || key === "POST /ai/pool/reset":
+      return {
+        concurrency: mockCliConcurrency,
+        active: 0,
+        queued: 0,
+        agents: mockAgents,
+      };
+    case seg[0] === "ai" && seg[1] === "agents" && seg[3] === "models" && method === "POST": {
+      const kind = seg[2];
+      const ag = mockAgents.find((a) => a.kind === kind || a.id === `cli-${kind}`);
+      const extra =
+        kind === "codex"
+          ? [
+              { id: "gpt-5.3-codex", name: "gpt-5.3-codex" },
+              { id: "gpt-5.2", name: "gpt-5.2" },
+              { id: "o4-mini", name: "o4-mini" },
+            ]
+          : ag?.models || [{ id: "default", name: "默认档位" }];
+      if (ag) ag.models = extra;
+      return { models: extra };
+    }
+    case key === "GET /ai/providers":
+      return { ...mockAiConfig, cliConcurrency: mockCliConcurrency };
+    case key === "PUT /ai/providers": {
+      if (typeof body?.defaultProvider === "string") {
+        mockAiConfig.defaultProvider = body.defaultProvider;
+      }
+      if (typeof body?.defaultModel === "string") {
+        mockAiConfig.defaultModel = body.defaultModel;
+      }
+      if (typeof body?.cliConcurrency === "number") {
+        mockCliConcurrency = Math.min(6, Math.max(1, Math.round(body.cliConcurrency)));
+        mockAiConfig.cliConcurrency = mockCliConcurrency;
+      }
+      if (body?.scenarios && typeof body.scenarios === "object") {
+        mockAiConfig.scenarios = {
+          ...mockAiConfig.scenarios,
+          ...body.scenarios,
+        };
+      }
+      if (body?.providerUpdate && typeof body.providerUpdate === "object") {
+        const up = body.providerUpdate;
+        const ag = mockAgents.find((a) => a.id === up.id);
+        if (ag && typeof up.model === "string") {
+          ag.defaultModel = up.model;
+        }
+        mockAiConfig.providers = mockAiConfig.providers.map((p) => {
+          if (p.id !== up.id) return p;
+          const nextHasKey = up.clearKey ? false : Boolean(p.hasKey || (up.apiKey && String(up.apiKey).trim()));
+          const nextModel = typeof up.model === "string" ? up.model : p.model;
+          const nextSaved = Array.isArray(up.savedModels)
+            ? up.savedModels
+            : nextModel && !p.savedModels.includes(nextModel)
+              ? [nextModel, ...p.savedModels]
+              : p.savedModels;
+          return {
+            ...p,
+            baseUrl: typeof up.baseUrl === "string" && up.baseUrl.trim() ? up.baseUrl.trim() : p.baseUrl,
+            model: nextModel,
+            savedModels: nextSaved,
+            hasKey: nextHasKey,
+            ready: p.freeNoKey || nextHasKey,
+          };
+        });
+      }
+      return { ...mockAiConfig, cliConcurrency: mockCliConcurrency };
+    }
+    case seg[0] === "ai" && seg[1] === "providers" && seg[3] === "models" && method === "POST": {
+      const pid = seg[2];
+      const hit = mockAiConfig.providers.find((p) => p.id === pid);
+      const list = hit?.savedModels?.length
+        ? hit.savedModels
+        : pid === "ollama"
+          ? ["qwen2.5:7b", "deepseek-r1:14b", "llama3.2:latest"]
+          : ["deepseek-chat", "deepseek-reasoner"];
+      return { models: list };
+    }
+    case key === "POST /ai/test": {
+      const pid = String(body?.providerId || mockAiConfig.defaultProvider || "deepseek");
+      const ag = mockAgents.find((a) => a.id === pid);
+      if (ag) {
+        if (ag.loginStatus === "needsLogin") {
+          return { ok: false, reply: `${ag.name} 尚未登录，请先在终端完成登录`, latencyMs: 42, model: ag.defaultModel };
+        }
+        return {
+          ok: true,
+          reply: `你好！我是本机 ${ag.name}（${body?.model || ag.defaultModel || "默认档位"}），连接就绪。`,
+          latencyMs: 168,
+          model: body?.model || ag.defaultModel,
+        };
+      }
+      const prov = mockAiConfig.providers.find((p) => p.id === pid);
+      const hasTempKey = Boolean(body?.apiKey && String(body.apiKey).trim());
+      if (prov && !prov.freeNoKey && !prov.hasKey && !hasTempKey) {
+        return { ok: false, reply: `请先填写 ${prov.name} 的 API Key`, latencyMs: 18, model: body?.model || prov.model };
+      }
+      return {
+        ok: true,
+        reply: `连接成功 · ${prov?.name || pid} (${body?.model || prov?.model || "default"}) 响应正常`,
+        latencyMs: 215,
+        model: body?.model || prov?.model,
+      };
+    }
+    case key === "GET /ai/cards": {
+      const tk = q.get("targetKind") || "course";
+      const tid = q.get("targetId") || "";
+      const targetKey = `${tk}:${tid}`;
+      const deck = mockCardDecks.get(targetKey) || null;
+      return { cached: Boolean(deck), deck };
+    }
+    case key === "POST /ai/cards": {
+      const tk = String(body?.targetKind || "course");
+      const tid = String(body?.targetId || "default");
+      const targetKey = `${tk}:${tid}`;
+      const pid = String(
+        body?.providerId ||
+          mockAiConfig.scenarios.cardsProvider ||
+          mockAiConfig.defaultProvider ||
+          "cli-codex",
+      );
+      const ag = mockAgents.find((a) => a.id === pid);
+      const prov = mockAiConfig.providers.find((p) => p.id === pid);
+      const mdl = String(
+        body?.model ||
+          mockAiConfig.scenarios.cardsModel ||
+          mockAiConfig.defaultModel ||
+          ag?.defaultModel ||
+          prov?.model ||
+          "",
+      );
+      const engineName = ag?.name || prov?.name || pid;
+      const deck: CardDeck = {
+        targetKey,
+        title: String(body?.title || "核心知识精粹"),
+        sourceTitle: String(body?.sourceTitle || "细品得到"),
+        author: body?.author ? String(body.author) : undefined,
+        modelLabel: mdl ? `${engineName} · ${mdl}` : engineName,
+        isFallback: false,
+        updatedAt: now(),
+        slides: buildMockSlides(
+          String(body?.title || "核心知识精粹"),
+          String(body?.sourceTitle || "细品得到"),
+          body?.author ? String(body.author) : undefined,
+        ),
+      };
+      mockCardDecks.set(targetKey, deck);
+      return deck;
+    }
     case key === "POST /posters":
       return { path: "~/.dedao-learn/posters/mock.png" };
     case key === "POST /posters/clipboard":
@@ -1053,7 +1479,7 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
       const w = Number(q.get("w") || 600),
         h = Number(q.get("h") || 800);
       const page = (n: number) => ({
-        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><text x="40" y="80" font-size="22" font-family="serif">${q.get("chapterId")} · 第 ${n} 页</text><text x="40" y="130" font-size="16" font-family="serif">${PARAS[n % PARAS.length]}</text></svg>`,
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><text x="40" y="80" font-size="22" font-family="serif">${q.get("chapterId")} · 第 ${n} 页</text><text x="40" y="132" font-size="16" font-family="serif">${PARAS[n % PARAS.length].slice(0, 26)}</text><text x="40" y="164" font-size="16" font-family="serif">${PARAS[n % PARAS.length].slice(26)}</text></svg>`,
         width: w,
         height: h,
       });
@@ -1071,13 +1497,17 @@ export async function mockStream(
   onDelta: (d: string, full: string) => void,
   signal?: AbortSignal,
 ): Promise<string> {
+  const ctxTitle = body?.title ? `《${String(body.title)}》` : "当前内容";
+  const engineTag = body?.providerId
+    ? ` · ${String(body.providerId)}${body?.model ? `/${String(body.model)}` : ""}`
+    : "";
   const text = body?.question
-    ? `关于「${String(body.question).slice(0, 20)}」：这一讲的核心是**机会成本**。\n\n1. 选择意味着放弃；\n2. 放弃的最大价值就是成本；\n3. 沉没成本不是成本。\n\n（mock 回答）`
-    : `## 本讲导读\n\n- **核心论点**：资源稀缺，选择即放弃。\n- **行动建议**：下次决策前，写下你放弃了什么。\n\n（mock 导读）`;
+    ? `关于「${String(body.question).slice(0, 28)}」（结合${ctxTitle}）：核心框架围绕**机会成本与边际思维**展开。\n\n1. **机会成本**：选择意味着放弃，放弃的最大价值才是真实代价；\n2. **清理沉没成本**：过去无法收回的投入不应绑架当下决策；\n3. **边际迭代**：在下一步新增投入处寻找最优解。\n\n（mock 回答${engineTag}）`
+    : `## ${body?.targetKind === "ebook" ? "本章结构化导读" : "本讲核心导读"}\n\n- **核心论点**：资源稀缺决定选择，选择即放弃，放弃的最高价值即成本。\n- **思维脉络**：从识别机会成本 → 剥离沉没成本 → 建立长期主义复利视角。\n- **行动建议**：下次做关键决策前，先写下因此放弃的最佳备选方案。\n\n（mock 导读${engineTag}）`;
   let full = "";
   for (const ch of text.match(/.{1,4}/gs) || []) {
     if (signal?.aborted) throw new DOMException("aborted", "AbortError");
-    await delay(25);
+    await delay(20);
     full += ch;
     onDelta(ch, full);
   }

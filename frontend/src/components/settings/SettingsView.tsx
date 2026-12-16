@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
-  CheckCircle2,
   Cpu,
   Download,
   FolderOpen,
@@ -12,7 +11,6 @@ import {
   RefreshCw,
   RotateCcw,
   Settings as SettingsIcon,
-  ShieldCheck,
   Sparkles,
   Sun,
   Type,
@@ -22,13 +20,7 @@ import { DEFAULT_SETTINGS, useAppStore } from "../../stores/app";
 import { READER_FONTS, resolveEffectiveMode, resolveReaderFontFamily, SIP_THEMES } from "../../theme/tokens";
 import { AccountSwitcher } from "../auth/AccountSwitcher";
 import { Button, EmptyState, Spinner } from "../common";
-
-const AI_PRESETS = [
-  { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
-  { label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
-  { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "anthropic/claude-3.5-haiku" },
-  { label: "Ollama 本地", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b" },
-];
+import { SettingsAiPanel } from "./SettingsAiPanel";
 
 /**
  * 设置页：
@@ -38,25 +30,23 @@ const AI_PRESETS = [
  * 4. 数据目录、账号与离线音频任务队列
  */
 export function SettingsView() {
+  const route = useAppStore((s) => s.route);
   const appInfo = useAppStore((s) => s.appInfo);
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const toast = useAppStore((s) => s.toast);
 
-  // AI 表单本地草稿（apiKey 只写不读，保存后立刻清空内存）
-  const [baseUrl, setBaseUrl] = useState(settings.ai.baseUrl || "");
-  const [model, setModel] = useState(settings.ai.model || "");
-  const [apiKeyDraft, setApiKeyDraft] = useState("");
-  const [savingAi, setSavingAi] = useState(false);
+  const aiSectionRef = useRef<HTMLDivElement | null>(null);
 
   // 离线下载任务
   const [downloads, setDownloads] = useState<DownloadTask[]>([]);
   const [loadingDownloads, setLoadingDownloads] = useState(true);
 
   useEffect(() => {
-    setBaseUrl(settings.ai.baseUrl || "");
-    setModel(settings.ai.model || "");
-  }, [settings.ai.baseUrl, settings.ai.model]);
+    if (route.tab === "ai" && aiSectionRef.current) {
+      aiSectionRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [route.tab]);
 
   const loadDownloads = useCallback(async () => {
     try {
@@ -82,28 +72,6 @@ export function SettingsView() {
     }, 2500);
     return () => window.clearInterval(t);
   }, [downloads, loadDownloads]);
-
-  const handleSaveAi = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingAi(true);
-    try {
-      const cleanKey = apiKeyDraft.trim();
-      await updateSettings({
-        ai: {
-          baseUrl: baseUrl.trim(),
-          model: model.trim(),
-          hasKey: settings.ai.hasKey || Boolean(cleanKey),
-          ...(cleanKey ? { apiKey: cleanKey } : {}),
-        },
-      });
-      setApiKeyDraft("");
-      toast("AI 伴读设置已保存", "success");
-    } catch (err) {
-      toast((err as Error).message || "保存 AI 设置失败", "error");
-    } finally {
-      setSavingAi(false);
-    }
-  };
 
   const handleResetTypography = async () => {
     await updateSettings({
@@ -405,107 +373,16 @@ export function SettingsView() {
             </div>
           </SettingsCard>
 
-          {/* 3. AI 伴读接口配置 */}
-          <SettingsCard
-            icon={<Sparkles size={15} />}
-            title="AI 伴读与导读模型"
-            subtitle="支持任意 OpenAI 兼容 /chat/completions 接口（API Key 只写不读，绝不回显）"
-            extra={
-              settings.ai.hasKey ? (
-                <span
-                  style={{
-                    fontSize: 12,
-                    color: "var(--accent)",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 4,
-                  }}
-                >
-                  <CheckCircle2 size={13} /> 已配置密钥
-                </span>
-              ) : (
-                <span style={{ fontSize: 12, color: "var(--muted)" }}>未配置密钥</span>
-              )
-            }
-          >
-            <form onSubmit={handleSaveAi} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                <span style={{ fontSize: 12, color: "var(--muted)" }}>常用预设：</span>
-                {AI_PRESETS.map((p) => (
-                  <button
-                    key={p.label}
-                    type="button"
-                    onClick={() => {
-                      setBaseUrl(p.baseUrl);
-                      setModel(p.model);
-                    }}
-                    style={{
-                      padding: "3px 9px",
-                      borderRadius: 6,
-                      fontSize: 12,
-                      background: "var(--paper)",
-                      border: "1px solid var(--border)",
-                      color: "var(--ink)",
-                    }}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-
-              <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>
-                <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-                  <span style={{ fontSize: 12, color: "var(--muted)" }}>Base URL</span>
-                  <input
-                    type="text"
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="https://api.deepseek.com/v1"
-                    className="sip-input"
-                    style={{ height: 32 }}
-                  />
-                </label>
-
-                <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-                  <span style={{ fontSize: 12, color: "var(--muted)" }}>模型名称 (Model)</span>
-                  <input
-                    type="text"
-                    value={model}
-                    onChange={(e) => setModel(e.target.value)}
-                    placeholder="deepseek-chat"
-                    className="sip-input"
-                    style={{ height: 32 }}
-                  />
-                </label>
-              </div>
-
-              <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-                <span style={{ fontSize: 12, color: "var(--muted)" }}>
-                  API Key {settings.ai.hasKey ? "（已存储，留空则保持原密钥不变）" : "（本地 Ollama 可随便填或留空）"}
-                </span>
-                <input
-                  type="password"
-                  value={apiKeyDraft}
-                  onChange={(e) => setApiKeyDraft(e.target.value)}
-                  placeholder={settings.ai.hasKey ? "••••••••••••••••（输入新 Key 以替换）" : "sk-..."}
-                  autoComplete="new-password"
-                  spellCheck={false}
-                  className="sip-input"
-                  style={{ height: 32, fontFamily: "var(--font-mono)" }}
-                />
-              </label>
-
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 4 }}>
-                <span style={{ fontSize: 11.5, color: "var(--muted)", display: "inline-flex", alignItems: "center", gap: 5 }}>
-                  <ShieldCheck size={13} style={{ color: "var(--accent-dot)" }} />
-                  密钥仅写入本机数据库，前端读取设置时永不返回明文
-                </span>
-                <Button type="submit" variant="primary" loading={savingAi}>
-                  保存 AI 配置
-                </Button>
-              </div>
-            </form>
-          </SettingsCard>
+          {/* 3. AI 模型与路由（Sip 风格：本机 CLI Agent + 云端/本地大模型 + 按场景分配） */}
+          <div ref={aiSectionRef}>
+            <SettingsCard
+              icon={<Sparkles size={15} />}
+              title="AI 模型与路由"
+              subtitle="统一调度本机 CLI AI Agent、本地 Ollama / LM Studio 与云端大模型，支持按伴读/导读/卡片场景独立分配"
+            >
+              <SettingsAiPanel />
+            </SettingsCard>
+          </div>
 
           {/* 4. 本地数据目录、账号与离线任务 */}
           <SettingsCard
