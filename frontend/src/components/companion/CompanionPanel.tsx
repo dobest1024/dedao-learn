@@ -1,7 +1,11 @@
 import {
+  ArrowUpRight,
   BookmarkPlus,
   BookOpen,
+  Brain,
   Check,
+  ChevronDown,
+  ChevronRight,
   Clapperboard,
   Clock,
   Compass,
@@ -11,6 +15,7 @@ import {
   Feather,
   Heart,
   Image as ImageIcon,
+  Link2,
   Loader2,
   MessageSquare,
   Play,
@@ -23,6 +28,7 @@ import {
   Square,
   Trash2,
   X,
+  Zap,
 } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -33,12 +39,14 @@ import {
   type AiImageArtifact,
   type AiTargetKind,
   type AiVideoJob,
+  type BrainConnection,
   type ChatMessage,
   type Comment,
   type EbookComment,
   type EbookNote,
   type Highlight,
   type HighlightColor,
+  type QuickPromptItem,
 } from "../../api/client";
 import { hasAnyAiAvailable, resolveScenarioEngine, useAiStore } from "../../stores/ai";
 import { useAppStore, type CompanionTab } from "../../stores/app";
@@ -52,6 +60,7 @@ import { AiVideoArtifactCard } from "./AiVideoArtifactCard";
 import { CardDeckPanel } from "./CardDeckPanel";
 import { ChatModelPicker } from "./ChatModelPicker";
 import { CommentBody } from "./CommentBody";
+import { FeynmanDrawer } from "./FeynmanDrawer";
 import { LessonCommentsSection } from "./LessonCommentsSection";
 import { MarkdownBody } from "./markdown";
 import {
@@ -262,6 +271,45 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   const [ebookComments, setEbookComments] = useState<EbookComment[]>([]);
   const [ebookMetaLoadedFor, setEbookMetaLoadedFor] = useState<string>("");
 
+  // ── 终身学习大脑：关联旧知、/ 快捷指令、费曼考考我抽屉 ──
+  const [connections, setConnections] = useState<BrainConnection[]>([]);
+  const [connectionsOpen, setConnectionsOpen] = useState(true);
+  const [slashPrompts, setSlashPrompts] = useState<QuickPromptItem[]>([]);
+  const [slashMenuOpen, setSlashMenuOpen] = useState(false);
+  const [feynmanOpen, setFeynmanOpen] = useState(false);
+
+  useEffect(() => {
+    if (!hasContext || !targetId) {
+      setConnections([]);
+      return;
+    }
+    let alive = true;
+    void api
+      .brainConnections({ kind: targetKind, enid: targetId, limit: 6 })
+      .then((res) => {
+        if (alive) setConnections(res.connections || []);
+      })
+      .catch(() => {
+        if (alive) setConnections([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [hasContext, targetKind, targetId]);
+
+  useEffect(() => {
+    let alive = true;
+    void api
+      .quickPrompts()
+      .then((res) => {
+        if (alive && Array.isArray(res?.prompts)) setSlashPrompts(res.prompts);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const loadEbookHighlights = useCallback(async (ebEnid: string) => {
     if (!ebEnid) return;
     try {
@@ -345,6 +393,19 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [quotedSelection, setQuotedSelection] = useState<string>("");
   const [question, setQuestion] = useState("");
+  const scopedSlashPrompts = useMemo(() => {
+    const scope = targetKind === "ebook" ? "ebook" : targetKind === "odob" ? "odob" : "course";
+    const raw = question.startsWith("/") ? question.slice(1).trim().toLowerCase() : "";
+    return slashPrompts.filter((p) => {
+      if (p.scope !== "all" && p.scope !== scope) return false;
+      if (!raw) return true;
+      return (
+        p.title.toLowerCase().includes(raw) ||
+        (p.slash || "").toLowerCase().includes(raw) ||
+        p.body.toLowerCase().includes(raw)
+      );
+    });
+  }, [slashPrompts, targetKind, question]);
   const [chatBusy, setChatBusy] = useState(false);
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
   const [savedTurnIds, setSavedTurnIds] = useState<Record<string, boolean>>({});
@@ -1072,7 +1133,20 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
             ))}
           </div>
 
-          <div style={{ display: "flex", alignItems: "center" }} className="wails-no-drag">
+          <div style={{ display: "flex", alignItems: "center", gap: 4 }} className="wails-no-drag">
+            {hasContext && (
+              <button
+                type="button"
+                data-testid="companion-feynman-btn"
+                className="sip-btn sip-btn--ghost sip-btn--sm"
+                title="考考我 · 费曼主动回忆检验"
+                onClick={() => setFeynmanOpen(true)}
+                style={{ padding: "0 7px", gap: 4 }}
+              >
+                <Brain size={13} style={{ color: "var(--accent)" }} />
+                <span>考考我</span>
+              </button>
+            )}
             <button
               type="button"
               data-testid="companion-close-btn"
@@ -1311,7 +1385,144 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
               />
             ) : null}
 
-            <div className="dd-chat-compose">
+            <div className="dd-chat-compose" style={{ position: "relative" }}>
+              {/* 关联旧知折叠卡 */}
+              {connections.length > 0 && (
+                <div
+                  data-testid="companion-connections-card"
+                  style={{
+                    marginBottom: 8,
+                    borderRadius: 9,
+                    border: "1px solid var(--border)",
+                    background: "var(--list)",
+                    overflow: "hidden",
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setConnectionsOpen((v) => !v)}
+                    style={{
+                      width: "100%",
+                      padding: "7px 10px",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      fontSize: 12,
+                      fontWeight: 600,
+                      color: "var(--ink)",
+                    }}
+                  >
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                      <Link2 size={12.5} style={{ color: "var(--accent)" }} />
+                      <span>关联旧知（{connections.length}）</span>
+                    </span>
+                    {connectionsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  </button>
+                  {connectionsOpen && (
+                    <div style={{ borderTop: "1px solid var(--border)", maxHeight: 150, overflowY: "auto" }}>
+                      {connections.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            if (c.lessonKind === "ebook") {
+                              navigate({ view: "ebookReader", enid: c.productEnid || c.lessonEnid });
+                              return;
+                            }
+                            navigate({
+                              view: "lesson",
+                              kind: c.lessonKind === "odob" ? "odob" : "course",
+                              enid: c.lessonEnid,
+                              productEnid: c.productEnid,
+                              blockIndex: typeof c.blockIndex === "number" ? c.blockIndex : undefined,
+                            });
+                          }}
+                          style={{
+                            width: "100%",
+                            textAlign: "left",
+                            padding: "7px 10px",
+                            borderTop: "1px solid var(--border)",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 2,
+                            background: "var(--paper)",
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 11.5, color: "var(--muted)" }}>
+                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {c.productTitle} · {c.lessonTitle}
+                            </span>
+                            <ArrowUpRight size={11.5} style={{ flexShrink: 0, color: "var(--accent)" }} />
+                          </div>
+                          <div style={{ fontSize: 12, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {c.quote}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* / 快捷指令浮层 */}
+              {(slashMenuOpen || question.startsWith("/")) && scopedSlashPrompts.length > 0 && (
+                <div
+                  data-testid="companion-slash-popover"
+                  style={{
+                    position: "absolute",
+                    left: 10,
+                    right: 10,
+                    bottom: "calc(100% + 4px)",
+                    zIndex: 40,
+                    maxHeight: 220,
+                    overflowY: "auto",
+                    borderRadius: 10,
+                    border: "1px solid var(--border)",
+                    background: "var(--paper)",
+                    boxShadow: "0 10px 28px rgba(0, 0, 0, 0.16)",
+                    padding: 5,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 2,
+                  }}
+                >
+                  {scopedSlashPrompts.map((sp) => (
+                    <button
+                      key={sp.id}
+                      type="button"
+                      onClick={() => {
+                        setSlashMenuOpen(false);
+                        setQuestion(sp.body);
+                        chatInputRef.current?.focus();
+                      }}
+                      style={{
+                        width: "100%",
+                        textAlign: "left",
+                        padding: "7px 9px",
+                        borderRadius: 7,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 2,
+                      }}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.background = "var(--list)";
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.background = "transparent";
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 600, color: "var(--ink)" }}>
+                        {sp.slash && <span style={{ fontFamily: "var(--font-mono)", color: "var(--accent)" }}>/{sp.slash}</span>}
+                        <span>{sp.title}</span>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {sp.body}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {quotedSelection ? (
                 <div className="dd-chat-quote" data-testid="ai-chat-quote-card">
                   <div className="dd-chat-quote-text">引用：「{quotedSelection}」</div>
@@ -1347,6 +1558,16 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                 <div className="dd-chat-composer-foot">
                   <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
                     <ChatModelPicker />
+                    <button
+                      type="button"
+                      data-testid="ai-slash-prompts-btn"
+                      className={`dd-chat-action-btn ${slashMenuOpen ? "is-done" : ""}`}
+                      title="插入自定义 / 快捷指令"
+                      onClick={() => setSlashMenuOpen((v) => !v)}
+                    >
+                      <Zap size={12} style={{ color: "var(--accent)" }} />
+                      <span>/指令</span>
+                    </button>
                     <button
                       type="button"
                       data-testid="ai-gen-image-btn"
@@ -2062,6 +2283,42 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
           </div>
         )}
       </aside>
+
+      {/* 「考考我」费曼主动回忆抽屉 */}
+      <FeynmanDrawer
+        open={feynmanOpen}
+        onClose={() => setFeynmanOpen(false)}
+        lessonKind={targetKind}
+        lessonEnid={targetId}
+        lessonTitle={itemTitle}
+        productEnid={productEnid}
+        productTitle={productTitle}
+        author={author}
+        onGenerateQuestions={() =>
+          api.feynmanQuiz({
+            targetKind,
+            targetId,
+            title: itemTitle,
+            sourceTitle: productTitle,
+            contextText: effectiveContextText,
+            providerId: activeChatEngine.providerId,
+            model: activeChatEngine.model,
+          })
+        }
+        onEvaluateAnswer={(q, userAnswer) =>
+          api.feynmanGrade({
+            question: q.question,
+            userAnswer,
+            contextText: effectiveContextText,
+            keyPoints: q.keyPoints,
+            providerId: activeChatEngine.providerId,
+            model: activeChatEngine.model,
+          })
+        }
+        onAddToReview={async (payload) => {
+          await api.createReviewCard(payload);
+        }}
+      />
     </>
   );
 }

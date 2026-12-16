@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo } from "react";
-import { ArrowLeft, FileText, Pin, Play } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { ArrowLeft, FileText, Map as MapIcon, Pin, Play } from "lucide-react";
 import { api, fmtDuration, imgUrl, type CourseDetail, type Lesson } from "../../api/client";
 import { resolveContentBackTarget, useAppStore } from "../../stores/app";
 import { Button, EmptyState, Spinner } from "../common";
+import { CourseMapModal, type CourseMapLessonMeta } from "../hub/CourseMapModal";
 
 export interface CourseOverviewViewProps {
   detail: CourseDetail | null;
@@ -20,11 +21,25 @@ export function CourseOverviewView({ detail, onDetailPatch }: CourseOverviewView
   const toast = useAppStore((s) => s.toast);
 
   const fromCatalog = Boolean(route.fromCatalog);
+  const [mapOpen, setMapOpen] = useState(false);
 
   const allLessons = useMemo<Lesson[]>(
     () => (detail ? detail.chapters.flatMap((c) => c.lessons) : []),
     [detail],
   );
+
+  const lessonLookup = useMemo<Record<string, CourseMapLessonMeta>>(() => {
+    const map: Record<string, CourseMapLessonMeta> = {};
+    for (const l of allLessons) {
+      map[l.enid] = {
+        title: l.title,
+        orderNum: l.orderNum,
+        duration: l.duration,
+        isRead: l.isRead,
+      };
+    }
+    return map;
+  }, [allLessons]);
 
   // 兜底直达文稿：若任何旧链接/回退进入了单本听书（kind === "odob" 且单讲数 === 1）的概览页，立即自动跳转至听书文稿阅读器
   useEffect(() => {
@@ -101,7 +116,16 @@ export function CourseOverviewView({ detail, onDetailPatch }: CourseOverviewView
             {product.kind === "odob" ? "听书概览" : product.kind === "odobGroup" ? "讲书合集概览" : "课程概览"}
           </div>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div className="wails-no-drag" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="overview-course-map-btn"
+            icon={<MapIcon size={13} />}
+            onClick={() => setMapOpen(true)}
+          >
+            课程地图
+          </Button>
           {loggedIn && !showCatalogMode && (
             <Button
               variant="ghost"
@@ -115,6 +139,26 @@ export function CourseOverviewView({ detail, onDetailPatch }: CourseOverviewView
           )}
         </div>
       </header>
+
+      <CourseMapModal
+        open={mapOpen}
+        onClose={() => setMapOpen(false)}
+        courseEnid={product.enid}
+        courseTitle={product.title}
+        lessonLookup={lessonLookup}
+        onGenerate={(enid, goal, refresh) => api.courseMap(enid, { goal, refresh })}
+        onJumpLesson={(lessonEnid) => {
+          const found = allLessons.find((l) => l.enid === lessonEnid);
+          navigate({
+            view: "lesson",
+            kind: found?.kind || (product.kind === "odobGroup" ? "odob" : "course"),
+            enid: lessonEnid,
+            productEnid: product.enid,
+            productKind: product.kind,
+            fromCatalog,
+          });
+        }}
+      />
 
       <div style={{ flex: 1, overflowY: "auto", padding: "36px 32px 48px" }}>
         <div style={{ maxWidth: 660, margin: "0 auto", display: "flex", flexDirection: "column", gap: 24 }}>

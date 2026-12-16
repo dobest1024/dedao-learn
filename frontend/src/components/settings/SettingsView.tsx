@@ -5,6 +5,7 @@ import {
   Download,
   FolderOpen,
   HardDrive,
+  Link2,
   Monitor,
   Moon,
   Palette,
@@ -21,6 +22,8 @@ import { READER_FONTS, resolveEffectiveMode, resolveReaderFontFamily, SIP_THEMES
 import { AccountSwitcher } from "../auth/AccountSwitcher";
 import { Button, EmptyState, Spinner } from "../common";
 import { SettingsAiPanel } from "./SettingsAiPanel";
+import { SettingsBrainMcpPanel } from "./SettingsBrainMcpPanel";
+import { SettingsIntegrationsPanel } from "./SettingsIntegrationsPanel";
 
 /**
  * 设置页：
@@ -426,6 +429,37 @@ export function SettingsView() {
               <SettingsAiPanel />
             </SettingsCard>
           </div>
+
+          {/* 3.5 本地知识大脑 MCP Server */}
+          <SettingsCard
+            icon={<Cpu size={15} />}
+            title="本地知识大脑（MCP Server）"
+            subtitle="通过本机只读 Streamable HTTP MCP 协议，把你的得到书房安全接入外部 AI 助手"
+          >
+            <SettingsBrainMcpPanel
+              loadStatus={() => api.mcpStatus()}
+              toggleEnabled={(enabled) => api.mcpToggle(enabled)}
+              revealToken={() => api.mcpRevealToken()}
+              rotateToken={() => api.mcpRotateToken()}
+            />
+          </SettingsCard>
+
+          {/* 3.6 外部知识库直连：Obsidian & AnkiConnect */}
+          <SettingsCard
+            icon={<Link2 size={15} />}
+            title="外部知识库集成（Obsidian & Anki）"
+            subtitle="把划重点、笔记与费曼问答卡片同步到 Obsidian Vault 或桌面端 Anki"
+          >
+            <SettingsIntegrationsPanel
+              loadObsidianConfig={() => api.obsidianConfig()}
+              saveObsidianConfig={(cfg) => api.saveObsidianConfig(cfg)}
+              syncObsidian={(cfg) => api.syncObsidian(cfg)}
+              loadAnkiConfig={() => api.ankiConfig()}
+              saveAnkiConfig={(cfg) => api.saveAnkiConfig(cfg)}
+              testAnki={(cfg) => api.testAnki(cfg)}
+              syncAnki={(cfg) => api.syncAnki(cfg)}
+            />
+          </SettingsCard>
 
           {/* 4. 本地数据目录、账号与离线任务 */}
           <SettingsCard

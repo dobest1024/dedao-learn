@@ -561,6 +561,41 @@
   gap: 8px;
 }
 
+/* 听读联动：段落左侧悬停淡出的「从此处听」微按钮 */
+.dd-block-listen-host {
+  position: relative;
+}
+
+.dd-block-listen-btn {
+  position: absolute;
+  left: -26px;
+  top: 0.35em;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease, color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+
+.dd-block-listen-host:hover .dd-block-listen-btn,
+.dd-block-listen-btn:focus-visible {
+  opacity: 0.92;
+  pointer-events: auto;
+}
+
+.dd-block-listen-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--list);
+}
+
 /* 轻纸选文浮条（SelectionToolbar） */
 .dd-sel-toolbar {
   position: fixed;

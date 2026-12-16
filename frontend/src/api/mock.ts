@@ -2072,8 +2072,352 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
     }
     case seg[0] === "ebook" && seg[2] === "prefetch" && method === "DELETE":
       return { stopped: true };
+
+    // ─── 终身学习大脑 Mock ───
+    case seg[0] === "ai" && seg[1] === "memory" && method === "GET":
+      return {
+        content: mockState.aiMemory,
+        updatedAt: now(),
+        defaultTemplate: "# 我的学习画像（MEMORY.md）\n\n## 关注领域\n- 经济学与长期决策\n",
+      };
+    case seg[0] === "ai" && seg[1] === "memory" && method === "PUT":
+      mockState.aiMemory = String(body?.content ?? "");
+      return {
+        content: mockState.aiMemory,
+        updatedAt: now(),
+        defaultTemplate: "# 我的学习画像（MEMORY.md）\n\n## 关注领域\n- 经济学与长期决策\n",
+      };
+    case seg[0] === "ai" && seg[1] === "quick-prompts" && method === "GET":
+      return { prompts: mockState.quickPrompts };
+    case seg[0] === "ai" && seg[1] === "quick-prompts" && method === "PUT":
+      if (body?.reset) {
+        mockState.quickPrompts = [...DEFAULT_MOCK_QUICK_PROMPTS];
+      } else if (Array.isArray(body?.prompts)) {
+        mockState.quickPrompts = body.prompts;
+      }
+      return { prompts: mockState.quickPrompts };
+    case seg[0] === "brain" && seg[1] === "connections":
+      return {
+        connections: [
+          {
+            id: "conn-1",
+            kind: "highlight",
+            productEnid: products[0]?.enid || "p1",
+            productTitle: products[0]?.title || "薛兆丰的经济学课",
+            lessonKind: "course",
+            lessonEnid: "a1",
+            lessonTitle: "第 1 讲 · 稀缺与选择",
+            author: products[0]?.author || "薛兆丰",
+            blockIndex: 1,
+            quote: PARAS[0],
+            note: "机会成本是放弃的最大价值",
+            score: 0.92,
+            matchedTerms: ["机会成本", "选择"],
+            createdAt: now() - DAY,
+          },
+        ],
+      };
+    case seg[0] === "mcp" && seg[1] === "status":
+      return { ...mockState.mcp };
+    case seg[0] === "mcp" && seg[1] === "toggle":
+      mockState.mcp = {
+        ...mockState.mcp,
+        enabled: Boolean(body?.enabled),
+        running: Boolean(body?.enabled),
+      };
+      return { ...mockState.mcp };
+    case seg[0] === "mcp" && seg[1] === "token" && seg[2] === "reveal":
+      return { token: "mock_local_mcp_token_for_dev_only" };
+    case seg[0] === "mcp" && seg[1] === "token" && seg[2] === "rotate":
+      mockState.mcp = { ...mockState.mcp, tokenMasked: "ddmcp_••••9f2a" };
+      return { ...mockState.mcp };
+    case seg[0] === "integrations" && seg[1] === "obsidian" && method === "GET":
+      return { ...mockState.obsidian };
+    case seg[0] === "integrations" && seg[1] === "obsidian" && method === "PUT":
+      mockState.obsidian = {
+        vaultPath: String(body?.vaultPath ?? mockState.obsidian.vaultPath),
+        folderName: String(body?.folderName ?? mockState.obsidian.folderName),
+        includeElites: Boolean(body?.includeElites ?? mockState.obsidian.includeElites),
+      };
+      return { ...mockState.obsidian };
+    case seg[0] === "integrations" && seg[1] === "obsidian" && seg[2] === "sync":
+      return {
+        writtenFiles: 3,
+        totalHighlights: 8,
+        targetDir: `${mockState.obsidian.vaultPath || "/tmp/vault"}/${mockState.obsidian.folderName || "DedaoSip"}`,
+      };
+    case seg[0] === "integrations" && seg[1] === "anki" && method === "GET":
+      return { ...mockState.anki };
+    case seg[0] === "integrations" && seg[1] === "anki" && method === "PUT":
+      mockState.anki = {
+        url: String(body?.url ?? mockState.anki.url),
+        deck: String(body?.deck ?? mockState.anki.deck),
+      };
+      return { ...mockState.anki };
+    case seg[0] === "integrations" && seg[1] === "anki" && seg[2] === "test":
+      return { ok: true, version: 6, deck: mockState.anki.deck };
+    case seg[0] === "integrations" && seg[1] === "anki" && seg[2] === "sync":
+      return { added: 4, skipped: 2, total: 6 };
+    case seg[0] === "review" && seg[1] === "due":
+      return {
+        dueCount: mockState.reviewCards.length,
+        reviewedToday: mockState.reviewedToday,
+        totalCards: mockState.reviewCards.length + mockState.reviewedToday,
+        cards: mockState.reviewCards,
+      };
+    case seg[0] === "review" && seg[2] === "rate" && method === "POST": {
+      const idx = mockState.reviewCards.findIndex((c: any) => c.id === seg[1]);
+      const card = idx >= 0 ? mockState.reviewCards.splice(idx, 1)[0] : { id: seg[1] };
+      mockState.reviewedToday += 1;
+      return { ...card, reps: (card.reps || 0) + 1, lastReviewAt: now() };
+    }
+    case seg[0] === "review" && seg[1] === "cards" && method === "POST": {
+      const created = {
+        id: `rc-${Date.now()}`,
+        sourceType: body?.sourceType || "feynman",
+        productEnid: body?.productEnid || "",
+        productTitle: body?.productTitle || "",
+        lessonKind: body?.lessonKind || "course",
+        lessonEnid: body?.lessonEnid || "",
+        lessonTitle: body?.lessonTitle || "",
+        author: body?.author || "",
+        front: String(body?.front || ""),
+        back: String(body?.back || ""),
+        stability: 1,
+        difficulty: 5,
+        reps: 0,
+        lapses: 0,
+        state: 0,
+        dueAt: now(),
+        lastReviewAt: 0,
+        createdAt: now(),
+        intervalPreviews: { "1": 0.01, "2": 0.5, "3": 1, "4": 4 },
+      };
+      mockState.reviewCards.unshift(created);
+      return created;
+    }
+    case seg[0] === "actions" && !seg[1] && method === "GET": {
+      const st = q.get("status") || "all";
+      const list = mockState.actions.filter((a: any) => (st === "all" ? true : a.status === st));
+      return { list };
+    }
+    case seg[0] === "actions" && !seg[1] && method === "POST": {
+      const item = {
+        id: `act-${Date.now()}`,
+        highlightId: body?.highlightId || "",
+        productEnid: body?.productEnid || "",
+        productTitle: body?.productTitle || "",
+        lessonKind: body?.lessonKind || "course",
+        lessonEnid: body?.lessonEnid || "",
+        lessonTitle: body?.lessonTitle || "",
+        text: String(body?.text || ""),
+        status: "open" as const,
+        dueDate: body?.dueDate || "",
+        createdAt: now(),
+        completedAt: 0,
+      };
+      mockState.actions.unshift(item);
+      return item;
+    }
+    case seg[0] === "actions" && Boolean(seg[1]) && method === "PATCH": {
+      const item = mockState.actions.find((a: any) => a.id === seg[1]);
+      if (item) {
+        if (body?.text !== undefined) item.text = String(body.text);
+        if (body?.status === "open" || body?.status === "done") {
+          item.status = body.status;
+          item.completedAt = body.status === "done" ? now() : 0;
+        }
+        if (body?.dueDate !== undefined) item.dueDate = String(body.dueDate);
+      }
+      return item ?? { id: seg[1], text: "", status: "open", createdAt: now() };
+    }
+    case seg[0] === "actions" && Boolean(seg[1]) && method === "DELETE": {
+      mockState.actions = mockState.actions.filter((a: any) => a.id !== seg[1]);
+      return { deleted: true };
+    }
+    case seg[0] === "ai" && seg[1] === "feynman" && seg[2] === "quiz":
+      return {
+        questions: [
+          {
+            id: "fq-1",
+            question: "如果让你用一句话向非专业同事解释本讲的核心判断，你会怎么说？",
+            hint: "可以结合「机会成本」与「放弃的最大价值」展开。",
+            keyPoints: ["机会成本", "放弃的最大代价"],
+          },
+          {
+            id: "fq-2",
+            question: "结合你近期的一个决策场景，本讲的方法会如何改变你的判断顺序？",
+            hint: "试着先剥离已经发生的沉没成本。",
+            keyPoints: ["沉没成本", "边际增量"],
+          },
+        ],
+        isFallback: true,
+      };
+    case seg[0] === "ai" && seg[1] === "feynman" && seg[2] === "grade":
+      return {
+        score: 86,
+        strengths: ["抓住了核心概念的本质定义", "能够结合具体场景做迁移表达"],
+        blindSpots: ["还可以补充边界条件与反例，让论证更严谨"],
+        modelAnswer: "核心在于把**沉没成本**与**边际增量**拆开看：过去投入不再影响未来，真正决定下一步的是继续投入能带来的新增回报。",
+        suggestedCard: {
+          front: String(body?.question || "什么是机会成本？"),
+          back: "成本是放弃了的最大代价；做决策时只看边际增量，不被沉没成本绑架。",
+        },
+        isFallback: true,
+      };
+    case seg[0] === "course" && seg[2] === "map" && method === "POST": {
+      const p = products.find((x) => x.enid === seg[1]);
+      return {
+        courseEnid: seg[1],
+        courseTitle: p?.title || "精品课程",
+        goal: String(body?.goal || ""),
+        clusters: [
+          { title: "底层思维框架", summary: "建立稀缺、成本与边际思维的核心分析工具。", lessonEnids: ["a1", "a2", "a3"] },
+          { title: "长期主义与复利", summary: "在不确定环境中构建可持续的认知与资产复利。", lessonEnids: ["a4", "a5"] },
+        ],
+        quickPath: [
+          { lessonEnid: "a1", title: "第 1 讲 · 稀缺与选择", reason: "全课总纲，建立核心前提" },
+          { lessonEnid: "a2", title: "第 2 讲 · 成本是放弃的最大代价", reason: "高频决策工具，迁移价值最高" },
+        ],
+        isFallback: true,
+        updatedAt: now(),
+      };
+    }
+    case seg[0] === "stats" && seg[1] === "weekly-digest":
+      return {
+        weekKey: "2026-W51",
+        startDate: "2026-12-10",
+        endDate: "2026-12-16",
+        totalSeconds: 6420,
+        activeDays: 5,
+        lessonsStudied: 6,
+        highlightsAdded: 12,
+        notesAdded: 5,
+        actionsCompleted: 2,
+        actionsOpen: 3,
+        summaryMarkdown: "本周你的学习节奏稳定，重点围绕**经济学思维与长期决策**展开。\n\n- 高频划线主题集中在「机会成本」与「边际思维」\n- 建议下周优先收尾进度已过半的课程，并完成 2 条未勾选行动清单。",
+        recommendedFinishUp: products.slice(0, 2).map((p) => ({
+          enid: p.enid,
+          title: p.title,
+          author: p.author,
+          kind: p.kind,
+          progress: p.progress || 42,
+          lastStudiedAt: p.lastStudiedAt,
+        })),
+        isFallback: true,
+        updatedAt: now(),
+      };
   }
   throw new ApiError("not_found", `mock 未实现：${key}`);
+}
+
+const DEFAULT_MOCK_QUICK_PROMPTS = [
+  { id: "qp-1", title: "找漏洞与前提", slash: "找漏洞", category: "批判思考", scope: "all", body: "请帮我审视本讲的核心论证，指出可能隐含的前提假设与边界条件。", builtin: true },
+  { id: "qp-2", title: "转化为行动清单", slash: "行动化", category: "行动落地", scope: "all", body: "结合我的学习画像，把本讲方法翻译成我本周可执行的 3 条具体动作。", builtin: true },
+  { id: "qp-3", title: "用生活类比讲透", slash: "类比", category: "精读拆解", scope: "all", body: "请用 2 个贴近日常工作与生活的具体类比重新解释本讲核心概念。", builtin: true },
+  { id: "qp-4", title: "费曼追问检验", slash: "费曼", category: "主动回忆", scope: "all", body: "围绕本讲最关键的 2 个判断向我提问，等我回答后再点评。", builtin: true },
+  { id: "qp-5", title: "三句话精炼卡片", slash: "精炼", category: "精读拆解", scope: "all", body: "把本讲压缩成 3 句话：核心结论、关键依据与一条启发。", builtin: true },
+  { id: "qp-6", title: "寻找反方视角", slash: "反方", category: "批判思考", scope: "all", body: "站在反方立场给出对本讲主观点最有力的质疑与反例。", builtin: true },
+];
+
+const mockState: any = {
+  aiMemory: "# 我的学习画像\n\n- 关注领域：宏观经济、产品策略、AI 工程实践\n- 伴读偏好：先给结构框架，再结合工作场景举反例",
+  quickPrompts: [...DEFAULT_MOCK_QUICK_PROMPTS],
+  mcp: {
+    enabled: true,
+    running: true,
+    endpointUrl: "http://127.0.0.1:41937/mcp",
+    tokenMasked: "ddmcp_••••4a1c",
+    hasToken: true,
+    tools: [
+      { name: "search_library", description: "Search cached lessons and highlights" },
+      { name: "get_lesson", description: "Read full lesson transcript" },
+      { name: "list_highlights", description: "List highlights and notes" },
+      { name: "get_connections", description: "Find ambient connections" },
+      { name: "get_reading_memory", description: "Read MEMORY.md" },
+    ],
+  },
+  obsidian: { vaultPath: "", folderName: "DedaoSip", includeElites: true },
+  anki: { url: "http://127.0.0.1:8765", deck: "细品得到 · 知识复习" },
+  reviewedToday: 1,
+  reviewCards: [
+    {
+      id: "rc-1",
+      sourceType: "highlight",
+      productEnid: "p1",
+      productTitle: "薛兆丰的经济学课",
+      lessonKind: "course",
+      lessonEnid: "a1",
+      lessonTitle: "第 1 讲 · 稀缺与选择",
+      author: "薛兆丰",
+      blockIndex: 1,
+      front: "成本是放弃了的最大代价，而不是已经支付的沉没成本。",
+      back: "做决策时永远向前看边际收益与机会成本。",
+      stability: 1.2,
+      difficulty: 5.0,
+      reps: 1,
+      lapses: 0,
+      state: 1,
+      dueAt: Math.floor(Date.now() / 1000) - 60,
+      lastReviewAt: 0,
+      createdAt: Math.floor(Date.now() / 1000) - 86400,
+      intervalPreviews: { "1": 0.01, "2": 0.5, "3": 2.4, "4": 6.1 },
+    },
+  ],
+  actions: [
+    {
+      id: "act-1",
+      productEnid: "p1",
+      productTitle: "薛兆丰的经济学课",
+      lessonKind: "course",
+      lessonEnid: "a1",
+      lessonTitle: "第 1 讲 · 稀缺与选择",
+      text: "下次做项目排期评审前，先写下放弃的次优方案（机会成本）",
+      status: "open",
+      dueDate: "",
+      createdAt: Math.floor(Date.now() / 1000) - 3600,
+      completedAt: 0,
+    },
+  ],
+};
+
+export async function mockBrainAsk(
+  body: any,
+  handlers: {
+    onDelta: (chunk: string) => void;
+    onCitations: (citations: any[]) => void;
+    onDone: () => void;
+    onError: (msg: string) => void;
+  },
+  signal?: AbortSignal,
+): Promise<string> {
+  const citations = [
+    {
+      index: 1,
+      kind: "article",
+      id: "a1",
+      productEnid: products[0]?.enid || "p1",
+      productTitle: products[0]?.title || "薛兆丰的经济学课",
+      lessonKind: "course",
+      lessonEnid: "a1",
+      lessonTitle: "第 1 讲 · 稀缺与选择",
+      author: products[0]?.author || "薛兆丰",
+      blockIndex: 1,
+      snippet: PARAS[0],
+      score: 0.94,
+    },
+  ];
+  handlers.onCitations(citations);
+  const text = `### 跨课程综合对照\n\n围绕「${String(body?.question || "书房提问")}」，结合你书房中的讲稿与笔记 [1]：\n\n- **跨课共识**：长期决策应聚焦结构性趋势与机会成本，而非短期噪音。\n- **行动建议**：将关键判断落成可复盘的行动清单，每周回看一次。`;
+  let full = "";
+  for (const ch of text.match(/.{1,6}/gs) || []) {
+    if (signal?.aborted) throw new DOMException("aborted", "AbortError");
+    await delay(15);
+    full += ch;
+    handlers.onDelta(ch);
+  }
+  handlers.onDone();
+  return full;
 }
 
 export async function mockStream(

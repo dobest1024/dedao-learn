@@ -4,6 +4,7 @@ import {
   BarChart3,
   BookOpen,
   Compass,
+  Feather,
   FileText,
   GraduationCap,
   Headphones,
@@ -15,6 +16,7 @@ import {
   Search,
   Settings,
   Shuffle,
+  Sparkles,
   Sun,
   X,
 } from "lucide-react";
@@ -53,6 +55,7 @@ interface ActionEntry {
 export function CommandModal() {
   const open = useAppStore((s) => s.commandOpen);
   const setOpen = useAppStore((s) => s.setCommandOpen);
+  const setAiMemoryOpen = useAppStore((s) => s.setAiMemoryOpen);
   const navigate = useAppStore((s) => s.navigate);
   const settings = useAppStore((s) => s.settings);
   const setTheme = useAppStore((s) => s.setTheme);
@@ -145,6 +148,28 @@ export function CommandModal() {
         run: () => {
           close();
           navigate({ view: "catalog" });
+        },
+      },
+      {
+        id: "cmd-ask-library",
+        group: "导航",
+        title: "打开「问书房」跨课对照",
+        subtitle: "跨课程、听书与电子书多视角圆桌对照",
+        icon: <Sparkles size={14} />,
+        run: () => {
+          close();
+          navigate({ view: "askLibrary" });
+        },
+      },
+      {
+        id: "cmd-ai-memory",
+        group: "动作",
+        title: "编辑 AI 阅读记忆 (MEMORY.md)",
+        subtitle: "设置职业背景、关注领域与伴读口吻",
+        icon: <Feather size={14} />,
+        run: () => {
+          close();
+          setAiMemoryOpen(true);
         },
       },
       {

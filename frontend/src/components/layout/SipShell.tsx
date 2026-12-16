@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from "react";
-import type { Category, CourseDetail, LessonKind } from "../../api/client";
+import { api, type Category, type CourseDetail, type LessonKind } from "../../api/client";
 import { useAppStore } from "../../stores/app";
 import { SIP_LAYOUT } from "../../theme/tokens";
 import { LoginPanel, LoginView } from "../auth/LoginView";
 import { Dialog, EmptyState, Splitter } from "../common";
+import { AskLibraryView } from "../hub/AskLibraryView";
 import { CommandModal } from "../hub/CommandModal";
 import { KnowledgeView } from "../hub/KnowledgeView";
 import { StatsView } from "../hub/StatsView";
@@ -12,6 +13,7 @@ import { CourseOutlinePane } from "../library/CourseOutlinePane";
 import { CourseOverviewView } from "../library/CourseOverviewView";
 import { HomeView } from "../library/HomeView";
 import { LibraryView } from "../library/LibraryView";
+import { AiMemoryDialog } from "../settings/AiMemoryDialog";
 import { SettingsView } from "../settings/SettingsView";
 import { Sidebar } from "./Sidebar";
 
@@ -87,6 +89,9 @@ export function SipShell() {
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const commandOpen = useAppStore((s) => s.commandOpen);
   const setCommandOpen = useAppStore((s) => s.setCommandOpen);
+  const aiMemoryOpen = useAppStore((s) => s.aiMemoryOpen);
+  const setAiMemoryOpen = useAppStore((s) => s.setAiMemoryOpen);
+  const bumpHighlights = useAppStore((s) => s.bumpHighlights);
   const loginModalOpen = useAppStore((s) => s.loginModalOpen);
   const setLoginModalOpen = useAppStore((s) => s.setLoginModalOpen);
   const bumpLibrary = useAppStore((s) => s.bumpLibrary);
@@ -252,6 +257,49 @@ export function SipShell() {
           )}
 
           {route.view === "walk" && <WalkView />}
+          {route.view === "askLibrary" && (
+            <div style={{ flex: 1, minWidth: 0, height: "100%", overflow: "hidden" }}>
+              <AskLibraryView
+                onAsk={(question, handlers, signal) =>
+                  api.askLibrary({ question }, handlers, signal).then(() => undefined)
+                }
+                onOpenCitation={(cite) => {
+                  if (cite.lessonKind === "ebook") {
+                    navigate({ view: "ebookReader", enid: cite.productEnid || cite.lessonEnid });
+                    return;
+                  }
+                  const kind: LessonKind = cite.lessonKind === "odob" ? "odob" : "course";
+                  navigate({
+                    view: "lesson",
+                    kind,
+                    enid: cite.lessonEnid,
+                    productEnid: cite.productEnid,
+                    blockIndex: typeof cite.blockIndex === "number" ? cite.blockIndex : undefined,
+                  });
+                }}
+                onSaveNote={async (payload) => {
+                  const first = payload.citations[0];
+                  await api.createHighlight({
+                    productEnid: first?.productEnid || "brain-ask",
+                    productTitle: first?.productTitle || "问我的整个书房",
+                    lessonKind: first?.lessonKind === "odob" ? "odob" : "course",
+                    lessonEnid: first?.lessonEnid || `ask-${Date.now()}`,
+                    lessonTitle: payload.title,
+                    author: first?.author || "AI 书房圆桌",
+                    blockIndex: first?.blockIndex ?? 0,
+                    startOffset: 0,
+                    endOffset: 0,
+                    text: payload.question,
+                    note: payload.content,
+                    color: "celadon",
+                    isQuote: false,
+                    audioTime: -1,
+                  });
+                  bumpHighlights();
+                }}
+              />
+            </div>
+          )}
           {route.view === "knowledge" && <KnowledgeView />}
           {route.view === "stats" && <StatsView />}
           {route.view === "settings" && <SettingsView />}
@@ -290,8 +338,14 @@ export function SipShell() {
       {/* 底部全局持久迷你播放条 */}
       {MiniPlayerComp ? <MiniPlayerComp /> : null}
 
-      {/* 全局模态框：⌘K 搜索、金句海报工坊与账号登录弹窗 */}
+      {/* 全局模态框：⌘K 搜索、AI 阅读记忆、金句海报工坊与账号登录弹窗 */}
       {commandOpen || true ? <CommandModal /> : null}
+      <AiMemoryDialog
+        open={aiMemoryOpen}
+        onClose={() => setAiMemoryOpen(false)}
+        loadMemory={() => api.aiMemory()}
+        saveMemory={(content) => api.saveAiMemory(content)}
+      />
       {PosterModalComp ? <PosterModalComp /> : null}
       <Dialog
         open={loginModalOpen}

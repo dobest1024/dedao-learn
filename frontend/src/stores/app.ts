@@ -25,6 +25,7 @@ export type RouteView =
   | "course"
   | "lesson"
   | "walk"
+  | "askLibrary"
   | "knowledge"
   | "stats"
   | "ebook"
@@ -274,6 +275,7 @@ export interface AppState {
   companionTab: CompanionTab;
 
   commandOpen: boolean;
+  aiMemoryOpen: boolean;
   loginModalOpen: boolean;
   posterDraft: PosterDraft | null;
   aiSelectionDraft: AiSelectionDraft | null;
@@ -302,6 +304,7 @@ export interface AppState {
   setCompanionTab: (tab: CompanionTab) => void;
 
   setCommandOpen: (open: boolean) => void;
+  setAiMemoryOpen: (open: boolean) => void;
   setLoginModalOpen: (open: boolean) => void;
   openPoster: (draft: PosterDraftInput) => void;
   closePoster: () => void;
@@ -352,6 +355,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   companionTab: "ai",
 
   commandOpen: false,
+  aiMemoryOpen: false,
   loginModalOpen: false,
   posterDraft: null,
   aiSelectionDraft: null,
@@ -534,6 +538,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setCompanionTab: (tab) => set({ companionTab: tab }),
 
   setCommandOpen: (open) => set({ commandOpen: open }),
+  setAiMemoryOpen: (open) => set({ aiMemoryOpen: open }),
   setLoginModalOpen: (open) => set({ loginModalOpen: open }),
   openPoster: (draft) => {
     const q = draft.quote ?? draft.text ?? "";

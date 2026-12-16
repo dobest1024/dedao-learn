@@ -1,6 +1,7 @@
 import {
   Check,
   Cpu,
+  Feather,
   KeyRound,
   Layers,
   RefreshCw,
@@ -22,6 +23,7 @@ import {
 import { useAppStore } from "../../stores/app";
 import { Button } from "../common";
 import { SettingsImageGenCard } from "./SettingsImageGenCard";
+import { SettingsQuickPrompts } from "./SettingsQuickPrompts";
 import { SettingsVideoGenCard } from "./SettingsVideoGenCard";
 import "./settingsAi.css";
 
@@ -76,6 +78,7 @@ function cleanVersionText(ver: string): string {
 
 export function SettingsAiPanel() {
   const toast = useAppStore((s) => s.toast);
+  const setAiMemoryOpen = useAppStore((s) => s.setAiMemoryOpen);
 
   const agents = useAiStore((s) => s.agents);
   const concurrency = useAiStore((s) => s.concurrency);
@@ -482,6 +485,15 @@ export function SettingsAiPanel() {
         </div>
 
         <div className="dd-ai-overview-actions">
+          <Button
+            size="sm"
+            variant="secondary"
+            data-testid="ai-memory-open-btn"
+            icon={<Feather size={12.5} />}
+            onClick={() => setAiMemoryOpen(true)}
+          >
+            编辑 AI 阅读记忆（MEMORY.md）
+          </Button>
           {firstReadyAgent && defaultProvider !== firstReadyAgent.id ? (
             <Button
               size="sm"
@@ -1171,9 +1183,14 @@ export function SettingsAiPanel() {
         </div>
       )}
 
-      {/* 对话生图与视觉图解 + AI 讲解视频生成 */}
+      {/* 对话生图与视觉图解 + AI 讲解视频生成 + 快捷指令管理 */}
       <SettingsImageGenCard />
       <SettingsVideoGenCard />
+      <SettingsQuickPrompts
+        loadPrompts={() => api.quickPrompts()}
+        savePrompts={(prompts) => api.saveQuickPrompts({ prompts })}
+        resetPrompts={() => api.saveQuickPrompts({ reset: true })}
+      />
     </div>
   );
 }

@@ -15,6 +15,7 @@ import {
   Search,
   Settings,
   Shuffle,
+  Sparkles,
   Sun,
 } from "lucide-react";
 import type { Category, ColorMode } from "../../api/client";
@@ -131,10 +132,17 @@ export function Sidebar() {
     },
     {
       id: "walk",
-      label: "随机漫步",
+      label: "今日复习",
       icon: <Shuffle size={15} />,
       active: isView("walk"),
       onClick: () => navigate({ view: "walk" }),
+    },
+    {
+      id: "askLibrary",
+      label: "问书房",
+      icon: <Sparkles size={15} />,
+      active: isView("askLibrary"),
+      onClick: () => navigate({ view: "askLibrary" }),
     },
     {
       id: "knowledge",

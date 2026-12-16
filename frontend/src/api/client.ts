@@ -13,6 +13,42 @@ import type {
   AiVideoGenerateReq,
   AiVideoJob,
 } from "../components/companion/mediaGenTypes";
+import type { AiMemoryPayload } from "../components/settings/AiMemoryDialog";
+import type {
+  QuickPromptItem,
+  QuickPromptScope,
+  QuickPromptsResponse,
+} from "../components/settings/SettingsQuickPrompts";
+import type {
+  BrainMcpStatus,
+  BrainMcpToolInfo,
+} from "../components/settings/SettingsBrainMcpPanel";
+import type {
+  AnkiConfig,
+  AnkiSyncResult,
+  AnkiTestResult,
+  ObsidianConfig,
+  ObsidianSyncResult,
+} from "../components/settings/SettingsIntegrationsPanel";
+import type {
+  AskLibraryCitation,
+  AskLibraryStreamHandlers,
+} from "../components/hub/AskLibraryView";
+import type {
+  CourseMapCluster,
+  CourseMapData,
+  CourseMapQuickStep,
+} from "../components/hub/CourseMapModal";
+import type {
+  FeynmanGradeResult,
+  FeynmanQuestion,
+  FeynmanQuizResponse,
+  FeynmanReviewCardInput,
+} from "../components/companion/FeynmanDrawer";
+import type {
+  WeeklyDigestData,
+  WeeklyFinishUpCourse,
+} from "../components/hub/WeeklyDigestCard";
 
 export type {
   AiImageArtifact,
@@ -22,7 +58,128 @@ export type {
   AiVideoConfig,
   AiVideoGenerateReq,
   AiVideoJob,
+  AiMemoryPayload,
+  QuickPromptItem,
+  QuickPromptScope,
+  QuickPromptsResponse,
+  BrainMcpStatus,
+  BrainMcpToolInfo,
+  AnkiConfig,
+  AnkiSyncResult,
+  AnkiTestResult,
+  ObsidianConfig,
+  ObsidianSyncResult,
+  AskLibraryCitation,
+  AskLibraryStreamHandlers,
+  CourseMapCluster,
+  CourseMapData,
+  CourseMapQuickStep,
+  FeynmanGradeResult,
+  FeynmanQuestion,
+  FeynmanQuizResponse,
+  FeynmanReviewCardInput,
+  WeeklyDigestData,
+  WeeklyFinishUpCourse,
 };
+
+export interface BrainConnection {
+  id: string;
+  kind: "highlight" | "article" | "elite";
+  productEnid: string;
+  productTitle: string;
+  lessonKind: LessonKind | "ebook" | string;
+  lessonEnid: string;
+  lessonTitle: string;
+  author?: string;
+  blockIndex: number;
+  quote: string;
+  note?: string;
+  score: number;
+  matchedTerms: string[];
+  createdAt?: number;
+}
+
+export interface ReviewCard {
+  id: string;
+  sourceType: "highlight" | "feynman" | "manual";
+  sourceId?: string;
+  productEnid: string;
+  productTitle: string;
+  lessonKind: LessonKind | "ebook" | string;
+  lessonEnid: string;
+  lessonTitle: string;
+  author?: string;
+  blockIndex?: number;
+  audioTime?: number;
+  front: string;
+  back: string;
+  stability: number;
+  difficulty: number;
+  reps: number;
+  lapses: number;
+  state: number;
+  dueAt: number;
+  lastReviewAt: number;
+  createdAt: number;
+  intervalPreviews?: {
+    "1"?: number;
+    "2"?: number;
+    "3"?: number;
+    "4"?: number;
+  };
+}
+
+export interface ReviewDueResp {
+  dueCount: number;
+  reviewedToday: number;
+  totalCards: number;
+  cards: ReviewCard[];
+}
+
+export interface ActionItem {
+  id: string;
+  highlightId?: string;
+  productEnid?: string;
+  productTitle?: string;
+  lessonKind?: string;
+  lessonEnid?: string;
+  lessonTitle?: string;
+  text: string;
+  status: "open" | "done";
+  dueDate?: string;
+  createdAt: number;
+  completedAt?: number;
+}
+
+export interface CreateActionReq {
+  highlightId?: string;
+  productEnid?: string;
+  productTitle?: string;
+  lessonKind?: string;
+  lessonEnid?: string;
+  lessonTitle?: string;
+  text: string;
+  dueDate?: string;
+}
+
+export interface FeynmanQuizReq {
+  targetKind: string;
+  targetId: string;
+  title?: string;
+  sourceTitle?: string;
+  contextText?: string;
+  providerId?: string;
+  model?: string;
+}
+
+export interface FeynmanGradeReq {
+  question: string;
+  userAnswer: string;
+  contextText?: string;
+  keyPoints?: string[];
+  providerId?: string;
+  model?: string;
+}
 
 // ───────────────────────── 类型 ─────────────────────────
 
@@ -963,6 +1120,93 @@ export async function streamSSE(
   return full;
 }
 
+/**
+ * POST /api/brain/ask SSE 流：首帧推送 `{"citations":[...]}`，随后流式推送 `{"delta":"..."}` 与 `{"done":true}`。
+ */
+export async function streamBrainAsk(
+  body: {
+    question: string;
+    productEnids?: string[];
+    history?: { role: string; content: string }[];
+    providerId?: string;
+    model?: string;
+  },
+  handlers: AskLibraryStreamHandlers,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (isMock) {
+    const m = await loadMock();
+    return m.mockBrainAsk(body, handlers, signal);
+  }
+  await resolveBase();
+  let res: Response;
+  try {
+    res = await fetch(apiBase + "/api/brain/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify(body ?? {}),
+      signal,
+    });
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw e;
+    const msg = "无法连接本地服务";
+    handlers.onError(msg);
+    throw new ApiError("network", msg);
+  }
+  const ctype = res.headers.get("content-type") || "";
+  if (!res.ok || ctype.includes("application/json")) {
+    let msg = `请求失败（HTTP ${res.status}）`;
+    let code: ApiErrorCode = "internal";
+    try {
+      const j = await res.json();
+      msg = j?.error?.message || msg;
+      code = j?.error?.code || code;
+    } catch {}
+    handlers.onError(msg);
+    throw new ApiError(code, msg, res.status);
+  }
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  let full = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let idx: number;
+    while ((idx = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, idx).replace(/\r$/, "");
+      buf = buf.slice(idx + 1);
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === "[DONE]") continue;
+      let ev: any;
+      try {
+        ev = JSON.parse(payload);
+      } catch {
+        continue;
+      }
+      if (ev.error) {
+        handlers.onError(String(ev.error));
+        throw new ApiError("upstream", String(ev.error));
+      }
+      if (Array.isArray(ev.citations)) {
+        handlers.onCitations(ev.citations as AskLibraryCitation[]);
+      }
+      if (typeof ev.delta === "string" && ev.delta) {
+        full += ev.delta;
+        handlers.onDelta(ev.delta);
+      }
+      if (ev.done) {
+        handlers.onDone();
+        return full;
+      }
+    }
+  }
+  handlers.onDone();
+  return full;
+}
+
 // ───────────────────────── API ─────────────────────────
 
 export const api = {
@@ -1181,6 +1425,69 @@ export const api = {
   aiVideoList: (targetKey?: string) =>
     get<{ list: AiVideoJob[] }>(`/api/ai/video/list${qs({ targetKey })}`),
   deleteAiVideoJob: (id: string) => del<{ deleted?: boolean }>(`/api/ai/video/jobs/${enc(id)}`),
+
+  // 终身学习大脑：AI 阅读记忆、快捷指令、无感关联与问书房
+  aiMemory: () => get<AiMemoryPayload>("/api/ai/memory"),
+  saveAiMemory: (content: string) => put<AiMemoryPayload>("/api/ai/memory", { content }),
+  quickPrompts: () => get<QuickPromptsResponse>("/api/ai/quick-prompts"),
+  saveQuickPrompts: (body: { prompts?: QuickPromptItem[]; reset?: boolean }) =>
+    put<QuickPromptsResponse>("/api/ai/quick-prompts", body),
+  brainConnections: (q: { kind?: string; enid?: string; text?: string; limit?: number }) =>
+    get<{ connections: BrainConnection[] }>(`/api/brain/connections${qs(q as Record<string, unknown>)}`),
+  askLibrary: (
+    body: {
+      question: string;
+      productEnids?: string[];
+      history?: { role: string; content: string }[];
+      providerId?: string;
+      model?: string;
+    },
+    handlers: AskLibraryStreamHandlers,
+    signal?: AbortSignal,
+  ) => streamBrainAsk(body, handlers, signal),
+
+  // 本地知识大脑 MCP Server
+  mcpStatus: () => get<BrainMcpStatus>("/api/mcp/status"),
+  mcpToggle: (enabled: boolean) => post<BrainMcpStatus>("/api/mcp/toggle", { enabled }),
+  mcpRevealToken: () => post<{ token: string }>("/api/mcp/token/reveal"),
+  mcpRotateToken: () => post<BrainMcpStatus>("/api/mcp/token/rotate"),
+
+  // 外部工具生态直连：Obsidian & AnkiConnect
+  obsidianConfig: () => get<ObsidianConfig>("/api/integrations/obsidian"),
+  saveObsidianConfig: (cfg: ObsidianConfig) => put<ObsidianConfig>("/api/integrations/obsidian", cfg),
+  syncObsidian: (cfg: Partial<ObsidianConfig> = {}) =>
+    post<ObsidianSyncResult>("/api/integrations/obsidian/sync", cfg),
+  ankiConfig: () => get<AnkiConfig>("/api/integrations/anki"),
+  saveAnkiConfig: (cfg: AnkiConfig) => put<AnkiConfig>("/api/integrations/anki", cfg),
+  testAnki: (cfg: Partial<AnkiConfig> = {}) =>
+    post<AnkiTestResult>("/api/integrations/anki/test", cfg),
+  syncAnki: (cfg: Partial<AnkiConfig> = {}) =>
+    post<AnkiSyncResult>("/api/integrations/anki/sync", cfg),
+
+  // FSRS-4.5 遗忘曲线复习、行动清单、费曼检验、大课导航图与每周认知复盘
+  reviewDue: (limit = 20) => get<ReviewDueResp>(`/api/review/due${qs({ limit })}`),
+  rateReviewCard: (id: string, rating: 1 | 2 | 3 | 4) =>
+    post<ReviewCard>(`/api/review/${enc(id)}/rate`, { rating }),
+  createReviewCard: (body: FeynmanReviewCardInput | { front: string; back: string; sourceType?: "highlight" | "feynman" | "manual"; sourceId?: string; productEnid?: string; productTitle?: string; lessonKind?: string; lessonEnid?: string; lessonTitle?: string; author?: string; blockIndex?: number; audioTime?: number }) =>
+    post<ReviewCard>("/api/review/cards", body),
+
+  actions: (q: { status?: "all" | "open" | "done"; product?: string } = {}) =>
+    get<{ list: ActionItem[] }>(`/api/actions${qs(q as Record<string, unknown>)}`),
+  createAction: (body: CreateActionReq) => post<ActionItem>("/api/actions", body),
+  updateAction: (id: string, body: { text?: string; status?: "open" | "done"; dueDate?: string }) =>
+    patch<ActionItem>(`/api/actions/${enc(id)}`, body),
+  deleteAction: (id: string) => del<{ deleted: boolean }>(`/api/actions/${enc(id)}`),
+
+  feynmanQuiz: (body: FeynmanQuizReq) => post<FeynmanQuizResponse>("/api/ai/feynman/quiz", body),
+  feynmanGrade: (body: FeynmanGradeReq) => post<FeynmanGradeResult>("/api/ai/feynman/grade", body),
+
+  courseMap: (enid: string, body: { goal?: string; refresh?: boolean; providerId?: string; model?: string } = {}) =>
+    post<CourseMapData>(`/api/course/${enc(enid)}/map`, body),
+
+  weeklyDigest: (refresh = false) =>
+    refresh
+      ? post<WeeklyDigestData>("/api/stats/weekly-digest", { refresh: true })
+      : get<WeeklyDigestData>("/api/stats/weekly-digest"),
 };
 
 export type Api = typeof api;

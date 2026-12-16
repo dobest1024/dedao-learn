@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Brain,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
+  Play,
   RefreshCw,
   X,
 } from "lucide-react";
@@ -34,13 +36,14 @@ import {
   type Run,
 } from "../../api/client";
 import { DEFAULT_SETTINGS, resolveContentBackTarget, useAppStore } from "../../stores/app";
-import { usePlayerStore } from "../../stores/player";
+import { trackFromDetail, usePlayerStore } from "../../stores/player";
 import {
   READER_FONTS,
   resolveEffectiveMode,
   resolveReaderFontFamily,
   SIP_THEMES,
 } from "../../theme/tokens";
+import { FeynmanDrawer } from "../companion/FeynmanDrawer";
 import { CompanionPlayer } from "../player/CompanionPlayer";
 import { useReaderBridge } from "./bridge";
 import { computeEffectiveReaderWidth } from "./readingLayout";
@@ -603,6 +606,30 @@ export function LessonView(props: LessonViewProps) {
     }
   };
 
+  const [feynmanOpen, setFeynmanOpen] = useState(false);
+
+  // 听读联动：按正文块累计字符比例估算每段对应的音频秒数
+  const blockAudioOffsets = useMemo<Record<number, number>>(() => {
+    const out: Record<number, number> = {};
+    const dur = detail?.audio?.duration || detail?.lesson.duration || 0;
+    if (!detail || dur <= 0 || (!detail.audio && detail.lesson.duration <= 0)) return out;
+    let totalChars = 0;
+    const lengths = detail.blocks.map((b) => {
+      const len = (b.text || "").trim().length;
+      totalChars += len;
+      return len;
+    });
+    if (totalChars <= 0) return out;
+    let acc = 0;
+    detail.blocks.forEach((b, idx) => {
+      if (lengths[idx] > 0 && (b.type === "paragraph" || b.type === "blockquote" || b.type === "elite")) {
+        out[idx] = Math.floor((acc / totalChars) * dur);
+      }
+      acc += lengths[idx];
+    });
+    return out;
+  }, [detail]);
+
   // 渲染带划线着色的 Runs
   const renderRuns = (runs: Run[], marks: Highlight[]) => {
     const segs = segmentRuns(runs, marks);
@@ -649,6 +676,28 @@ export function LessonView(props: LessonViewProps) {
   const renderBlock = (block: Block, index: number) => {
     const marks = marksByBlock.get(index) || [];
     const flashCls = flashingBlock === index ? " is-flashing" : "";
+    const blockStartSec = blockAudioOffsets[index];
+    const renderListenBtn = () => {
+      if (typeof blockStartSec !== "number" || !detail) return null;
+      return (
+        <button
+          type="button"
+          data-skip="1"
+          data-testid={`block-listen-${index}`}
+          className="dd-block-listen-btn"
+          title={`从此处听（约 ${fmtDuration(blockStartSec)}）`}
+          aria-label={`从此处听（约 ${fmtDuration(blockStartSec)}）`}
+          onClick={(e) => {
+            e.stopPropagation();
+            const track = trackFromDetail(detail);
+            if (!track) return;
+            usePlayerStore.getState().loadLesson(track, { autoPlay: true, startAt: blockStartSec });
+          }}
+        >
+          <Play size={10} />
+        </button>
+      );
+    };
 
     switch (block.type) {
       case "header": {
@@ -798,7 +847,8 @@ export function LessonView(props: LessonViewProps) {
       case "paragraph":
       default:
         return (
-          <p key={index} data-block={index} className={`dd-block dd-block-p${flashCls}`}>
+          <p key={index} data-block={index} className={`dd-block dd-block-p dd-block-listen-host${flashCls}`}>
+            {renderListenBtn()}
             {renderRuns(normalizeBlockRuns(block), marks)}
           </p>
         );
@@ -1528,14 +1578,26 @@ export function LessonView(props: LessonViewProps) {
 
             {/* 文末底栏 */}
             <footer className="dd-article-foot">
-              <button
-                type="button"
-                className={`dd-read-pill ${isRead ? "is-read" : ""}`}
-                onClick={() => void markLessonRead(false)}
-              >
-                <Check size={14} />
-                <span>{isRead ? "本讲已读完" : "标记为已读"}</span>
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className={`dd-read-pill ${isRead ? "is-read" : ""}`}
+                  onClick={() => void markLessonRead(false)}
+                >
+                  <Check size={14} />
+                  <span>{isRead ? "本讲已读完" : "标记为已读"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="lesson-feynman-btn"
+                  className="dd-read-pill"
+                  onClick={() => setFeynmanOpen(true)}
+                >
+                  <Brain size={14} style={{ color: "var(--accent)" }} />
+                  <span>学完自测 · 考考我</span>
+                </button>
+              </div>
 
               <div className="dd-foot-nav">
                 {detail.prevEnid ? (
@@ -1597,6 +1659,40 @@ export function LessonView(props: LessonViewProps) {
           }
           onAskAi={(quote) => askAiWithSelection(quote)}
           onToast={toast}
+        />
+      ) : null}
+
+      {/* 文末「学完自测 · 考考我」费曼检验抽屉 */}
+      {detail ? (
+        <FeynmanDrawer
+          open={feynmanOpen}
+          onClose={() => setFeynmanOpen(false)}
+          lessonKind={kind}
+          lessonEnid={detail.lesson.enid}
+          lessonTitle={detail.lesson.title}
+          productEnid={detail.productEnid}
+          productTitle={detail.productTitle}
+          author={detail.author}
+          onGenerateQuestions={() =>
+            api.feynmanQuiz({
+              targetKind: kind,
+              targetId: detail.lesson.enid,
+              title: detail.lesson.title,
+              sourceTitle: detail.productTitle,
+              contextText: detail.blocks.map((b) => b.text).filter(Boolean).join("\n\n").slice(0, 24000),
+            })
+          }
+          onEvaluateAnswer={(q, userAnswer) =>
+            api.feynmanGrade({
+              question: q.question,
+              userAnswer,
+              contextText: detail.blocks.map((b) => b.text).filter(Boolean).join("\n\n").slice(0, 24000),
+              keyPoints: q.keyPoints,
+            })
+          }
+          onAddToReview={async (payload) => {
+            await api.createReviewCard(payload);
+          }}
         />
       ) : null}
 

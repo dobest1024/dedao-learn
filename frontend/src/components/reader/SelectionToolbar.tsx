@@ -1,4 +1,5 @@
 import {
+  CheckSquare,
   Clock,
   Copy,
   MessageSquarePlus,
@@ -8,8 +9,7 @@ import {
 } from "lucide-react";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { Highlight, HighlightColor, LessonDetail } from "../../api/client";
-import { fmtDuration } from "../../api/client";
+import { api, fmtDuration, type Highlight, type HighlightColor, type LessonDetail } from "../../api/client";
 import { HIGHLIGHT_COLORS } from "./palette";
 import { citation, type Anchor } from "./offsets";
 
@@ -283,6 +283,30 @@ export function SelectionToolbar({
     }
   };
 
+  const handleCreateAction = async () => {
+    if (!target || busy) return;
+    const text = (target.mode === "existing" ? target.highlight.text : target.anchor.text).trim();
+    if (!text) return;
+    setBusy(true);
+    try {
+      await api.createAction({
+        highlightId: target.mode === "existing" ? target.highlight.id : undefined,
+        productEnid: detail.productEnid,
+        productTitle: detail.productTitle,
+        lessonKind: detail.lesson.kind,
+        lessonEnid: detail.lesson.enid,
+        lessonTitle: detail.lesson.title,
+        text: text.slice(0, 160),
+      });
+      onToast("已加入知识本「行动清单」", "success");
+      onClose();
+    } catch (e) {
+      onToast((e as Error).message || "加入行动清单失败", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return createPortal(
     <div
       ref={barRef}
@@ -349,6 +373,17 @@ export function SelectionToolbar({
         >
           <MessageSquarePlus size={13} />
           <span>问 AI</span>
+        </button>
+
+        <button
+          type="button"
+          className="dd-sel-action"
+          data-testid="sel-action-btn"
+          disabled={busy}
+          onClick={() => void handleCreateAction()}
+        >
+          <CheckSquare size={13} />
+          <span>转行动</span>
         </button>
 
         <button

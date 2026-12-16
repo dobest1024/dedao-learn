@@ -1,17 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   BarChart3,
+  Check,
+  CheckSquare,
   Copy,
   Download,
   Edit3,
   ExternalLink,
   Highlighter,
   Image as ImageIcon,
+  Plus,
   Search,
+  Square,
   Trash2,
   X,
 } from "lucide-react";
-import { api, fmtDuration, isMock, type Highlight, type HighlightColor } from "../../api/client";
+import { api, fmtDuration, isMock, type ActionItem, type Highlight, type HighlightColor } from "../../api/client";
 import { useAppStore } from "../../stores/app";
 import { HIGHLIGHT_COLORS, resolveReaderFontFamily } from "../../theme/tokens";
 import { Button, EmptyState, Spinner } from "../common";
@@ -62,6 +66,12 @@ export function KnowledgeView() {
   const [allHighlights, setAllHighlights] = useState<Highlight[]>([]);
   const [loading, setLoading] = useState(true);
 
+  const [activeTab, setActiveTab] = useState<"highlights" | "actions">("highlights");
+  const [actions, setActions] = useState<ActionItem[]>([]);
+  const [actionsLoading, setActionsLoading] = useState(false);
+  const [newActionText, setNewActionText] = useState("");
+  const [creatingAction, setCreatingAction] = useState(false);
+
   const [productFilter, setProductFilter] = useState<string>("");
   const [colorFilter, setColorFilter] = useState<HighlightColor | "">("");
   const [query, setQuery] = useState("");
@@ -69,6 +79,18 @@ export function KnowledgeView() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [savingNote, setSavingNote] = useState(false);
+
+  const loadActions = useCallback(async () => {
+    setActionsLoading(true);
+    try {
+      const res = await api.actions({ status: "all" });
+      setActions(res.list || []);
+    } catch (e) {
+      toast((e as Error).message || "加载行动清单失败", "error");
+    } finally {
+      setActionsLoading(false);
+    }
+  }, [toast]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -84,7 +106,45 @@ export function KnowledgeView() {
 
   useEffect(() => {
     void load();
-  }, [load, highlightVersion]);
+    void loadActions();
+  }, [load, loadActions, highlightVersion]);
+
+  const handleCreateAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const txt = newActionText.trim();
+    if (!txt || creatingAction) return;
+    setCreatingAction(true);
+    try {
+      const created = await api.createAction({ text: txt });
+      setActions((prev) => [created, ...prev]);
+      setNewActionText("");
+      toast("已添加行动项", "success");
+    } catch (err) {
+      toast((err as Error).message || "添加失败", "error");
+    } finally {
+      setCreatingAction(false);
+    }
+  };
+
+  const handleToggleAction = async (item: ActionItem) => {
+    const nextStatus = item.status === "done" ? "open" : "done";
+    try {
+      const updated = await api.updateAction(item.id, { status: nextStatus });
+      setActions((prev) => prev.map((a) => (a.id === item.id ? updated : a)));
+    } catch (err) {
+      toast((err as Error).message || "更新状态失败", "error");
+    }
+  };
+
+  const handleDeleteAction = async (id: string) => {
+    try {
+      await api.deleteAction(id);
+      setActions((prev) => prev.filter((a) => a.id !== id));
+      toast("已删除行动项");
+    } catch (err) {
+      toast((err as Error).message || "删除失败", "error");
+    }
+  };
 
   const courses = useMemo(() => {
     const map = new Map<string, { enid: string; title: string; count: number }>();
@@ -187,28 +247,215 @@ export function KnowledgeView() {
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <Highlighter size={15} style={{ color: "var(--accent)" }} />
           <h1 style={{ margin: 0, fontSize: 14.5, fontWeight: 600 }}>知识本</h1>
-          <span style={{ fontSize: 12, color: "var(--muted)" }}>
-            {visible.length} / {allHighlights.length} 条划线笔记
-          </span>
+          <div
+            className="wails-no-drag"
+            style={{
+              display: "inline-flex",
+              gap: 3,
+              padding: 3,
+              borderRadius: 7,
+              background: "var(--list)",
+              border: "1px solid var(--border)",
+            }}
+          >
+            <button
+              type="button"
+              data-testid="knowledge-tab-highlights"
+              onClick={() => setActiveTab("highlights")}
+              style={{
+                height: 24,
+                padding: "0 10px",
+                borderRadius: 5,
+                fontSize: 12,
+                fontWeight: activeTab === "highlights" ? 600 : 400,
+                background: activeTab === "highlights" ? "var(--paper)" : "transparent",
+                color: activeTab === "highlights" ? "var(--ink)" : "var(--muted)",
+              }}
+            >
+              划线与笔记（{allHighlights.length}）
+            </button>
+            <button
+              type="button"
+              data-testid="knowledge-tab-actions"
+              onClick={() => setActiveTab("actions")}
+              style={{
+                height: 24,
+                padding: "0 10px",
+                borderRadius: 5,
+                fontSize: 12,
+                fontWeight: activeTab === "actions" ? 600 : 400,
+                background: activeTab === "actions" ? "var(--paper)" : "transparent",
+                color: activeTab === "actions" ? "var(--ink)" : "var(--muted)",
+              }}
+            >
+              行动清单（{actions.filter((a) => a.status === "open").length}/{actions.length}）
+            </button>
+          </div>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div className="wails-no-drag" style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <Button variant="ghost" size="md" icon={<BarChart3 size={13.5} />} onClick={() => navigate({ view: "stats" })}>
             学习统计
           </Button>
-          <Button
-            variant="primary"
-            size="md"
-            data-testid="export-markdown-btn"
-            disabled={visible.length === 0}
-            icon={<Download size={13.5} />}
-            onClick={handleExportMarkdown}
-          >
-            {productFilter ? "导出本课 Markdown" : "导出全部 Markdown"}
-          </Button>
+          {activeTab === "highlights" && (
+            <Button
+              variant="primary"
+              size="md"
+              data-testid="export-markdown-btn"
+              disabled={visible.length === 0}
+              icon={<Download size={13.5} />}
+              onClick={handleExportMarkdown}
+            >
+              {productFilter ? "导出本课 Markdown" : "导出全部 Markdown"}
+            </Button>
+          )}
         </div>
       </header>
 
+      {activeTab === "actions" ? (
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "20px 24px 36px" }} data-testid="knowledge-actions-panel">
+          <div style={{ maxWidth: 820, margin: "0 auto", display: "flex", flexDirection: "column", gap: 14 }}>
+            <form
+              onSubmit={(e) => void handleCreateAction(e)}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "10px 12px",
+                borderRadius: 10,
+                border: "1px solid var(--border)",
+                background: "var(--list)",
+              }}
+            >
+              <input
+                type="text"
+                value={newActionText}
+                onChange={(e) => setNewActionText(e.target.value)}
+                placeholder="写下今天学完最想落地的一条行动项…"
+                data-testid="new-action-input"
+                style={{
+                  flex: 1,
+                  height: 30,
+                  padding: "0 10px",
+                  borderRadius: 7,
+                  border: "1px solid var(--border)",
+                  background: "var(--paper)",
+                  color: "var(--ink)",
+                  fontSize: 13,
+                  outline: "none",
+                }}
+              />
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                icon={<Plus size={13} />}
+                loading={creatingAction}
+                disabled={!newActionText.trim()}
+                data-testid="create-action-btn"
+              >
+                添加行动
+              </Button>
+            </form>
+
+            {actionsLoading && actions.length === 0 ? (
+              <Spinner label="加载行动清单…" />
+            ) : actions.length === 0 ? (
+              <EmptyState
+                icon={<CheckSquare size={22} />}
+                title="还没有待执行的行动项"
+                description="在阅读单讲划选句子后点击「转行动」，或直接在上方输入一条本周要落地的动作。"
+              />
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {actions.map((item) => {
+                  const done = item.status === "done";
+                  return (
+                    <div
+                      key={item.id}
+                      data-testid={`action-item-${item.id}`}
+                      style={{
+                        padding: "12px 14px",
+                        borderRadius: 10,
+                        border: "1px solid var(--border)",
+                        background: done ? "var(--list)" : "var(--paper)",
+                        display: "flex",
+                        alignItems: "flex-start",
+                        justifyContent: "space-between",
+                        gap: 12,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleAction(item)}
+                        style={{
+                          display: "flex",
+                          alignItems: "flex-start",
+                          gap: 10,
+                          flex: 1,
+                          minWidth: 0,
+                          textAlign: "left",
+                        }}
+                      >
+                        <span style={{ color: done ? "var(--accent)" : "var(--muted)", marginTop: 2, flexShrink: 0 }}>
+                          {done ? <Check size={15} /> : <Square size={15} />}
+                        </span>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div
+                            style={{
+                              fontSize: 13.5,
+                              lineHeight: 1.55,
+                              color: done ? "var(--muted)" : "var(--ink)",
+                              textDecoration: done ? "line-through" : "none",
+                            }}
+                          >
+                            {item.text}
+                          </div>
+                          {(item.productTitle || item.lessonTitle) && (
+                            <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
+                              来自：{item.productTitle}
+                              {item.lessonTitle ? ` · ${item.lessonTitle}` : ""}
+                            </div>
+                          )}
+                        </div>
+                      </button>
+
+                      <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                        {item.lessonEnid && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            icon={<ExternalLink size={12} />}
+                            onClick={() =>
+                              navigate({
+                                view: "lesson",
+                                kind: item.lessonKind === "odob" ? "odob" : "course",
+                                enid: item.lessonEnid,
+                                productEnid: item.productEnid,
+                              })
+                            }
+                          >
+                            原讲
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => void handleDeleteAction(item.id)}
+                          aria-label="删除行动项"
+                        >
+                          <Trash2 size={13} />
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+      <>
       {/* 筛选栏：课程选择 + 4 色筛选 + 搜索 */}
       <div
         style={{
@@ -581,6 +828,8 @@ export function KnowledgeView() {
           </div>
         )}
       </div>
+      </>
+      )}
     </div>
   );
 }

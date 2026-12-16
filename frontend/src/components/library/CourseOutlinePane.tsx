@@ -8,6 +8,7 @@ import {
   Download,
   FileCheck,
   Highlighter,
+  Map as MapIcon,
   RefreshCw,
   Search,
   Video,
@@ -23,6 +24,7 @@ import {
 } from "../../api/client";
 import { resolveContentBackTarget, useAppStore } from "../../stores/app";
 import { EmptyState, Spinner } from "../common";
+import { CourseMapModal, type CourseMapLessonMeta } from "../hub/CourseMapModal";
 import { useReaderBridge } from "../reader/bridge";
 
 export const COURSE_PREFETCH_POLL_MS = 2500;
@@ -68,6 +70,24 @@ export function CourseOutlinePane({
   const [descending, setDescending] = useState(false);
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
+  const [mapOpen, setMapOpen] = useState(false);
+
+  const lessonLookup = useMemo<Record<string, CourseMapLessonMeta>>(() => {
+    const map: Record<string, CourseMapLessonMeta> = {};
+    if (detail) {
+      for (const ch of detail.chapters) {
+        for (const l of ch.lessons) {
+          map[l.enid] = {
+            title: l.title,
+            orderNum: l.orderNum,
+            duration: l.duration,
+            isRead: l.isRead,
+          };
+        }
+      }
+    }
+    return map;
+  }, [detail]);
 
   const load = useCallback(
     async (refresh = false) => {
@@ -295,6 +315,17 @@ export function CourseOutlinePane({
         </div>
         <button
           type="button"
+          title="大课导航图"
+          data-testid="outline-course-map-btn"
+          onClick={() => setMapOpen(true)}
+          className="sip-btn sip-btn--ghost sip-btn--sm"
+          style={{ padding: "0 7px", gap: 4 }}
+        >
+          <MapIcon size={13} />
+          <span>地图</span>
+        </button>
+        <button
+          type="button"
           title="刷新目录"
           data-testid="outline-refresh-btn"
           disabled={refreshing}
@@ -304,6 +335,26 @@ export function CourseOutlinePane({
           <RefreshCw size={13.5} style={refreshing ? { animation: "sip-spin 760ms linear infinite" } : undefined} />
         </button>
       </div>
+
+      <CourseMapModal
+        open={mapOpen}
+        onClose={() => setMapOpen(false)}
+        courseEnid={courseEnid}
+        courseTitle={detail?.product.title || "课程"}
+        lessonLookup={lessonLookup}
+        onGenerate={(enid, goal, refresh) => api.courseMap(enid, { goal, refresh })}
+        onJumpLesson={(lessonEnid) => {
+          const found = detail?.chapters.flatMap((c) => c.lessons).find((l) => l.enid === lessonEnid);
+          navigate({
+            view: "lesson",
+            kind: found?.kind || (courseKind === "odobGroup" ? "odob" : "course"),
+            enid: lessonEnid,
+            productEnid: courseEnid,
+            productKind: detail?.product.kind || courseKind,
+            fromCatalog,
+          });
+        }}
+      />
 
       {/* 本课搜索 + 正倒序 + 未读筛选 */}
       <div

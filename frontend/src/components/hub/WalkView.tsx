@@ -1,9 +1,37 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, ArrowRight, Copy, ExternalLink, Image as ImageIcon, Shuffle } from "lucide-react";
-import { api, type WalkFilter, type WalkItem } from "../../api/client";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Brain,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  Eye,
+  Headphones,
+  Image as ImageIcon,
+  Pause,
+  Play,
+  RefreshCw,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+} from "lucide-react";
+import {
+  api,
+  fmtDuration,
+  type Highlight,
+  type LessonKind,
+  type ReviewCard,
+  type ReviewDueResp,
+  type WalkFilter,
+  type WalkItem,
+} from "../../api/client";
 import { useAppStore } from "../../stores/app";
+import { usePlayerStore } from "../../stores/player";
 import { resolveReaderFontFamily } from "../../theme/tokens";
 import { Button, EmptyState, Spinner } from "../common";
+
+type WalkMode = "fsrs" | "random" | "radio";
 
 const FILTERS: { id: WalkFilter; label: string }[] = [
   { id: "all", label: "全部" },
@@ -12,18 +40,100 @@ const FILTERS: { id: WalkFilter; label: string }[] = [
   { id: "elite", label: "课程划重点" },
 ];
 
+const FSRS_RATINGS: { value: 1 | 2 | 3 | 4; label: string; key: "1" | "2" | "3" | "4" }[] = [
+  { value: 1, label: "忘了", key: "1" },
+  { value: 2, label: "模糊", key: "2" },
+  { value: 3, label: "记住", key: "3" },
+  { value: 4, label: "掌握", key: "4" },
+];
+
+function formatIntervalDays(days?: number): string {
+  if (typeof days !== "number" || Number.isNaN(days)) return "";
+  if (days < 1 / 24) {
+    const mins = Math.max(1, Math.round(days * 24 * 60));
+    return `${mins} 分钟后`;
+  }
+  if (days < 1) {
+    const hrs = Math.max(1, Math.round(days * 24));
+    return `${hrs} 小时后`;
+  }
+  const d = Math.round(days * 10) / 10;
+  return `${d} 天后`;
+}
+
 /**
- * 随机漫步（Sip「一页一遇」）：
- * 桌面居中 620px 纸感舞台，按空格键换一条，支持上一条回看、复制、做海报与回到原讲。
+ * 复习与漫步工作台：
+ * 顶栏三段切换：今日复习 (FSRS) | 随机漫步 | 金句电台。
  */
 export function WalkView() {
   const navigate = useAppStore((s) => s.navigate);
+  const route = useAppStore((s) => s.route);
   const settings = useAppStore((s) => s.settings);
   const openPoster = useAppStore((s) => s.openPoster);
   const commandOpen = useAppStore((s) => s.commandOpen);
   const posterDraft = useAppStore((s) => s.posterDraft);
   const toast = useAppStore((s) => s.toast);
 
+  const playerLesson = usePlayerStore((s) => s.lesson);
+  const playerPlaying = usePlayerStore((s) => s.playing);
+  const loadPlayerLesson = usePlayerStore((s) => s.loadLesson);
+  const togglePlayer = usePlayerStore((s) => s.toggle);
+
+  const [mode, setMode] = useState<WalkMode>(() =>
+    route.tab === "random" || route.tab === "radio" ? (route.tab as WalkMode) : "fsrs",
+  );
+
+  // ─── FSRS 今日复习状态 ───
+  const [dueData, setDueData] = useState<ReviewDueResp | null>(null);
+  const [fsrsLoading, setFsrsLoading] = useState(true);
+  const [flipped, setFlipped] = useState(false);
+  const [ratingBusy, setRatingBusy] = useState(false);
+
+  const loadFsrs = useCallback(async () => {
+    setFsrsLoading(true);
+    try {
+      const res = await api.reviewDue(30);
+      setDueData(res);
+      setFlipped(false);
+    } catch (e) {
+      toast((e as Error).message || "加载今日复习队列失败", "error");
+    } finally {
+      setFsrsLoading(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    if (mode === "fsrs") {
+      void loadFsrs();
+    }
+  }, [mode, loadFsrs]);
+
+  const activeCard: ReviewCard | null = dueData?.cards?.[0] ?? null;
+
+  const handleRate = async (rating: 1 | 2 | 3 | 4) => {
+    if (!activeCard || ratingBusy) return;
+    setRatingBusy(true);
+    try {
+      await api.rateReviewCard(activeCard.id, rating);
+      setDueData((prev) => {
+        if (!prev) return prev;
+        const rest = prev.cards.slice(1);
+        return {
+          ...prev,
+          dueCount: Math.max(0, prev.dueCount - 1),
+          reviewedToday: prev.reviewedToday + 1,
+          cards: rest,
+        };
+      });
+      setFlipped(false);
+    } catch (e) {
+      toast((e as Error).message || "提交复习评分失败", "error");
+    } finally {
+      setRatingBusy(false);
+    }
+  };
+
+  // ─── 随机漫步状态 ───
   const [filter, setFilter] = useState<WalkFilter>("all");
   const [history, setHistory] = useState<WalkItem[]>([]);
   const [cursor, setCursor] = useState(-1);
@@ -64,9 +174,11 @@ export function WalkView() {
   );
 
   useEffect(() => {
-    void drawNext(filter, true);
+    if (mode === "random") {
+      void drawNext(filter, true);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filter]);
+  }, [mode, filter]);
 
   const handleNext = useCallback(() => {
     if (loading) return;
@@ -81,8 +193,8 @@ export function WalkView() {
     if (cursor > 0) setCursor((c) => c - 1);
   }, [cursor]);
 
-  // 仅在漫步页且无输入焦点与遮罩弹窗时响应空格键换一条
   useEffect(() => {
+    if (mode !== "random") return;
     const onKey = (e: KeyboardEvent) => {
       if (commandOpen || posterDraft) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -97,7 +209,7 @@ export function WalkView() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [commandOpen, posterDraft, handleNext, handlePrev, cursor]);
+  }, [mode, commandOpen, posterDraft, handleNext, handlePrev, cursor]);
 
   const resolved = (() => {
     if (!current) return null;
@@ -136,6 +248,68 @@ export function WalkView() {
     return null;
   })();
 
+  // ─── 金句电台状态 ───
+  const [radioItems, setRadioItems] = useState<Highlight[]>([]);
+  const [radioLoading, setRadioLoading] = useState(false);
+  const [radioIdx, setRadioIdx] = useState(0);
+
+  const loadRadio = useCallback(async () => {
+    setRadioLoading(true);
+    try {
+      const res = await api.highlights({ limit: 120 });
+      const list = (res.list || []).filter(
+        (h) => h.lessonKind !== "ebook" && !h.lessonEnid.startsWith("ebook:"),
+      );
+      setRadioItems(list);
+      setRadioIdx(0);
+    } catch (e) {
+      toast((e as Error).message || "加载金句电台失败", "error");
+    } finally {
+      setRadioLoading(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    if (mode === "radio") {
+      void loadRadio();
+    }
+  }, [mode, loadRadio]);
+
+  const radioCurrent = radioItems[radioIdx] ?? null;
+
+  const playRadioHighlight = useCallback(
+    (h: Highlight) => {
+      const kind: LessonKind = h.lessonKind === "odob" ? "odob" : "course";
+      const startAt = Math.max(0, (h.audioTime > 0 ? h.audioTime : 0) - 2);
+      loadPlayerLesson(
+        {
+          enid: h.lessonEnid,
+          kind,
+          title: h.lessonTitle || "原讲音频",
+          productEnid: h.productEnid,
+          productTitle: h.productTitle,
+          author: h.author,
+          src: api.lessonMediaUrl(kind, h.lessonEnid),
+          duration: 0,
+          resumePosition: startAt,
+        },
+        { autoPlay: true, startAt },
+      );
+    },
+    [loadPlayerLesson],
+  );
+
+  const handleRadioStep = (delta: -1 | 1) => {
+    if (radioItems.length === 0) return;
+    const nextIdx = (radioIdx + delta + radioItems.length) % radioItems.length;
+    setRadioIdx(nextIdx);
+    playRadioHighlight(radioItems[nextIdx]);
+  };
+
+  const isCurrentRadioPlaying = Boolean(
+    radioCurrent && playerLesson?.enid === radioCurrent.lessonEnid && playerPlaying,
+  );
+
   const handleCopy = async () => {
     if (!resolved) return;
     const formatted = `“${resolved.text}” ——《${resolved.productTitle} · ${resolved.lessonTitle}》${resolved.author ? " " + resolved.author : ""}`;
@@ -147,76 +321,145 @@ export function WalkView() {
     }
   };
 
-  const handleJumpOrigin = () => {
-    if (!resolved) return;
-    if (resolved.lessonKind === "ebook" || resolved.lessonEnid.startsWith("ebook:")) {
-      navigate({
-        view: "ebookReader",
-        enid: resolved.productEnid,
-        fromWalk: true,
-      });
+  const jumpToLesson = (target: {
+    lessonKind?: string;
+    lessonEnid: string;
+    productEnid: string;
+    blockIndex?: number;
+    highlightId?: string;
+  }) => {
+    if (target.lessonKind === "ebook" || target.lessonEnid.startsWith("ebook:")) {
+      navigate({ view: "ebookReader", enid: target.productEnid, fromWalk: true });
       return;
     }
     navigate({
       view: "lesson",
-      kind: resolved.lessonKind,
-      enid: resolved.lessonEnid,
-      productEnid: resolved.productEnid,
+      kind: target.lessonKind === "odob" ? "odob" : "course",
+      enid: target.lessonEnid,
+      productEnid: target.productEnid,
       blockIndex:
-        typeof resolved.blockIndex === "number" && resolved.blockIndex >= 0
-          ? resolved.blockIndex
+        typeof target.blockIndex === "number" && target.blockIndex >= 0
+          ? target.blockIndex
           : undefined,
-      highlightId: resolved.highlightId,
+      highlightId: target.highlightId,
       fromWalk: true,
     });
   };
+
+  const fsrsDoneLabel = useMemo(() => {
+    if (!dueData) return "";
+    const total = dueData.reviewedToday + dueData.dueCount;
+    return `今日已完成 ${dueData.reviewedToday} / ${total}`;
+  }, [dueData]);
 
   return (
     <div style={{ flex: 1, minWidth: 0, height: "100%", display: "flex", flexDirection: "column", background: "var(--paper)" }}>
       {/* 48px 顶栏 */}
       <header className="sip-topbar wails-drag">
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Shuffle size={15} style={{ color: "var(--accent)" }} />
-          <h1 style={{ margin: 0, fontSize: 14.5, fontWeight: 600 }}>随机漫步</h1>
-          <span style={{ fontSize: 12, color: "var(--muted)" }}>一页一遇</span>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div
+            className="wails-no-drag"
+            style={{
+              display: "inline-flex",
+              gap: 3,
+              padding: 3,
+              borderRadius: 8,
+              background: "var(--list)",
+              border: "1px solid var(--border)",
+            }}
+          >
+            {(
+              [
+                { id: "fsrs", label: "今日复习 (FSRS)", icon: <Brain size={13} /> },
+                { id: "random", label: "随机漫步", icon: <Shuffle size={13} /> },
+                { id: "radio", label: "金句电台", icon: <Headphones size={13} /> },
+              ] as const
+            ).map((tab) => {
+              const active = mode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={`walk-tab-${tab.id}`}
+                  onClick={() => setMode(tab.id)}
+                  style={{
+                    height: 24,
+                    padding: "0 10px",
+                    borderRadius: 6,
+                    fontSize: 12,
+                    fontWeight: active ? 600 : 400,
+                    background: active ? "var(--paper)" : "transparent",
+                    color: active ? "var(--ink)" : "var(--muted)",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 5,
+                  }}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <div
-          style={{
-            display: "inline-flex",
-            gap: 3,
-            padding: 3,
-            borderRadius: 7,
-            background: "var(--list)",
-            border: "1px solid var(--border)",
-          }}
-        >
-          {FILTERS.map((f) => {
-            const active = filter === f.id;
-            return (
-              <button
-                key={f.id}
-                type="button"
-                data-testid={`walk-filter-${f.id}`}
-                onClick={() => setFilter(f.id)}
-                style={{
-                  height: 24,
-                  padding: "0 10px",
-                  borderRadius: 5,
-                  fontSize: 12,
-                  fontWeight: active ? 600 : 400,
-                  background: active ? "var(--paper)" : "transparent",
-                  color: active ? "var(--ink)" : "var(--muted)",
-                }}
-              >
-                {f.label}
-              </button>
-            );
-          })}
+        <div className="wails-no-drag" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {mode === "fsrs" && dueData && (
+            <>
+              <span style={{ fontSize: 12, color: "var(--muted)" }} data-testid="fsrs-progress-label">
+                {fsrsDoneLabel}
+              </span>
+              <Button variant="ghost" size="sm" icon={<RefreshCw size={12} />} onClick={() => void loadFsrs()}>
+                刷新队列
+              </Button>
+            </>
+          )}
+
+          {mode === "random" && (
+            <div
+              style={{
+                display: "inline-flex",
+                gap: 3,
+                padding: 3,
+                borderRadius: 7,
+                background: "var(--list)",
+                border: "1px solid var(--border)",
+              }}
+            >
+              {FILTERS.map((f) => {
+                const active = filter === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    data-testid={`walk-filter-${f.id}`}
+                    onClick={() => setFilter(f.id)}
+                    style={{
+                      height: 24,
+                      padding: "0 10px",
+                      borderRadius: 5,
+                      fontSize: 12,
+                      fontWeight: active ? 600 : 400,
+                      background: active ? "var(--paper)" : "transparent",
+                      color: active ? "var(--ink)" : "var(--muted)",
+                    }}
+                  >
+                    {f.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {mode === "radio" && (
+            <span style={{ fontSize: 12, color: "var(--muted)" }}>
+              共 {radioItems.length} 条可播金句
+            </span>
+          )}
         </div>
       </header>
 
-      {/* 居中 620px 漫步画布 */}
+      {/* 主舞台 */}
       <div
         style={{
           flex: 1,
@@ -225,132 +468,370 @@ export function WalkView() {
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          padding: "36px 28px",
+          padding: "32px 28px",
         }}
       >
-        {loading && !resolved ? (
-          <Spinner label="正在翻阅你的知识库…" />
-        ) : !resolved ? (
-          <EmptyState
-            title="还没有可漫步的片段"
-            description="在阅读单讲时划几句触动你的话，或先打开几讲缓存课程划重点，再来这里偶遇它们。"
-            action={
-              <Button variant="primary" onClick={() => navigate({ view: "library", category: "bauhinia" })}>
-                去书房读一讲
-              </Button>
-            }
-          />
-        ) : (
-          <article
-            data-testid="walk-card"
-            style={{
-              width: "100%",
-              maxWidth: 620,
-              flexShrink: 0,
-              display: "flex",
-              flexDirection: "column",
-              gap: 20,
-              animation: "sip-fade-in 160ms ease-out",
-            }}
-          >
-            <div style={{ fontSize: 13, fontWeight: 600, color: "var(--accent)" }}>{resolved.badge}</div>
-
-            <div
+        {/* ─── 模式 1：今日复习 (FSRS) ─── */}
+        {mode === "fsrs" &&
+          (fsrsLoading && !dueData ? (
+            <Spinner label="正在计算今日遗忘曲线复习队列…" />
+          ) : !activeCard ? (
+            <EmptyState
+              icon={<CheckCircle2 size={24} />}
+              title={dueData && dueData.reviewedToday > 0 ? "今日复习已全部清空" : "暂无待复习卡片"}
+              description={
+                dueData && dueData.reviewedToday > 0
+                  ? `今天已完成 ${dueData.reviewedToday} 张知识卡复盘，FSRS 算法已自动排好下一次间隔。`
+                  : "在阅读时划重点，或在「考考我」费曼检验中点击加入复习，卡片会自动进入这里。"
+              }
+              action={
+                <Button variant="primary" onClick={() => setMode("random")}>
+                  切到随机漫步看看
+                </Button>
+              }
+            />
+          ) : (
+            <article
+              data-testid="fsrs-review-card"
               style={{
-                fontFamily: resolveReaderFontFamily(settings.readerFont),
-                fontSize: 23,
-                lineHeight: 1.85,
-                color: "var(--ink)",
-                letterSpacing: "0.01em",
-                whiteSpace: "pre-wrap",
+                width: "100%",
+                maxWidth: 640,
+                padding: "24px 26px",
+                borderRadius: 12,
+                border: "1px solid var(--border)",
+                background: "var(--list)",
+                display: "flex",
+                flexDirection: "column",
+                gap: 18,
               }}
             >
-              {resolved.text}
-            </div>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: "var(--accent)" }}>
+                  {activeCard.sourceType === "feynman" ? "费曼问答卡" : "划线复习卡"} · 待复习 {dueData?.dueCount ?? 0} 张
+                </span>
+                <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                  已复习 {activeCard.reps} 次
+                </span>
+              </div>
 
-            {resolved.note && (
               <div
                 style={{
-                  padding: "13px 16px",
-                  borderRadius: 10,
-                  background: "var(--list)",
-                  border: "1px solid var(--border)",
-                  fontSize: 14,
-                  lineHeight: 1.7,
+                  fontFamily: resolveReaderFontFamily(settings.readerFont),
+                  fontSize: 20,
+                  lineHeight: 1.75,
                   color: "var(--ink)",
                 }}
               >
-                <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 4 }}>我的想法</div>
-                {resolved.note}
+                {activeCard.front}
               </div>
-            )}
 
-            <div style={{ display: "flex", flexDirection: "column", gap: 3, marginTop: 4 }}>
-              <div style={{ fontSize: 13.5, fontWeight: 500, color: "var(--accent)" }}>
-                《{resolved.productTitle}》 · {resolved.lessonTitle}
-              </div>
-              {resolved.author && <div style={{ fontSize: 12.5, color: "var(--muted)" }}>{resolved.author}</div>}
-            </div>
+              {flipped ? (
+                <div
+                  data-testid="fsrs-card-back"
+                  style={{
+                    padding: "14px 16px",
+                    borderRadius: 10,
+                    border: "1px solid var(--border)",
+                    background: "var(--paper)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--muted)" }}>
+                    笔记 / 参考答案
+                  </div>
+                  <div style={{ fontSize: 14, lineHeight: 1.7, color: "var(--ink)", whiteSpace: "pre-wrap" }}>
+                    {activeCard.back || "（暂无补充笔记，可点击下方回到原讲回顾上下文）"}
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, paddingTop: 6, borderTop: "1px solid var(--border)", fontSize: 12, color: "var(--muted)" }}>
+                    <span>
+                      {activeCard.productTitle}
+                      {activeCard.lessonTitle ? ` · ${activeCard.lessonTitle}` : ""}
+                    </span>
+                    {activeCard.lessonEnid && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={<ExternalLink size={12} />}
+                        onClick={() =>
+                          jumpToLesson({
+                            lessonKind: activeCard.lessonKind,
+                            lessonEnid: activeCard.lessonEnid,
+                            productEnid: activeCard.productEnid,
+                            blockIndex: activeCard.blockIndex,
+                          })
+                        }
+                      >
+                        回原讲
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <Button
+                    variant="primary"
+                    size="md"
+                    icon={<Eye size={13.5} />}
+                    onClick={() => setFlipped(true)}
+                    data-testid="fsrs-flip-btn"
+                  >
+                    显示笔记与答案
+                  </Button>
+                </div>
+              )}
 
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", paddingTop: 4 }}>
-              <Button variant="secondary" icon={<ExternalLink size={13} />} onClick={handleJumpOrigin}>
-                回到原讲
-              </Button>
-              <Button variant="ghost" icon={<Copy size={13} />} onClick={() => void handleCopy()}>
-                带出处复制
-              </Button>
-              <Button
-                variant="ghost"
-                icon={<ImageIcon size={13} />}
-                onClick={() =>
-                  openPoster({
-                    quote: resolved.text,
-                    productTitle: resolved.productTitle,
-                    lessonTitle: resolved.lessonTitle,
-                    author: resolved.author,
-                    note: resolved.note,
-                  })
-                }
+              {flipped && (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 8 }}>
+                  {FSRS_RATINGS.map((r) => {
+                    const preview = formatIntervalDays(activeCard.intervalPreviews?.[r.key]);
+                    return (
+                      <button
+                        key={r.value}
+                        type="button"
+                        disabled={ratingBusy}
+                        data-testid={`fsrs-rate-${r.value}`}
+                        onClick={() => void handleRate(r.value)}
+                        style={{
+                          padding: "10px 8px",
+                          borderRadius: 9,
+                          border: "1px solid var(--border)",
+                          background: r.value === 3 ? "var(--btn-bg)" : "var(--paper)",
+                          color: r.value === 3 ? "var(--btn-fg)" : "var(--ink)",
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "center",
+                          gap: 3,
+                        }}
+                      >
+                        <span style={{ fontSize: 13, fontWeight: 600 }}>{r.label}</span>
+                        {preview && (
+                          <span style={{ fontSize: 11, opacity: 0.78 }}>{preview}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </article>
+          ))}
+
+        {/* ─── 模式 2：随机漫步 ─── */}
+        {mode === "random" &&
+          (loading && !resolved ? (
+            <Spinner label="正在翻阅你的知识库…" />
+          ) : !resolved ? (
+            <EmptyState
+              title="还没有可漫步的片段"
+              description="在阅读单讲时划几句触动你的话，或先打开几讲缓存课程划重点，再来这里偶遇它们。"
+              action={
+                <Button variant="primary" onClick={() => navigate({ view: "library", category: "bauhinia" })}>
+                  去书房读一讲
+                </Button>
+              }
+            />
+          ) : (
+            <article
+              data-testid="walk-card"
+              style={{
+                width: "100%",
+                maxWidth: 620,
+                flexShrink: 0,
+                display: "flex",
+                flexDirection: "column",
+                gap: 20,
+                animation: "sip-fade-in 160ms ease-out",
+              }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 600, color: "var(--accent)" }}>{resolved.badge}</div>
+
+              <div
+                style={{
+                  fontFamily: resolveReaderFontFamily(settings.readerFont),
+                  fontSize: 22,
+                  lineHeight: 1.85,
+                  color: "var(--ink)",
+                  letterSpacing: "0.01em",
+                }}
               >
-                做金句海报
-              </Button>
-            </div>
-          </article>
-        )}
-      </div>
+                “{resolved.text}”
+              </div>
 
-      {/* 固定底栏：上一条 / 换一条（空格） */}
-      <footer
-        style={{
-          height: 54,
-          borderTop: "1px solid var(--border)",
-          background: "var(--list)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          gap: 12,
-          padding: "0 20px",
-          flexShrink: 0,
-        }}
-      >
-        <Button variant="secondary" disabled={cursor <= 0} icon={<ArrowLeft size={13.5} />} onClick={handlePrev}>
-          上一条
-        </Button>
-        <Button
-          variant="primary"
-          data-testid="walk-next-btn"
-          loading={loading}
-          icon={<Shuffle size={13.5} />}
-          onClick={handleNext}
-        >
-          换一条（空格）
-        </Button>
-        {history.length > 0 && (
-          <span style={{ fontSize: 12, color: "var(--muted)", marginLeft: 4 }}>
-            {cursor + 1} / {history.length}
-          </span>
-        )}
-      </footer>
+              {resolved.note && (
+                <div
+                  style={{
+                    padding: "12px 14px",
+                    borderRadius: 10,
+                    background: "var(--list)",
+                    border: "1px solid var(--border)",
+                    fontSize: 13.5,
+                    lineHeight: 1.65,
+                    color: "var(--ink)",
+                  }}
+                >
+                  <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 4 }}>我的想法</div>
+                  {resolved.note}
+                </div>
+              )}
+
+              <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.6 }}>
+                —— 《{resolved.productTitle}》 · {resolved.lessonTitle}
+                {resolved.author ? ` · ${resolved.author}` : ""}
+              </div>
+
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: 10,
+                  paddingTop: 12,
+                  borderTop: "1px solid var(--border)",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <Button variant="secondary" size="md" disabled={cursor <= 0} icon={<ArrowLeft size={13} />} onClick={handlePrev}>
+                    上一条
+                  </Button>
+                  <Button variant="primary" size="md" loading={loading} icon={<ArrowRight size={13} />} onClick={handleNext}>
+                    换一条（空格）
+                  </Button>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <Button variant="ghost" size="sm" icon={<Copy size={13} />} onClick={() => void handleCopy()}>
+                    复制
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon={<ImageIcon size={13} />}
+                    onClick={() =>
+                      openPoster({
+                        quote: resolved.text,
+                        note: resolved.note,
+                        productTitle: resolved.productTitle,
+                        lessonTitle: resolved.lessonTitle,
+                        author: resolved.author,
+                      })
+                    }
+                  >
+                    做海报
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={<ExternalLink size={13} />}
+                    onClick={() => jumpToLesson(resolved)}
+                  >
+                    回原讲
+                  </Button>
+                </div>
+              </div>
+            </article>
+          ))}
+
+        {/* ─── 模式 3：金句电台 ─── */}
+        {mode === "radio" &&
+          (radioLoading ? (
+            <Spinner label="正在调频你的金句电台…" />
+          ) : !radioCurrent ? (
+            <EmptyState
+              icon={<Headphones size={24} />}
+              title="金句电台尚无节目"
+              description="在课程或听书单讲中划出你喜欢的句子（收听时划线会自动记录原声时间点），就能在这里连续回听。"
+            />
+          ) : (
+            <article
+              data-testid="quote-radio-card"
+              style={{
+                width: "100%",
+                maxWidth: 620,
+                padding: "24px 26px",
+                borderRadius: 12,
+                border: "1px solid var(--border)",
+                background: "var(--list)",
+                display: "flex",
+                flexDirection: "column",
+                gap: 18,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, color: "var(--muted)" }}>
+                <span style={{ color: "var(--accent)", fontWeight: 600 }}>
+                  金句电台 · 第 {radioIdx + 1} / {radioItems.length} 首
+                </span>
+                {radioCurrent.audioTime >= 0 && (
+                  <span>原声定位 {fmtDuration(Math.max(0, radioCurrent.audioTime - 2))}</span>
+                )}
+              </div>
+
+              <div
+                style={{
+                  fontFamily: resolveReaderFontFamily(settings.readerFont),
+                  fontSize: 20,
+                  lineHeight: 1.8,
+                  color: "var(--ink)",
+                }}
+              >
+                “{radioCurrent.text}”
+              </div>
+
+              {radioCurrent.note && (
+                <div style={{ fontSize: 13, color: "var(--muted)", lineHeight: 1.6 }}>
+                  想法：{radioCurrent.note}
+                </div>
+              )}
+
+              <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
+                《{radioCurrent.productTitle}》 · {radioCurrent.lessonTitle}
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <Button variant="secondary" size="sm" icon={<SkipBack size={13} />} onClick={() => handleRadioStep(-1)}>
+                    上一条
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={isCurrentRadioPlaying ? <Pause size={13} /> : <Play size={13} />}
+                    onClick={() => {
+                      if (playerLesson?.enid === radioCurrent.lessonEnid) {
+                        togglePlayer();
+                      } else {
+                        playRadioHighlight(radioCurrent);
+                      }
+                    }}
+                  >
+                    {isCurrentRadioPlaying ? "暂停播报" : "播放原声"}
+                  </Button>
+                  <Button variant="secondary" size="sm" icon={<SkipForward size={13} />} onClick={() => handleRadioStep(1)}>
+                    下一条
+                  </Button>
+                </div>
+
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<ExternalLink size={13} />}
+                  onClick={() =>
+                    jumpToLesson({
+                      lessonKind: radioCurrent.lessonKind,
+                      lessonEnid: radioCurrent.lessonEnid,
+                      productEnid: radioCurrent.productEnid,
+                      blockIndex: radioCurrent.blockIndex,
+                      highlightId: radioCurrent.id,
+                    })
+                  }
+                >
+                  回原讲
+                </Button>
+              </div>
+            </article>
+          ))}
+      </div>
     </div>
   );
 }

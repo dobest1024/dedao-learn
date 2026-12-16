@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BarChart3, BookOpen, Clock, Flame, GraduationCap, Headphones, Highlighter, RefreshCw } from "lucide-react";
-import { api, imgUrl, type Stats } from "../../api/client";
+import { api, imgUrl, type Stats, type WeeklyDigestData } from "../../api/client";
 import { buildContentRoute, useAppStore } from "../../stores/app";
 import { Button, EmptyState, Spinner } from "../common";
+import { WeeklyDigestCard } from "./WeeklyDigestCard";
 
 function formatSpan(seconds: number): string {
   const s = Math.max(0, Math.round(seconds || 0));
@@ -131,8 +132,25 @@ export function StatsView() {
 
   const [stats, setStats] = useState<Stats | null>(null);
   const [loading, setLoading] = useState(true);
+  const [digest, setDigest] = useState<WeeklyDigestData | null>(null);
+  const [digestLoading, setDigestLoading] = useState(false);
   const [selectedDay, setSelectedDay] = useState<{ date: string; seconds: number } | null>(null);
   const [brokenCovers, setBrokenCovers] = useState<Record<string, boolean>>({});
+
+  const loadDigest = useCallback(
+    async (refresh = false) => {
+      setDigestLoading(true);
+      try {
+        const res = await api.weeklyDigest(refresh);
+        setDigest(res);
+      } catch {
+        // 周度复盘失败不阻断统计页主视图
+      } finally {
+        setDigestLoading(false);
+      }
+    },
+    [],
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -148,7 +166,8 @@ export function StatsView() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+    void loadDigest(false);
+  }, [load, loadDigest]);
 
   // 计算活跃峰值 3 小时窗口起点
   const peakHour = useMemo(() => {
@@ -277,6 +296,25 @@ export function StatsView() {
                 ))}
               </div>
             </section>
+
+            {/* 每周认知复盘卡片 */}
+            <WeeklyDigestCard
+              digest={digest}
+              loading={digestLoading}
+              onRefresh={async () => {
+                const res = await api.weeklyDigest(true);
+                setDigest(res);
+                return res;
+              }}
+              onOpenCourse={(c) =>
+                navigate(
+                  buildContentRoute({
+                    enid: c.enid,
+                    kind: (c.kind as "course" | "odob" | "odobGroup" | "ebook" | undefined) || "course",
+                  }),
+                )
+              }
+            />
 
             {/* 52 周学习热力图 */}
             <section
