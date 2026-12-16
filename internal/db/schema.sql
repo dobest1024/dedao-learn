@@ -104,6 +104,19 @@ CREATE TABLE IF NOT EXISTS ai_cache (
     created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS ai_cards (
+    target_key TEXT PRIMARY KEY,
+    target_kind TEXT NOT NULL DEFAULT 'course',
+    target_id TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    source_title TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL DEFAULT '',
+    model_label TEXT NOT NULL DEFAULT '',
+    is_fallback INTEGER NOT NULL DEFAULT 0,
+    slides_json TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS ebook_chunks (
     enid TEXT NOT NULL,
     chapter_id TEXT NOT NULL,

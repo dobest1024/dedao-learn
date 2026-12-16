@@ -157,6 +157,9 @@ func (s *Server) Downloader() *cache.Downloader { return s.downloader }
 // DB 暴露底层数据库实例。
 func (s *Server) DB() *db.DB { return s.db }
 
+// AIService 暴露 AI 路由与本机 Agent 服务（便于测试注入）。
+func (s *Server) AIService() *ai.Service { return s.aiSvc }
+
 // ServeHTTP 实现 http.Handler。
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handler.ServeHTTP(w, r)
@@ -217,8 +220,7 @@ func (s *Server) buildMux() http.Handler {
 	// 设置与 AI
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
-	mux.HandleFunc("POST /api/ai/chat", s.handleAIChat)
-	mux.HandleFunc("POST /api/ai/guide", s.handleAIGuide)
+	s.registerAIRoutes(mux)
 
 	// 海报与文件定位
 	mux.HandleFunc("POST /api/posters", s.handleSavePoster)
@@ -319,6 +321,10 @@ func validLessonKind(k string) bool {
 	return k == "course" || k == "odob"
 }
 
+func validHighlightKind(k string) bool {
+	return k == "course" || k == "odob" || k == "ebook"
+}
+
 func validCourseKind(k string) bool {
 	return k == "course" || k == "odob" || k == "odobGroup"
 }
@@ -329,15 +335,14 @@ func validCategory(c string) bool {
 
 // ───────────────────────── 应用与认证 ─────────────────────────
 
-func (s *Server) handleAppInfo(w http.ResponseWriter, _ *http.Request) {
-	aiCfg := s.loadAIConfig()
+func (s *Server) handleAppInfo(w http.ResponseWriter, r *http.Request) {
 	loggedIn := s.backend != nil && s.backend.LoggedIn()
 	writeOK(w, map[string]any{
 		"version":      s.cfg.Version,
 		"dataDir":      s.cfg.DataDir,
 		"loggedIn":     loggedIn,
 		"ffmpeg":       s.downloader.HasFFmpeg(),
-		"aiConfigured": aiCfg.Configured(),
+		"aiConfigured": s.isAIConfigured(r.Context()),
 	})
 }
 
@@ -1284,7 +1289,7 @@ func (s *Server) handleCreateHighlight(w http.ResponseWriter, r *http.Request) {
 	if req.LessonKind == "" {
 		req.LessonKind = "course"
 	}
-	if !validLessonKind(req.LessonKind) {
+	if !validHighlightKind(req.LessonKind) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "无效的 lessonKind")
 		return
 	}
@@ -1295,7 +1300,14 @@ func (s *Server) handleCreateHighlight(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "不支持的划线颜色")
 		return
 	}
-	if req.StartOffset < 0 || req.EndOffset < req.StartOffset {
+	if req.BlockIndex < 0 {
+		if req.StartOffset < 0 {
+			req.StartOffset = 0
+		}
+		if req.EndOffset < req.StartOffset {
+			req.EndOffset = req.StartOffset
+		}
+	} else if req.StartOffset < 0 || req.EndOffset < req.StartOffset {
 		writeErr(w, http.StatusBadRequest, "bad_request", "无效的划线字符偏移")
 		return
 	}
@@ -1555,6 +1567,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		s.syncLegacyAISettingsToRouting(cur.AI.BaseURL, cur.AI.Model, req.AI.APIKey)
 	}
 	cur.AI.HasKey = curKey != ""
 	raw, _ := json.Marshal(cur)
@@ -1637,62 +1650,6 @@ func prepareSSE(w http.ResponseWriter) http.Flusher {
 		fl.Flush()
 	}
 	return fl
-}
-
-func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		LessonKind string       `json:"lessonKind"`
-		LessonEnid string       `json:"lessonEnid"`
-		Question   string       `json:"question"`
-		Selection  string       `json:"selection"`
-		History    []ai.Message `json:"history"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "bad_request", "无效的 AI 对话请求")
-		return
-	}
-	fl := prepareSSE(w)
-	cfg := s.loadAIConfig()
-	lc := s.loadLessonAIContext(req.LessonKind, req.LessonEnid)
-	err := s.aiSvc.StreamChat(r.Context(), cfg, ai.ChatRequest{
-		Lesson:    lc,
-		Question:  req.Question,
-		Selection: req.Selection,
-		History:   req.History,
-	}, func(delta string) error {
-		return writeSSEEvent(w, fl, map[string]any{"delta": delta})
-	})
-	if err != nil {
-		_ = writeSSEEvent(w, fl, map[string]any{"error": err.Error()})
-		return
-	}
-	_ = writeSSEEvent(w, fl, map[string]any{"done": true})
-}
-
-func (s *Server) handleAIGuide(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		LessonKind string `json:"lessonKind"`
-		LessonEnid string `json:"lessonEnid"`
-		Refresh    bool   `json:"refresh"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "bad_request", "无效的 AI 导读请求")
-		return
-	}
-	fl := prepareSSE(w)
-	cfg := s.loadAIConfig()
-	lc := s.loadLessonAIContext(req.LessonKind, req.LessonEnid)
-	err := s.aiSvc.StreamGuide(r.Context(), cfg, ai.GuideRequest{
-		Lesson:  lc,
-		Refresh: req.Refresh,
-	}, func(delta string) error {
-		return writeSSEEvent(w, fl, map[string]any{"delta": delta})
-	})
-	if err != nil {
-		_ = writeSSEEvent(w, fl, map[string]any{"error": err.Error()})
-		return
-	}
-	_ = writeSSEEvent(w, fl, map[string]any{"done": true})
 }
 
 // ───────────────────────── 海报与文件定位 ─────────────────────────

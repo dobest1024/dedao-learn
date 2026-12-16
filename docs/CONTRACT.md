@@ -146,10 +146,19 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 - `POST /api/study/pulse` `{productEnid, lessonEnid, modality:"read"|"listen"|"ebook", seconds}` → `{}`
 - `GET /api/stats` → `{totalSeconds, todaySeconds, streakDays, activeDays, lessonsRead, highlightCount, days:[{date:"YYYY-MM-DD", seconds}](近 364 天), hours:[24 个 seconds], modalities:{read, listen, ebook}, topProducts:[{enid, title, cover, seconds}]}`
 
-**设置与 AI**
-- `GET /api/settings` → `{theme, colorMode, readerFont, readerFontSize, readerLineHeight, readerWidth, ai:{baseUrl, model, hasKey}}`；`PUT /api/settings` 同结构，`ai.apiKey` 可写（读时永不返回）
-- `POST /api/ai/chat` `{lessonKind, lessonEnid, question, selection?, history:[{role, content}]}` → SSE：`data: {"delta":"..."}` …… `data: {"done":true}` / `data: {"error":"..."}`（OpenAI 兼容 `/chat/completions` stream）
-- `POST /api/ai/guide` `{lessonKind, lessonEnid, refresh?}` → SSE 同上（结果缓存，缓存命中一次性返回）
+**设置、本机 AI Agent、多模型路由与知识卡片**
+- `GET /api/settings` → `{theme, colorMode, readerFont, readerFontSize, readerLineHeight, readerWidth, ai:{baseUrl, model, hasKey}}`；`PUT /api/settings` 同结构，`ai.apiKey` 可写（读时永不返回，且与多模型路由表双向同步）
+- `GET /api/ai/agents` & `POST /api/ai/agents/scan` → `{concurrency, active, queued, agents:[{id, kind, name, binary, version, loginStatus:"ready"|"needsLogin"|"unknown", models:[{id,name}], defaultModel}]}`（直接 `exec.CommandContext` 启动，隔离空临时目录 `/tmp/dedao-sip-agent`，零工具只读，`agy` 注入 `AGY_CLI_DISABLE_AUTO_UPDATE=1`，钥匙串探测绝不带 `-w`）
+- `POST /api/ai/agents/{kind}/models` → `{models:[{id,name}]}`
+- `POST /api/ai/pool/reset` → 同 `GET /api/ai/agents`（立即取消运行中与排队中 CLI 任务并释放并发锁）
+- `GET /api/ai/providers` → `{defaultProvider, defaultModel, cliConcurrency, scenarios:{chatProvider,chatModel,guideProvider,guideModel,cardsProvider,cardsModel}, providers:[{id,name,protocol,isLocal,freeNoKey,baseUrl,defaultBaseUrl,model,savedModels,hasKey,ready}]}`（内置 15 项预设含 `ollama`、`lmstudio`、`anthropic` 原生 `/v1/messages` 及主流 OpenAI 兼容服务；永不回显 `apiKey`）
+- `PUT /api/ai/providers` `{defaultProvider?, defaultModel?, cliConcurrency?, scenarios?, providerUpdate?:{id,baseUrl?,model?,apiKey?,clearKey?,savedModels?}}` → 返回最新 `GET /api/ai/providers`
+- `POST /api/ai/providers/{id}/models` `{baseUrl?, apiKey?}` → `{models:string[]}`
+- `POST /api/ai/test` `{providerId, model?, baseUrl?, apiKey?}` → `{ok:bool, reply:string, latencyMs:int, model?:string}`
+- `POST /api/ai/chat` `{lessonKind?, lessonEnid?, targetKind?:"course"|"odob"|"ebook", chapterId?, title?, contextText?, providerId?, model?, question, selection?, history:[{role, content}]}` → SSE：`data: {"delta":"..."}` …… `data: {"done":true}` / `data: {"error":"..."}`
+- `POST /api/ai/guide` `{lessonKind?, lessonEnid?, targetKind?:"course"|"odob"|"ebook", chapterId?, title?, contextText?, providerId?, model?, refresh?}` → SSE 同上（结果缓存，缓存命中一次性返回）
+- `GET /api/ai/cards?targetKind=course|odob|ebook&targetId=...` → `{cached:bool, deck:CardDeck|null}`
+- `POST /api/ai/cards` `{targetKind, targetId, title, sourceTitle, author?, contextText?, refresh?, providerId?, model?}` → `CardDeck = {targetKey, title, sourceTitle, author, modelLabel, isFallback, updatedAt, slides:[{kind:"cover"|"point"|"summary", kicker, title, subtitle, bullets:string[], quote, timestamp}]}`（落盘 SQLite `ai_cards` 表；未配置可用 AI 时返回 `isFallback:true` 本地结构提炼卡，配置 AI 后自动重生成自愈覆盖）
 
 **海报**
 - `POST /api/posters` `{dataUri, name?}` → `{path}`；`POST /api/posters/clipboard` `{dataUri}` → `{}`（macOS `osascript` 写剪贴板，前端 Clipboard API 失败时兜底）；`POST /api/reveal` `{path}`（只允许数据目录内路径，`open -R`）
