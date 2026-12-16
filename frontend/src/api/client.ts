@@ -4,6 +4,26 @@
  * `?mock=1` 时由 ./mock.ts 在前端内存里应答（便于离线开发与演示）。
  */
 
+import type {
+  AiImageArtifact,
+  AiImageConfig,
+  AiImageConfigUpdate,
+  AiImageGenerateReq,
+  AiVideoConfig,
+  AiVideoGenerateReq,
+  AiVideoJob,
+} from "../components/companion/mediaGenTypes";
+
+export type {
+  AiImageArtifact,
+  AiImageConfig,
+  AiImageConfigUpdate,
+  AiImageGenerateReq,
+  AiVideoConfig,
+  AiVideoGenerateReq,
+  AiVideoJob,
+};
+
 // ───────────────────────── 类型 ─────────────────────────
 
 export type Category = "bauhinia" | "odob" | "ebook";
@@ -1144,6 +1164,23 @@ export const api = {
     onDelta: (d: string, full: string) => void,
     signal?: AbortSignal,
   ) => streamSSE("/api/ai/guide", body, onDelta, signal),
+
+  // AI 对话生图与视觉图解
+  aiImageConfig: () => get<AiImageConfig>("/api/ai/image/config"),
+  saveAiImageConfig: (body: AiImageConfigUpdate) => put<AiImageConfig>("/api/ai/image/config", body),
+  generateAiImage: (body: AiImageGenerateReq) => post<AiImageArtifact>("/api/ai/image/generate", body),
+  aiImageList: (targetKey?: string) =>
+    get<{ list: AiImageArtifact[] }>(`/api/ai/image/list${qs({ targetKey })}`),
+
+  // AI 讲解视频生成
+  aiVideoConfig: () => get<AiVideoConfig>("/api/ai/video/config"),
+  saveAiVideoConfig: (body: Partial<AiVideoConfig>) => put<AiVideoConfig>("/api/ai/video/config", body),
+  generateAiVideo: (body: AiVideoGenerateReq) =>
+    post<{ jobId: string; status: string; job?: AiVideoJob }>("/api/ai/video/generate", body),
+  aiVideoJob: (id: string) => get<AiVideoJob>(`/api/ai/video/jobs/${enc(id)}`),
+  aiVideoList: (targetKey?: string) =>
+    get<{ list: AiVideoJob[] }>(`/api/ai/video/list${qs({ targetKey })}`),
+  deleteAiVideoJob: (id: string) => del<{ deleted?: boolean }>(`/api/ai/video/jobs/${enc(id)}`),
 };
 
 export type Api = typeof api;

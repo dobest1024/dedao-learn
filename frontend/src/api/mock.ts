@@ -5,8 +5,12 @@
 import type {
   Account,
   AiAgentInfo,
+  AiImageArtifact,
+  AiImageConfig,
   AiProviderItem,
   AiProvidersResp,
+  AiVideoConfig,
+  AiVideoJob,
   Block,
   CardDeck,
   CardSlide,
@@ -1097,6 +1101,48 @@ let mockAiConfig: AiProvidersResp = {
 
 const mockCardDecks = new Map<string, CardDeck>();
 
+let mockImageConfig: AiImageConfig = {
+  provider: "auto",
+  model: "",
+  aspectRatio: "1:1",
+  customBaseUrl: "",
+  hasCustomKey: false,
+  hasSeedreamKey: false,
+  hasKey: false,
+  providers: [
+    { id: "seedream", name: "火山方舟 · Seedream", hasKey: false, ready: false },
+    { id: "custom", name: "自定义生图 API", hasKey: false, ready: false },
+    { id: "codex_cli", name: "本机 Codex CLI", hasKey: false, ready: true },
+    { id: "gemini", name: "Google Gemini", hasKey: false, ready: false },
+    { id: "openai", name: "OpenAI", hasKey: false, ready: false },
+    { id: "siliconflow", name: "硅基流动", hasKey: false, ready: false },
+  ],
+};
+const mockImages: AiImageArtifact[] = [];
+
+let mockVideoConfig: AiVideoConfig = {
+  modelProvider: "follow_chat",
+  model: "",
+  aspectRatio: "9:16",
+  durationSec: 45,
+  resolution: "720p",
+  fps: 24,
+  enableTts: true,
+  showSubtitles: true,
+  bilingualSubtitles: false,
+  secondLang: "en",
+  ttsVoice: "system",
+  strategy: "auto",
+};
+const mockVideoJobs = new Map<string, { job: AiVideoJob; polls: number }>();
+
+function makeMockDiagramDataUri(title: string, prompt: string, ratio: string): string {
+  const safeTitle = (title || "概念图解").slice(0, 18).replace(/[<>&"]/g, "");
+  const safePrompt = (prompt || "核心逻辑脉络拆解").slice(0, 26).replace(/[<>&"]/g, "");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="450" viewBox="0 0 600 450"><rect width="600" height="450" fill="#F7F5F0"/><rect x="24" y="24" width="552" height="402" rx="14" fill="#FFFFFF" stroke="#E4DDD3"/><text x="48" y="76" font-family="sans-serif" font-size="22" font-weight="600" fill="#1C1917">${safeTitle}</text><text x="48" y="106" font-family="sans-serif" font-size="13" fill="#78716C">${safePrompt} · ${ratio}</text><rect x="48" y="138" width="150" height="190" rx="10" fill="#F5F2EC" stroke="#E4DDD3"/><text x="123" y="180" font-family="sans-serif" font-size="15" font-weight="600" fill="#B45309" text-anchor="middle">核心论点</text><rect x="225" y="138" width="150" height="190" rx="10" fill="#F5F2EC" stroke="#E4DDD3"/><text x="300" y="180" font-family="sans-serif" font-size="15" font-weight="600" fill="#1C1917" text-anchor="middle">因果拆解</text><rect x="402" y="138" width="150" height="190" rx="10" fill="#F5F2EC" stroke="#E4DDD3"/><text x="477" y="180" font-family="sans-serif" font-size="15" font-weight="600" fill="#1C1917" text-anchor="middle">行动建议</text></svg>`;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
+
 function buildMockSlides(title: string, sourceTitle: string, author?: string): CardSlide[] {
   return [
     {
@@ -1817,6 +1863,98 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
     case key === "POST /posters/clipboard":
     case key === "POST /reveal":
       return {};
+
+    case seg[0] === "ai" && seg[1] === "image" && seg[2] === "config" && method === "GET":
+      return { ...mockImageConfig };
+    case seg[0] === "ai" && seg[1] === "image" && seg[2] === "config" && method === "PUT": {
+      if (typeof body?.provider === "string") mockImageConfig.provider = body.provider as AiImageConfig["provider"];
+      if (typeof body?.model === "string") mockImageConfig.model = body.model;
+      if (typeof body?.aspectRatio === "string") mockImageConfig.aspectRatio = body.aspectRatio as AiImageConfig["aspectRatio"];
+      if (typeof body?.customBaseUrl === "string") mockImageConfig.customBaseUrl = body.customBaseUrl;
+      if (body?.clearCustomKey || body?.clearKey) mockImageConfig.hasCustomKey = false;
+      else if (typeof body?.customApiKey === "string" && body.customApiKey.trim()) mockImageConfig.hasCustomKey = true;
+      return { ...mockImageConfig };
+    }
+    case seg[0] === "ai" && seg[1] === "image" && seg[2] === "generate" && method === "POST": {
+      const id = `mock-img-${Date.now()}`;
+      const ratio = (body?.aspectRatio || mockImageConfig.aspectRatio || "1:1") as AiImageArtifact["aspectRatio"];
+      const art: AiImageArtifact = {
+        id,
+        url: makeMockDiagramDataUri(String(body?.title || "概念图解"), String(body?.prompt || ""), ratio),
+        mimeType: "image/svg+xml",
+        title: String(body?.title || "AI 概念图解"),
+        prompt: String(body?.prompt || ""),
+        provider: mockImageConfig.provider,
+        model: mockImageConfig.model || "svg-fallback",
+        aspectRatio: ratio,
+        isSvgFallback: true,
+        width: 600,
+        height: 450,
+        createdAt: now(),
+      };
+      mockImages.unshift(art);
+      return art;
+    }
+    case seg[0] === "ai" && seg[1] === "image" && seg[2] === "list" && method === "GET":
+      return { list: [...mockImages] };
+
+    case seg[0] === "ai" && seg[1] === "video" && seg[2] === "config" && method === "GET":
+      return { ...mockVideoConfig };
+    case seg[0] === "ai" && seg[1] === "video" && seg[2] === "config" && method === "PUT": {
+      mockVideoConfig = { ...mockVideoConfig, ...(body || {}) };
+      return { ...mockVideoConfig };
+    }
+    case seg[0] === "ai" && seg[1] === "video" && seg[2] === "generate" && method === "POST": {
+      const id = `mock-vid-${Date.now()}`;
+      const job: AiVideoJob = {
+        id,
+        targetKey: `${body?.targetKind || "course"}:${body?.targetId || ""}`,
+        targetKind: body?.targetKind || "course",
+        targetId: body?.targetId || "",
+        status: "queued",
+        progress: 10,
+        stageLabel: "正在构思创意分镜…",
+        strategyUsed: body?.strategy && body.strategy !== "auto" ? body.strategy : "diagram",
+        title: String(body?.title || "AI 讲解视频"),
+        aspectRatio: body?.aspectRatio || mockVideoConfig.aspectRatio,
+        durationSec: Number(body?.durationSec || mockVideoConfig.durationSec),
+        resolution: body?.resolution || mockVideoConfig.resolution,
+        fps: Number(body?.fps || mockVideoConfig.fps),
+        hasAudio: typeof body?.enableTts === "boolean" ? body.enableTts : mockVideoConfig.enableTts,
+        bilingualSubtitles:
+          typeof body?.bilingualSubtitles === "boolean"
+            ? body.bilingualSubtitles
+            : mockVideoConfig.bilingualSubtitles,
+        createdAt: now(),
+      };
+      mockVideoJobs.set(id, { job, polls: 0 });
+      return { jobId: id, status: "queued", job };
+    }
+    case seg[0] === "ai" && seg[1] === "video" && seg[2] === "jobs" && seg[3] && method === "GET": {
+      const entry = mockVideoJobs.get(seg[3]);
+      if (!entry) throw new ApiError("not_found", "视频任务不存在", 404);
+      entry.polls += 1;
+      if (entry.polls === 1) {
+        entry.job = { ...entry.job, status: "voicing", progress: 42, stageLabel: "正在合成语音配音…" };
+      } else if (entry.polls === 2) {
+        entry.job = { ...entry.job, status: "encoding", progress: 78, stageLabel: "正在硬件编码 MP4…" };
+      } else {
+        const html = `<!doctype html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:#F7F5F0;font-family:sans-serif;color:#1C1917"><div style="text-align:center;padding:24px"><h2 style="margin:0 0 8px">${entry.job.title}</h2><p style="color:#78716C;margin:0">交互式 HTML 舞台预览（Mock）</p></div></body></html>`;
+        entry.job = {
+          ...entry.job,
+          status: "done",
+          progress: 100,
+          stageLabel: "已完成",
+          previewHtmlUrl: "data:text/html;charset=utf-8," + encodeURIComponent(html),
+        };
+      }
+      return { ...entry.job };
+    }
+    case seg[0] === "ai" && seg[1] === "video" && seg[2] === "list" && method === "GET":
+      return { list: Array.from(mockVideoJobs.values()).map((x) => x.job) };
+    case seg[0] === "ai" && seg[1] === "video" && seg[2] === "jobs" && seg[3] && method === "DELETE":
+      mockVideoJobs.delete(seg[3]);
+      return { deleted: true };
 
     case seg[0] === "ebook" && seg[2] === "detail": {
       const c = catalogItems.find((x) => x.enid === seg[1] && x.kind === "ebook");

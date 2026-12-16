@@ -1,0 +1,491 @@
+/**
+ * 细品得到 · AI 对话生图与 AI 讲解视频组件样式。
+ * 严格遵循 Sip 三阶纸感 CSS 变量（--paper / --list / --card / --border / --ink / --muted / --accent / --accent-dot / --btn-bg / --btn-fg），
+ * 禁用左竖线装饰与刺眼杂色徽章，全面适配五套主题与深浅色。
+ */
+
+/* ─────────────────── 设置页：画幅比例大卡 & 胶囊 ─────────────────── */
+
+.dd-mg-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dd-mg-section-divider {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.dd-mg-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.dd-mg-sublabel {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.dd-mg-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dd-mg-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.dd-mg-ratio-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .dd-mg-ratio-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.dd-mg-ratio-card {
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--ink);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.dd-mg-ratio-card:hover {
+  background: var(--card);
+  border-color: color-mix(in srgb, var(--accent-dot) 45%, var(--border));
+}
+
+.dd-mg-ratio-card.is-active {
+  background: color-mix(in srgb, var(--accent-dot) 12%, var(--paper));
+  border-color: var(--accent-dot);
+}
+
+.dd-mg-ratio-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.dd-mg-ratio-hint {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.dd-mg-chip {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.dd-mg-chip:hover {
+  background: var(--card);
+  color: var(--ink);
+}
+
+.dd-mg-chip.is-active {
+  background: color-mix(in srgb, var(--accent-dot) 13%, var(--paper));
+  border-color: var(--accent-dot);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.dd-mg-chip--solid.is-active {
+  background: var(--btn-bg);
+  border-color: var(--btn-bg);
+  color: var(--btn-fg);
+}
+
+.dd-mg-chip--sm {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+  border-radius: 6px;
+}
+
+.dd-mg-inline-groups {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 18px;
+}
+
+/* ─────────────────── 伴读栏：视频快捷配置浮层 ─────────────────── */
+
+.dd-vg-popover {
+  margin: 0 12px 8px;
+  padding: 12px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--ink) 8%, transparent);
+}
+
+.dd-vg-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dd-vg-popover-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.dd-vg-close-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.dd-vg-close-btn:hover {
+  background: var(--list);
+  color: var(--ink);
+}
+
+/* ─────────────────── 伴读栏：视觉图解 & 讲解视频成品卡片 ─────────────────── */
+
+.dd-art-card {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--paper);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.dd-art-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--border);
+  background: var(--list);
+}
+
+.dd-art-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dd-art-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dd-art-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.dd-art-tag {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  color: var(--muted);
+}
+
+.dd-art-img-stage {
+  width: 100%;
+  background: var(--card);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: zoom-in;
+  padding: 6px;
+  min-height: 150px;
+}
+
+.dd-art-img-stage img {
+  max-width: 100%;
+  max-height: 360px;
+  border-radius: 6px;
+  object-fit: contain;
+  display: block;
+}
+
+.dd-art-video-stage {
+  width: 100%;
+  background: #0d0f12;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+
+.dd-art-video-stage video {
+  width: 100%;
+  max-height: 360px;
+  display: block;
+  background: #0d0f12;
+}
+
+.dd-art-video-stage iframe {
+  width: 100%;
+  height: 340px;
+  border: none;
+  display: block;
+  background: var(--paper);
+}
+
+.dd-art-footer {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.dd-art-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dd-art-action-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.dd-art-btn {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.dd-art-btn:hover {
+  background: var(--card);
+  border-color: color-mix(in srgb, var(--accent-dot) 40%, var(--border));
+}
+
+.dd-art-btn.is-accent {
+  background: color-mix(in srgb, var(--accent-dot) 12%, var(--paper));
+  border-color: color-mix(in srgb, var(--accent-dot) 45%, var(--border));
+  color: var(--ink);
+}
+
+.dd-art-btn.is-done {
+  color: var(--accent);
+  border-color: var(--accent-dot);
+}
+
+/* ─────────────────── 进度条与四阶段步骤条 ─────────────────── */
+
+.dd-art-progress-card {
+  padding: 11px 12px;
+  border-radius: var(--radius-lg);
+  border: 1px solid color-mix(in srgb, var(--accent-dot) 35%, var(--border));
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dd-art-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--list);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.dd-art-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-dot);
+  transition: width 260ms ease;
+}
+
+.dd-vg-stages {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.dd-vg-stage-step {
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--muted);
+  font-size: 10.5px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dd-vg-stage-step.is-active {
+  background: color-mix(in srgb, var(--accent-dot) 14%, var(--paper));
+  border-color: var(--accent-dot);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.dd-vg-stage-step.is-done {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.dd-art-error-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--list);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+/* ─────────────────── 灯箱全屏预览 ─────────────────── */
+
+.dd-mg-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(12, 14, 18, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.dd-mg-lightbox-dialog {
+  width: min(900px, 92vw);
+  max-height: 90vh;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  color: var(--ink);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+}
+
+.dd-mg-lightbox-head {
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--list);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dd-mg-lightbox-body {
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  background: var(--card);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+}
+
+.dd-mg-lightbox-body img {
+  max-width: 100%;
+  max-height: 70vh;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+.dd-mg-lightbox-body video {
+  max-width: 100%;
+  max-height: 68vh;
+  border-radius: 8px;
+  background: #000;
+}
+
+.dd-mg-lightbox-body iframe {
+  width: 100%;
+  height: 68vh;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--paper);
+}
+
+.dd-mg-lightbox-foot {
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--paper);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}

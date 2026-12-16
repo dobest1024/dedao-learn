@@ -21,6 +21,8 @@ import {
 } from "../../stores/ai";
 import { useAppStore } from "../../stores/app";
 import { Button } from "../common";
+import { SettingsImageGenCard } from "./SettingsImageGenCard";
+import { SettingsVideoGenCard } from "./SettingsVideoGenCard";
 import "./settingsAi.css";
 
 type AiSettingsSubTab = "engines" | "scenarios";
@@ -1168,6 +1170,10 @@ export function SettingsAiPanel() {
           </div>
         </div>
       )}
+
+      {/* 对话生图与视觉图解 + AI 讲解视频生成 */}
+      <SettingsImageGenCard />
+      <SettingsVideoGenCard />
     </div>
   );
 }

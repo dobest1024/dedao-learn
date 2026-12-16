@@ -2,6 +2,7 @@ import {
   BookmarkPlus,
   BookOpen,
   Check,
+  Clapperboard,
   Clock,
   Compass,
   Copy,
@@ -26,9 +27,12 @@ import {
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
+  apiUrl,
   fmtDuration,
   isMock,
+  type AiImageArtifact,
   type AiTargetKind,
+  type AiVideoJob,
   type ChatMessage,
   type Comment,
   type EbookComment,
@@ -43,11 +47,20 @@ import { Splitter } from "../common";
 import { useReaderBridge } from "../reader/bridge";
 import { runeLength } from "../reader/offsets";
 import { HIGHLIGHT_COLORS } from "../reader/palette";
+import { AiImageArtifactCard, ImageGenErrorCard, ImageGenProgressCard } from "./AiImageArtifactCard";
+import { AiVideoArtifactCard } from "./AiVideoArtifactCard";
 import { CardDeckPanel } from "./CardDeckPanel";
 import { ChatModelPicker } from "./ChatModelPicker";
 import { CommentBody } from "./CommentBody";
 import { LessonCommentsSection } from "./LessonCommentsSection";
 import { MarkdownBody } from "./markdown";
+import {
+  DEFAULT_VIDEO_CONFIG,
+  normalizeImageAspectRatio,
+  type ImageAspectRatio,
+  type VideoGenQuickOptions,
+} from "./mediaGenTypes";
+import { VideoGenPopover } from "./VideoGenPopover";
 import "./companion.css";
 
 export interface EbookCompanionContext {
@@ -77,6 +90,8 @@ interface ChatTurn {
   selection?: string;
   modelLabel?: string;
   streaming?: boolean;
+  imageArtifact?: AiImageArtifact;
+  videoArtifact?: AiVideoJob;
 }
 
 const QUICK_PROMPTS = [
@@ -336,6 +351,28 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   const chatAbortRef = useRef<AbortController | null>(null);
   const chatListRef = useRef<HTMLDivElement | null>(null);
   const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // ── 视觉图解 & AI 讲解视频状态 ──
+  const [imageGenBusy, setImageGenBusy] = useState(false);
+  const [imageGenRatio, setImageGenRatio] = useState<ImageAspectRatio>("1:1");
+  const [imageGenError, setImageGenError] = useState<string | null>(null);
+  const lastImageReqRef = useRef<{ prompt: string; ratio?: ImageAspectRatio } | null>(null);
+
+  const [videoPopoverOpen, setVideoPopoverOpen] = useState(false);
+  const [videoQuickOpts, setVideoQuickOpts] = useState<VideoGenQuickOptions>({
+    aspectRatio: DEFAULT_VIDEO_CONFIG.aspectRatio,
+    durationSec: DEFAULT_VIDEO_CONFIG.durationSec,
+    enableTts: DEFAULT_VIDEO_CONFIG.enableTts,
+    showSubtitles: DEFAULT_VIDEO_CONFIG.showSubtitles,
+    bilingualSubtitles: DEFAULT_VIDEO_CONFIG.bilingualSubtitles,
+    secondLang: DEFAULT_VIDEO_CONFIG.secondLang,
+    strategy: DEFAULT_VIDEO_CONFIG.strategy,
+    promptHint: "",
+  });
+  const [videoOptsHydrated, setVideoOptsHydrated] = useState(false);
+  const [runningVideoJob, setRunningVideoJob] = useState<AiVideoJob | null>(null);
+  const videoPollTimerRef = useRef<number | null>(null);
+  const lastVideoPromptRef = useRef<string>("");
 
   // ── 快捷新建笔记与行内编辑状态 ──
   const [quickNoteQuote, setQuickNoteQuote] = useState("");
@@ -713,6 +750,278 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
 
   if (!companionOpen) return null;
 
+  // 清理视频轮询定时器
+  const stopVideoPoll = useCallback(() => {
+    if (videoPollTimerRef.current !== null) {
+      window.clearInterval(videoPollTimerRef.current);
+      videoPollTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => stopVideoPoll();
+  }, [stopVideoPoll]);
+
+  // 首次打开视频配置浮层时读取默认视频设置
+  const openVideoPopover = useCallback(() => {
+    setVideoPopoverOpen((v) => !v);
+    if (!videoOptsHydrated) {
+      setVideoOptsHydrated(true);
+      void api
+        .aiVideoConfig()
+        .then((cfg) => {
+          setVideoQuickOpts((prev) => ({
+            ...prev,
+            aspectRatio: cfg.aspectRatio || prev.aspectRatio,
+            durationSec: cfg.durationSec || prev.durationSec,
+            enableTts: typeof cfg.enableTts === "boolean" ? cfg.enableTts : prev.enableTts,
+            showSubtitles:
+              typeof cfg.showSubtitles === "boolean" ? cfg.showSubtitles : prev.showSubtitles,
+            bilingualSubtitles:
+              typeof cfg.bilingualSubtitles === "boolean"
+                ? cfg.bilingualSubtitles
+                : prev.bilingualSubtitles,
+            secondLang: cfg.secondLang || prev.secondLang,
+            strategy: cfg.strategy || prev.strategy,
+          }));
+        })
+        .catch(() => {});
+    }
+  }, [videoOptsHydrated]);
+
+  const scrollChatBottom = useCallback(() => {
+    const doScroll = () => {
+      if (chatListRef.current) {
+        chatListRef.current.scrollTop = chatListRef.current.scrollHeight;
+      }
+    };
+    window.requestAnimationFrame(doScroll);
+    window.setTimeout(doScroll, 180);
+  }, []);
+
+  // ── 1. 生成视觉图解 ──
+  const handleGenerateVisualDiagram = async (
+    overridePrompt?: string,
+    overrideRatio?: ImageAspectRatio,
+  ) => {
+    if (!hasContext || imageGenBusy) return;
+    const rawPrompt = (
+      overridePrompt ||
+      question.trim() ||
+      (quotedSelection ? `将这段内容提炼为概念图解：${quotedSelection}` : "") ||
+      `为《${itemTitle}》提炼一张核心逻辑与概念视觉图解`
+    ).trim();
+    const ratioToUse = overrideRatio || imageGenRatio;
+    lastImageReqRef.current = { prompt: rawPrompt, ratio: ratioToUse };
+    setImageGenError(null);
+    setImageGenBusy(true);
+    setImageGenRatio(ratioToUse);
+    if (!overridePrompt && question.trim()) setQuestion("");
+
+    const userId = `u-img-${Date.now()}`;
+    const userTurn: ChatTurn = {
+      id: userId,
+      role: "user",
+      content: `生成视觉图解：${rawPrompt}`,
+      selection: quotedSelection.trim() || undefined,
+    };
+    setTurns((cur) => {
+      const next = [...cur, userTurn];
+      if (contextKey) chatCache.set(contextKey, next);
+      return next;
+    });
+    if (quotedSelection) setQuotedSelection("");
+    scrollChatBottom();
+
+    try {
+      const res = await api.generateAiImage({
+        prompt: rawPrompt,
+        contextText: effectiveContextText.slice(0, 8000),
+        title: itemTitle,
+        targetKey: contextKey,
+        aspectRatio: overrideRatio,
+      });
+      const resolvedArt: AiImageArtifact = {
+        ...res,
+        url: apiUrl(res.url),
+        aspectRatio: normalizeImageAspectRatio(res.aspectRatio || ratioToUse),
+      };
+      const botTurn: ChatTurn = {
+        id: `a-img-${Date.now()}`,
+        role: "assistant",
+        content: `已生成视觉图解：${resolvedArt.title || itemTitle}`,
+        modelLabel: [resolvedArt.provider, resolvedArt.model].filter(Boolean).join(" · "),
+        imageArtifact: resolvedArt,
+      };
+      setTurns((cur) => {
+        const next = [...cur, botTurn];
+        if (contextKey) chatCache.set(contextKey, next);
+        return next;
+      });
+      toast("视觉图解已生成", "success");
+      scrollChatBottom();
+    } catch (e) {
+      const msg = (e as Error).message || "生图失败，请检查生图配置";
+      setImageGenError(msg);
+      toast(msg, "error");
+    } finally {
+      setImageGenBusy(false);
+    }
+  };
+
+  const handleSaveImageAsNote = async (img: AiImageArtifact) => {
+    await persistHighlightRecord({
+      text: `AI 视觉图解 · ${img.title || itemTitle}`,
+      note: `${img.prompt}\n\n图解链接：${img.url}`,
+      blockIndex: -1,
+      color: "celadon",
+      successToast: "已将视觉图解存入本地笔记",
+    });
+  };
+
+  // ── 2. 生成讲解视频（异步轮询四阶段进度） ──
+  const normalizeVideoJobUrls = (job: AiVideoJob): AiVideoJob => ({
+    ...job,
+    videoUrl: job.videoUrl ? apiUrl(job.videoUrl) : undefined,
+    posterUrl: job.posterUrl ? apiUrl(job.posterUrl) : undefined,
+    previewHtmlUrl: job.previewHtmlUrl ? apiUrl(job.previewHtmlUrl) : undefined,
+  });
+
+  const handleCancelVideo = async (jobId: string) => {
+    stopVideoPoll();
+    setRunningVideoJob(null);
+    try {
+      await api.deleteAiVideoJob(jobId);
+      toast("已取消视频生成", "info");
+    } catch {
+      // ignore cancel error
+    }
+  };
+
+  const handleStartVideoGen = async (overridePrompt?: string) => {
+    if (!hasContext) return;
+    if (runningVideoJob && runningVideoJob.status !== "done" && runningVideoJob.status !== "error") {
+      toast("当前内容正在制作讲解视频，请稍候", "info");
+      return;
+    }
+
+    setVideoPopoverOpen(false);
+    const promptText = (
+      overridePrompt ??
+      videoQuickOpts.promptHint.trim() ??
+      question.trim()
+    ).trim();
+    lastVideoPromptRef.current = promptText;
+
+    const userTurn: ChatTurn = {
+      id: `u-vid-${Date.now()}`,
+      role: "user",
+      content: promptText
+        ? `生成讲解视频（${videoQuickOpts.aspectRatio} · ${videoQuickOpts.durationSec}s）：${promptText}`
+        : `为《${itemTitle}》生成讲解视频（${videoQuickOpts.aspectRatio} · ${videoQuickOpts.durationSec}s）`,
+    };
+    setTurns((cur) => {
+      const next = [...cur, userTurn];
+      if (contextKey) chatCache.set(contextKey, next);
+      return next;
+    });
+    scrollChatBottom();
+
+    try {
+      const started = await api.generateAiVideo({
+        targetKind,
+        targetId,
+        title: itemTitle,
+        sourceTitle: productTitle || itemTitle,
+        author,
+        contextText: effectiveContextText.slice(0, 12000),
+        prompt: promptText || undefined,
+        aspectRatio: videoQuickOpts.aspectRatio,
+        durationSec: videoQuickOpts.durationSec,
+        enableTts: videoQuickOpts.enableTts,
+        showSubtitles: videoQuickOpts.showSubtitles,
+        bilingualSubtitles: videoQuickOpts.bilingualSubtitles,
+        secondLang: videoQuickOpts.secondLang,
+        strategy: videoQuickOpts.strategy,
+      });
+
+      const jobId = started.jobId;
+      const initialJob: AiVideoJob = normalizeVideoJobUrls(
+        started.job || {
+          id: jobId,
+          status: "queued",
+          progress: 6,
+          stageLabel: "正在启动创意导演与分镜规划…",
+          title: itemTitle,
+          aspectRatio: videoQuickOpts.aspectRatio,
+          durationSec: videoQuickOpts.durationSec,
+        },
+      );
+      setRunningVideoJob(initialJob);
+      scrollChatBottom();
+
+      stopVideoPoll();
+      videoPollTimerRef.current = window.setInterval(() => {
+        void api
+          .aiVideoJob(jobId)
+          .then((latest) => {
+            const norm = normalizeVideoJobUrls(latest);
+            if (norm.status === "done") {
+              stopVideoPoll();
+              setRunningVideoJob(null);
+              const botTurn: ChatTurn = {
+                id: `a-vid-${norm.id}`,
+                role: "assistant",
+                content: `已生成讲解视频：《${norm.title}》`,
+                videoArtifact: norm,
+              };
+              setTurns((cur) => {
+                const next = [...cur, botTurn];
+                if (contextKey) chatCache.set(contextKey, next);
+                return next;
+              });
+              toast(`《${norm.title}》讲解视频已生成`, "success");
+              scrollChatBottom();
+            } else if (norm.status === "error" || norm.status === "cancelled") {
+              stopVideoPoll();
+              if (norm.status === "cancelled") {
+                setRunningVideoJob(null);
+              } else {
+                setRunningVideoJob(norm);
+                toast(`视频生成失败：${norm.error || "处理异常"}`, "error");
+              }
+            } else {
+              setRunningVideoJob(norm);
+            }
+          })
+          .catch((err) => {
+            stopVideoPoll();
+            setRunningVideoJob((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    status: "error",
+                    error: (err as Error).message || "查询视频进度失败",
+                  }
+                : null,
+            );
+          });
+      }, 800);
+    } catch (e) {
+      const msg = (e as Error).message || "视频生成启动失败";
+      setRunningVideoJob({
+        id: `vid-err-${Date.now()}`,
+        status: "error",
+        progress: 0,
+        title: itemTitle,
+        aspectRatio: videoQuickOpts.aspectRatio,
+        durationSec: videoQuickOpts.durationSec,
+        error: msg,
+      });
+      toast(msg, "error");
+    }
+  };
+
   const handleClose = () => {
     if (onClose) onClose();
     else setCompanionOpen(false);
@@ -866,6 +1175,30 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                     ) : null}
 
                     {t.role === "assistant" ? (
+                      t.imageArtifact ? (
+                        <AiImageArtifactCard
+                          image={t.imageArtifact}
+                          onSaveAsNote={handleSaveImageAsNote}
+                          onRedrawWithRatio={(img, nextRatio) =>
+                            void handleGenerateVisualDiagram(img.prompt, nextRatio)
+                          }
+                          onTurnIntoVideo={(img) => {
+                            setVideoQuickOpts((prev) => ({
+                              ...prev,
+                              promptHint: img.prompt || img.title || "",
+                            }));
+                            openVideoPopover();
+                          }}
+                        />
+                      ) : t.videoArtifact ? (
+                        <AiVideoArtifactCard
+                          job={t.videoArtifact}
+                          onReveal={async (p) => {
+                            await api.reveal(p);
+                          }}
+                          onRegenerate={() => void handleStartVideoGen()}
+                        />
+                      ) : (
                       <>
                         <MarkdownBody content={t.content} streaming={t.streaming} />
                         {!t.streaming && t.content.trim() ? (
@@ -928,13 +1261,55 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                           </div>
                         ) : null}
                       </>
+                      )
                     ) : (
                       <div>{t.content}</div>
                     )}
                   </div>
                 ))
               )}
+
+              {imageGenBusy ? (
+                <ImageGenProgressCard aspectRatio={imageGenRatio} />
+              ) : null}
+
+              {imageGenError ? (
+                <ImageGenErrorCard
+                  message={imageGenError}
+                  onRetry={() => {
+                    const last = lastImageReqRef.current;
+                    if (last) void handleGenerateVisualDiagram(last.prompt, last.ratio);
+                  }}
+                  onDismiss={() => setImageGenError(null)}
+                />
+              ) : null}
+
+              {runningVideoJob ? (
+                <AiVideoArtifactCard
+                  job={runningVideoJob}
+                  onCancel={(id) => void handleCancelVideo(id)}
+                  onRetry={() => {
+                    setRunningVideoJob(null);
+                    void handleStartVideoGen(lastVideoPromptRef.current);
+                  }}
+                  onDismiss={() => setRunningVideoJob(null)}
+                />
+              ) : null}
             </div>
+
+            {videoPopoverOpen ? (
+              <VideoGenPopover
+                options={videoQuickOpts}
+                onChange={(patch) => setVideoQuickOpts((prev) => ({ ...prev, ...patch }))}
+                onGenerate={() => void handleStartVideoGen()}
+                onClose={() => setVideoPopoverOpen(false)}
+                busy={Boolean(
+                  runningVideoJob &&
+                    runningVideoJob.status !== "done" &&
+                    runningVideoJob.status !== "error",
+                )}
+              />
+            ) : null}
 
             <div className="dd-chat-compose">
               {quotedSelection ? (
@@ -970,7 +1345,30 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                 />
 
                 <div className="dd-chat-composer-foot">
-                  <ChatModelPicker />
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+                    <ChatModelPicker />
+                    <button
+                      type="button"
+                      data-testid="ai-gen-image-btn"
+                      className="dd-chat-action-btn"
+                      title="基于当前内容或提问生成概念视觉图解"
+                      disabled={imageGenBusy}
+                      onClick={() => void handleGenerateVisualDiagram()}
+                    >
+                      <ImageIcon size={12} style={{ color: "var(--accent)" }} />
+                      <span>视觉图解</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="ai-gen-video-btn"
+                      className={`dd-chat-action-btn ${videoPopoverOpen ? "is-done" : ""}`}
+                      title="为当前课程/听书/电子书生成 AI 讲解视频（MP4）"
+                      onClick={openVideoPopover}
+                    >
+                      <Clapperboard size={12} style={{ color: "var(--accent)" }} />
+                      <span>讲解视频</span>
+                    </button>
+                  </div>
 
                   <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                     {turns.length > 0 && !chatBusy ? (
@@ -1016,14 +1414,44 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
           </div>
         ) : tab === "cards" ? (
           /* ═══════════════════════ 标签二：卡片（3:4 知识卡片生成） ═══════════════════════ */
-          <CardDeckPanel
-            targetKind={targetKind}
-            targetId={targetId}
-            title={itemTitle}
-            sourceTitle={productTitle}
-            author={author}
-            contextText={effectiveContextText}
-          />
+          <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+            <div
+              style={{
+                padding: "9px 13px",
+                borderBottom: "1px solid var(--border)",
+                background: "var(--list)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexShrink: 0,
+              }}
+            >
+              <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                也可将本{isEbook ? "章" : "讲"}做成带配音与字幕的讲解短视频
+              </span>
+              <button
+                type="button"
+                data-testid="cards-gen-video-btn"
+                className="sip-btn sip-btn--secondary sip-btn--sm"
+                onClick={() => {
+                  setTab("ai");
+                  openVideoPopover();
+                }}
+              >
+                <Clapperboard size={12} style={{ color: "var(--accent)" }} />
+                <span>生成讲解视频</span>
+              </button>
+            </div>
+            <CardDeckPanel
+              targetKind={targetKind}
+              targetId={targetId}
+              title={itemTitle}
+              sourceTitle={productTitle}
+              author={author}
+              contextText={effectiveContextText}
+            />
+          </div>
         ) : tab === "guide" ? (
           /* ═══════════════════════ 标签三：导读（重点与 AI 导读） ═══════════════════════ */
           <div className="dd-companion-body">
