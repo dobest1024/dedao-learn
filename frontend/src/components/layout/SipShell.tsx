@@ -15,24 +15,26 @@ import { LibraryView } from "../library/LibraryView";
 import { SettingsView } from "../settings/SettingsView";
 import { Sidebar } from "./Sidebar";
 
-// 通过 Vite eager glob 动态接入模块导出：未就绪时平滑降级为纸感占位，文件落盘即刻生效
+// 通过 Vite eager glob 动态接入模块导出（精确匹配组件文件并显式排除 *.test.tsx / *.spec.tsx，防止测试代码与 vitest 打入生产包）
 const readerModules = import.meta.glob<Record<string, any>>(
   [
-    "../catalog/CatalogView*.tsx",
-    "../reader/LessonView*.tsx",
-    "../player/MiniPlayer*.tsx",
-    "../companion/CompanionPanel*.tsx",
-    "../poster/PosterModal*.tsx",
-    "../ebook/EbookShelf*.tsx",
-    "../ebook/EbookDetailView*.tsx",
-    "../ebook/EbookReader*.tsx",
+    "../catalog/CatalogView.tsx",
+    "../reader/LessonView.tsx",
+    "../player/MiniPlayer.tsx",
+    "../companion/CompanionPanel.tsx",
+    "../poster/PosterModal.tsx",
+    "../ebook/EbookShelf.tsx",
+    "../ebook/EbookDetailView.tsx",
+    "../ebook/EbookReader.tsx",
+    "!**/*.test.tsx",
+    "!**/*.spec.tsx",
   ],
   { eager: true },
 );
 
 function pickExport<P = any>(fileHint: string, exportName: string): React.ComponentType<P> | null {
   for (const [key, mod] of Object.entries(readerModules)) {
-    if (key.includes(fileHint) && mod) {
+    if (key.endsWith(fileHint) && mod) {
       const comp = mod[exportName] || mod.default;
       if (typeof comp === "function") return comp as React.ComponentType<P>;
     }
