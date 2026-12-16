@@ -46,6 +46,7 @@ import { HIGHLIGHT_COLORS } from "../reader/palette";
 import { CardDeckPanel } from "./CardDeckPanel";
 import { ChatModelPicker } from "./ChatModelPicker";
 import { CommentBody } from "./CommentBody";
+import { LessonCommentsSection } from "./LessonCommentsSection";
 import { MarkdownBody } from "./markdown";
 import "./companion.css";
 
@@ -346,12 +347,6 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   const [editingNoteDraft, setEditingNoteDraft] = useState("");
   const quickNoteInputRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // ── 课程热门留言状态 ──
-  const [comments, setComments] = useState<Comment[]>([]);
-  const [commentPage, setCommentPage] = useState(1);
-  const [commentsHasMore, setCommentsHasMore] = useState(false);
-  const [commentsLoading, setCommentsLoading] = useState(false);
-
   // 切换单讲或电子书章节时同步缓存
   useEffect(() => {
     guideAbortRef.current?.abort();
@@ -362,11 +357,6 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     setGuideSavedNote(false);
     setGuideText(contextKey ? guideCache.get(contextKey) || "" : "");
     setTurns(contextKey ? chatCache.get(contextKey) || [] : []);
-    if (!isEbook) {
-      setComments([]);
-      setCommentPage(1);
-      setCommentsHasMore(false);
-    }
   }, [contextKey, isEbook]);
 
   // 接收来自正文或电子书选文的「问 AI」草稿
@@ -387,35 +377,6 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     clearNoteSelectionDraft();
     window.setTimeout(() => quickNoteInputRef.current?.focus(), 40);
   }, [noteSelectionDraft, clearNoteSelectionDraft]);
-
-  // 课程模式下切到「笔记」时加载热门留言（默认走 SQLite 0ms 本地缓存，点刷新按钮时传 refresh=true）
-  const loadComments = useCallback(
-    async (page: number, append: boolean, refresh = false) => {
-      if (isEbook || !detail || commentsLoading) return;
-      setCommentsLoading(true);
-      try {
-        const res = await api.comments(detail.lesson.kind, detail.lesson.enid, page, refresh);
-        setComments((prev) => (append ? [...prev, ...(res.list || [])] : res.list || []));
-        setCommentsHasMore(Boolean(res.hasMore));
-        setCommentPage(page);
-        if (refresh) {
-          toast("已刷新热门留言", "success");
-        }
-      } catch {
-        if (!append) setComments([]);
-      } finally {
-        setCommentsLoading(false);
-      }
-    },
-    [isEbook, detail, commentsLoading, toast],
-  );
-
-  useEffect(() => {
-    if (companionOpen && tab === "notes" && !isEbook && detail && comments.length === 0 && !commentsLoading) {
-      void loadComments(1, false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [companionOpen, tab, contextKey, isEbook]);
 
   const eliteBlocks = useMemo(() => {
     if (isEbook || !detail) return [];
@@ -1643,100 +1604,33 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                   ))
                 )}
               </section>
-            ) : (
-              <section className="dd-section-card">
-                <div className="dd-section-head">
-                  <span className="dd-section-title">
-                    <MessageSquare size={13} /> 热门留言
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="comments-refresh-btn"
-                    className="sip-btn sip-btn--ghost sip-btn--icon sip-btn--sm"
-                    title="刷新留言"
-                    disabled={commentsLoading}
-                    onClick={() => void loadComments(1, false, true)}
-                  >
-                    <RefreshCw
-                      size={12}
-                      style={commentsLoading ? { animation: "sip-spin 0.9s linear infinite" } : undefined}
-                    />
-                  </button>
-                </div>
-
-                {commentsLoading && comments.length === 0 ? (
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--muted)" }}>
-                    <Loader2 size={14} style={{ animation: "sip-spin 0.9s linear infinite" }} /> 正在拉取留言…
-                  </div>
-                ) : comments.length === 0 ? (
-                  <div style={{ fontSize: 12.5, color: "var(--muted)" }}>暂无热门留言。</div>
-                ) : (
-                  <>
-                    {comments.map((c) => (
-                      <div key={c.id} className="dd-comment-card">
-                        <div className="dd-comment-head">
-                          <span className="dd-comment-author">{c.author}</span>
-                          {c.likes > 0 ? (
-                            <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
-                              <Heart size={11} /> {c.likes}
-                            </span>
-                          ) : null}
-                        </div>
-                        <CommentBody text={c.content} testId={`comment-body-${c.id}`} />
-                        {c.reply ? (
-                          <div className="dd-comment-reply">
-                            <strong style={{ color: "var(--ink)" }}>{c.replyAuthor || "作者"}：</strong>
-                            {c.reply}
-                          </div>
-                        ) : null}
-                        <div style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
-                          <button
-                            type="button"
-                            className="sip-btn sip-btn--ghost sip-btn--sm"
-                            onClick={() =>
-                              void persistHighlightRecord({
-                                text: c.content,
-                                note: c.reply
-                                  ? `${c.replyAuthor || "作者"}回复：${c.reply}`
-                                  : `来自学员「${c.author}」留言`,
-                                isQuote: true,
-                                successToast: "已收录到金句库",
-                              })
-                            }
-                          >
-                            <BookmarkPlus size={12} /> 收金句
-                          </button>
-                          <button
-                            type="button"
-                            className="sip-btn sip-btn--ghost sip-btn--sm"
-                            onClick={() =>
-                              openPoster({
-                                text: c.content,
-                                productTitle,
-                                lessonTitle: itemTitle,
-                                author: `${c.author} · 留言`,
-                              })
-                            }
-                          >
-                            海报
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                    {commentsHasMore ? (
-                      <button
-                        type="button"
-                        className="sip-btn sip-btn--secondary"
-                        disabled={commentsLoading}
-                        onClick={() => void loadComments(commentPage + 1, true)}
-                      >
-                        {commentsLoading ? "加载中…" : "加载更多留言"}
-                      </button>
-                    ) : null}
-                  </>
-                )}
-              </section>
-            )}
+            ) : detail ? (
+              <LessonCommentsSection
+                kind={detail.lesson.kind}
+                enid={detail.lesson.enid}
+                productTitle={productTitle}
+                lessonTitle={itemTitle}
+                active={companionOpen && tab === "notes" && !isEbook}
+                onSaveQuote={(c: Comment) =>
+                  void persistHighlightRecord({
+                    text: c.content,
+                    note: c.reply
+                      ? `${c.replyAuthor || "作者"}回复：${c.reply}`
+                      : `来自学员「${c.author}」留言`,
+                    isQuote: true,
+                    successToast: "已收录到金句库",
+                  })
+                }
+                onOpenPoster={(c: Comment) =>
+                  openPoster({
+                    text: c.content,
+                    productTitle,
+                    lessonTitle: itemTitle,
+                    author: `${c.author} · 留言`,
+                  })
+                }
+              />
+            ) : null}
           </div>
         )}
       </aside>

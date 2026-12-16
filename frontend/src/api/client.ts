@@ -192,20 +192,102 @@ export interface LessonDetail {
   isSummaryFallback?: boolean;
 }
 
+export interface CommentImage {
+  url: string;
+  width: number;
+  height: number;
+}
+
+export interface CommentTopicRef {
+  id: string;
+  name: string;
+}
+
+/** 0 未关注 | 1 已关注 | 2 粉丝 | 3 互关 */
+export type FollowState = 0 | 1 | 2 | 3;
+
 export interface Comment {
+  /** note_id_hazy */
   id: string;
   author: string;
   avatar: string;
+  /** uid_hazy */
+  authorUid?: string;
+  /** 认证说明（Vinfo） */
+  authorTag?: string;
+  isV?: boolean;
+  follow?: FollowState;
   content: string;
+  images?: CommentImage[];
   likes: number;
+  isLiked?: boolean;
+  replyCount?: number;
   reply: string;
   replyAuthor: string;
+  replyTime?: number;
   createTime: number;
+  isElite?: boolean;
+  isMine?: boolean;
+  isPrivate?: boolean;
+  topic?: CommentTopicRef;
 }
+
+export type CommentTab = "elite" | "all";
+export type CommentSort = "like" | "create";
 
 export interface CommentPage {
   list: Comment[];
   hasMore: boolean;
+  total?: number;
+  tab?: CommentTab;
+  canPost?: boolean;
+  postHint?: string;
+}
+
+export interface CommentQuery {
+  tab?: CommentTab;
+  sort?: CommentSort;
+  onlyReplied?: boolean;
+  page?: number;
+  refresh?: boolean;
+}
+
+export interface CommentReply {
+  id: string;
+  author: string;
+  avatar: string;
+  authorUid?: string;
+  replyTo?: string;
+  content: string;
+  createTime: number;
+  replies?: CommentReply[];
+  replyCount?: number;
+}
+
+export interface CommentReplyPage {
+  list: CommentReply[];
+  total: number;
+  hasMore: boolean;
+  cursor: string;
+}
+
+export interface NewComment {
+  content: string;
+  public?: boolean;
+  topicId?: string;
+}
+
+export interface ReportReason {
+  type: number | string;
+  info: string;
+  isOther: boolean;
+}
+
+export interface CommentTopic {
+  id: string;
+  name: string;
+  intro?: string;
+  notesCount?: number;
 }
 
 export interface Download {
@@ -934,10 +1016,43 @@ export const api = {
     del<{ stopped?: boolean }>(`/api/course/${enc(enid)}/prefetch`),
   lesson: (kind: LessonKind, enid: string, refresh = false) =>
     get<LessonDetail>(`/api/lesson/${kind}/${enc(enid)}${qs({ refresh: refresh ? 1 : 0 })}`),
-  comments: (kind: LessonKind, enid: string, page = 1, refresh = false) =>
-    get<CommentPage>(
-      `/api/lesson/${kind}/${enc(enid)}/comments${qs({ page, refresh: refresh ? 1 : undefined })}`,
-    ),
+  /**
+   * 单讲评论列表。兼容旧调用：`comments(kind, enid, page, refresh)`；
+   * 新调用：`comments(kind, enid, {tab, sort, onlyReplied, page, refresh})`。
+   */
+  comments: (kind: LessonKind, enid: string, opts: CommentQuery | number = {}, refresh = false) => {
+    const o: CommentQuery = typeof opts === "number" ? { page: opts, refresh } : opts;
+    return get<CommentPage>(
+      `/api/lesson/${kind}/${enc(enid)}/comments${qs({
+        tab: o.tab,
+        sort: o.sort,
+        onlyReplied: o.onlyReplied === undefined ? undefined : o.onlyReplied ? 1 : 0,
+        page: o.page ?? 1,
+        refresh: o.refresh ? 1 : undefined,
+      })}`,
+    );
+  },
+  myComments: (kind: LessonKind, enid: string) =>
+    get<{ list: Comment[] }>(`/api/lesson/${kind}/${enc(enid)}/comments/mine`),
+  /** 写：发表留言（仅课程单讲；调用前必须经用户确认） */
+  createComment: (enid: string, body: NewComment) =>
+    post<Comment>(`/api/lesson/course/${enc(enid)}/comments`, body),
+  commentReplies: (noteId: string, cursor = "", count = 20) =>
+    get<CommentReplyPage>(`/api/comments/${enc(noteId)}/replies${qs({ cursor, count })}`),
+  /** 写：点赞 / 取消点赞 */
+  likeComment: (noteId: string, like: boolean) =>
+    post<{ liked: boolean }>(`/api/comments/${enc(noteId)}/like`, { like }),
+  /** 写：删除自己的留言（调用前必须经用户确认） */
+  deleteComment: (noteId: string, ctx: { kind?: LessonKind; enid?: string } = {}) =>
+    del<{ deleted: boolean }>(`/api/comments/${enc(noteId)}${qs({ kind: ctx.kind, enid: ctx.enid })}`),
+  reportReasons: () => get<ReportReason[]>("/api/comments/report-reasons"),
+  /** 写：举报留言（调用前必须经用户确认） */
+  reportComment: (noteId: string, body: { info: string; authorUid: string }) =>
+    post<{}>(`/api/comments/${enc(noteId)}/report`, body),
+  /** 写：关注 / 取关 */
+  followUser: (uid: string, follow: boolean) =>
+    post<{ follow: boolean }>(`/api/users/${enc(uid)}/follow`, { follow }),
+  commentTopics: (q = "") => get<CommentTopic[]>(`/api/comments/topics${qs({ q })}`),
   saveProgress: (kind: LessonKind, enid: string, body: { position: number; duration: number; read?: boolean }) =>
     post<{}>(`/api/lesson/${kind}/${enc(enid)}/progress`, body),
 

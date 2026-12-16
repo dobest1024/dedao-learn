@@ -15,9 +15,16 @@ import type {
   CatalogOption,
   Category,
   Chapter,
+  Comment,
+  CommentPage,
+  CommentReply,
+  CommentReplyPage,
+  CommentTab,
+  CommentTopic,
   CourseDetail,
   CoursePrefetchStatus,
   EbookDetail,
+  FollowState,
   Highlight,
   HighlightColor,
   Lesson,
@@ -26,6 +33,7 @@ import type {
   Product,
   ProductKind,
   RecentItem,
+  ReportReason,
   Settings,
   Stats,
   User,
@@ -680,6 +688,207 @@ const highlights: Highlight[] = [];
 let loggedIn =
   typeof window === "undefined" || new URLSearchParams(window.location.search).get("anon") !== "1";
 const user: User = { uidHazy: "u_mock", nickname: "细品同学", avatar: "", todayStudyTime: 1260, studySerialDays: 12 };
+
+function mockAvatarSvg(label: string, bg: string): string {
+  const ch = label.slice(0, 1);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80"><rect width="80" height="80" rx="40" fill="${bg}"/><text x="50%" y="54%" font-family="sans-serif" font-size="32" font-weight="600" fill="#fff" text-anchor="middle" dominant-baseline="middle">${ch}</text></svg>`;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
+
+function mockPhotoSvg(title: string, subtitle: string, bg: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420" viewBox="0 0 640 420"><rect width="640" height="420" fill="${bg}"/><rect x="28" y="28" width="584" height="364" rx="12" fill="rgba(255,255,255,0.12)" stroke="rgba(255,255,255,0.28)"/><text x="320" y="195" font-family="Songti SC, serif" font-size="30" fill="#fff" text-anchor="middle">${title}</text><text x="320" y="242" font-family="sans-serif" font-size="16" fill="rgba(255,255,255,0.8)" text-anchor="middle">${subtitle}</text></svg>`;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
+
+const mockTopics: CommentTopic[] = [
+  { id: "tp_1", name: "经济学思维", intro: "用成本与激励看日常选择", notesCount: 1842 },
+  { id: "tp_2", name: "每日读书打卡", intro: "每天坚持细品一讲", notesCount: 9320 },
+  { id: "tp_3", name: "职场与决策", intro: "把课程方法用到工作里", notesCount: 3105 },
+  { id: "tp_4", name: "手写笔记分享", intro: "拍下你的纸质或思维导图笔记", notesCount: 764 },
+  { id: "tp_5", name: "我的提问", intro: "向主讲人与同学请教", notesCount: 521 },
+];
+
+const mockReportReasons: ReportReason[] = [
+  { type: 1, info: "广告或垃圾信息", isOther: false },
+  { type: 2, info: "人身攻击或不友善内容", isOther: false },
+  { type: 3, info: "与课程无关的水贴", isOther: false },
+  { type: 4, info: "涉嫌抄袭或侵权", isOther: false },
+  { type: 99, info: "其他原因", isOther: true },
+];
+
+const mockFollowMap = new Map<string, FollowState>([
+  ["u_lin", 0],
+  ["u_chen", 1],
+  ["u_zhou", 2],
+  ["u_wu", 0],
+]);
+
+function makeInitialLessonComments(): Comment[] {
+  return [
+    {
+      id: "cm_elite_1",
+      author: "林知秋",
+      avatar: mockAvatarSvg("林", "#3b5d50"),
+      authorUid: "u_lin",
+      authorTag: "得到高研院同学",
+      isV: true,
+      follow: 0,
+      content:
+        "这一讲把「机会成本」讲透了：成本不是你已经花出去的钱，而是你为了做这件事而放弃的最大价值。\n\n前几天做项目排期，团队一直纠结沉没成本，听完这一讲立刻把视角切换成「接下来两周最值钱的投入是什么」，整个讨论效率高了一倍。",
+      images: [
+        {
+          url: mockPhotoSvg("机会成本 · 思维导图", "手绘课堂笔记 #1", "#2f4858"),
+          width: 640,
+          height: 420,
+        },
+        {
+          url: mockPhotoSvg("决策对比表", "放弃的最大价值 = 真实成本", "#5c6b3b"),
+          width: 640,
+          height: 420,
+        },
+      ],
+      likes: 186,
+      isLiked: false,
+      replyCount: 3,
+      reply: "说得非常到位！沉没成本不是成本，能把团队拉回到「面向未来的替代方案」上，就是学以致用。",
+      replyAuthor: "主讲人",
+      replyTime: now() - DAY,
+      createTime: now() - 2 * DAY,
+      isElite: true,
+      isMine: false,
+      isPrivate: false,
+      topic: { id: "tp_1", name: "经济学思维" },
+    },
+    {
+      id: "cm_mine_1",
+      author: user.nickname,
+      avatar: "",
+      authorUid: user.uidHazy,
+      follow: 0,
+      content: "记一条自己的复盘：以后每次做重要决定前，先写下被我放弃的次优选项是什么，再判断是否值得投入。",
+      images: [],
+      likes: 12,
+      isLiked: true,
+      replyCount: 0,
+      reply: "",
+      replyAuthor: "",
+      createTime: now() - 3 * 3600,
+      isElite: false,
+      isMine: true,
+      isPrivate: false,
+      topic: { id: "tp_2", name: "每日读书打卡" },
+    },
+    {
+      id: "cm_elite_2",
+      author: "陈默言",
+      avatar: mockAvatarSvg("陈", "#86624a"),
+      authorUid: "u_chen",
+      follow: 1,
+      content:
+        "补充一个日常生活里的例子：周末去排队两小时吃一家网红店，标价 88 元，但真实成本是 88 元加上这两小时本来可以陪家人或看书的价值。",
+      images: [],
+      likes: 94,
+      isLiked: false,
+      replyCount: 1,
+      reply: "",
+      replyAuthor: "",
+      createTime: now() - 5 * DAY,
+      isElite: true,
+      isMine: false,
+      isPrivate: false,
+    },
+    {
+      id: "cm_all_1",
+      author: "周远山",
+      avatar: "",
+      authorUid: "u_zhou",
+      follow: 2,
+      content: "反复听了两遍，这一讲的案例特别接地气，准备周末和孩子一起讨论一下零花钱怎么分配。",
+      images: [],
+      likes: 23,
+      isLiked: false,
+      replyCount: 0,
+      reply: "",
+      replyAuthor: "",
+      createTime: now() - 400 * DAY,
+      isElite: false,
+      isMine: false,
+      isPrivate: false,
+    },
+  ];
+}
+
+const mockLessonComments = new Map<string, Comment[]>();
+function getLessonCommentList(enid: string): Comment[] {
+  let list = mockLessonComments.get(enid);
+  if (!list) {
+    list = makeInitialLessonComments();
+    mockLessonComments.set(enid, list);
+  }
+  return list.map((c) => ({
+    ...c,
+    follow: c.authorUid && mockFollowMap.has(c.authorUid) ? mockFollowMap.get(c.authorUid)! : c.follow ?? 0,
+  }));
+}
+
+const mockRepliesMap = new Map<string, CommentReply[]>([
+  [
+    "cm_elite_1",
+    [
+      {
+        id: "rp_1",
+        author: "苏小禾",
+        avatar: mockAvatarSvg("苏", "#6b4c7a"),
+        authorUid: "u_su",
+        content: "这张思维导图画得真清晰，请问用的是什么工具？",
+        createTime: now() - 36000,
+        replyCount: 1,
+        replies: [
+          {
+            id: "rp_1_1",
+            author: "林知秋",
+            avatar: mockAvatarSvg("林", "#3b5d50"),
+            authorUid: "u_lin",
+            replyTo: "苏小禾",
+            content: "谢谢！就是纸笔手绘完拍照整理的，手写一遍记得更牢。",
+            createTime: now() - 32000,
+          },
+        ],
+      },
+      {
+        id: "rp_2",
+        author: "陆明",
+        avatar: "",
+        authorUid: "u_lu",
+        content: "同感，开项目复盘会的时候最容易陷入沉没成本谬误。",
+        createTime: now() - 18000,
+      },
+      {
+        id: "rp_3",
+        author: "许安",
+        avatar: mockAvatarSvg("许", "#33415c"),
+        authorUid: "u_xu",
+        content: "已收藏，明天团队周会就用这个方法。",
+        createTime: now() - 7200,
+      },
+    ],
+  ],
+  [
+    "cm_elite_2",
+    [
+      {
+        id: "rp_4",
+        author: "吴思远",
+        avatar: "",
+        authorUid: "u_wu",
+        content: "这么一算，排队超过半小时的店我基本都放弃了哈哈。",
+        createTime: now() - 2 * DAY,
+      },
+    ],
+  ],
+]);
+
+let mockCommentSeq = 100;
 let accounts: Account[] = [
   { uidHazy: "u_mock", name: "细品同学", avatar: "", active: true },
   { uidHazy: "u_mock2", name: "备用账号", avatar: "", active: false },
@@ -1228,20 +1437,139 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
       };
       return d;
     }
-    case seg[0] === "lesson" && seg[3] === "comments":
-      return {
-        list: [1, 2, 3].map((i) => ({
-          id: `cm${i}`,
-          author: `学员${i}`,
-          avatar: "",
-          content: "这一讲让我重新理解了成本的含义，原来放弃的东西才是真正的代价。",
-          likes: 120 - i * 30,
-          reply: i === 1 ? "说得好，继续保持思考。" : "",
-          replyAuthor: i === 1 ? "主讲人" : "",
-          createTime: now() - i * DAY,
-        })),
+    case seg[0] === "lesson" && seg[3] === "comments" && seg[4] === "mine" && method === "GET": {
+      if (!loggedIn) return { list: [] };
+      const enid = seg[2];
+      const list = getLessonCommentList(enid).filter((c) => c.isMine);
+      return { list };
+    }
+    case seg[0] === "lesson" && seg[3] === "comments" && seg.length === 4 && method === "GET": {
+      const kind = seg[1] as LessonKind;
+      const enid = seg[2];
+      const tab = (q.get("tab") === "all" ? "all" : "elite") as CommentTab;
+      const sort = q.get("sort") === "create" ? "create" : "like";
+      const onlyReplied = q.get("onlyReplied") === "1";
+      const all = getLessonCommentList(enid).filter((c) => !c.isPrivate || c.isMine);
+      let list = tab === "elite" ? all.filter((c) => c.isElite) : [...all];
+      if (onlyReplied) {
+        list = list.filter((c) => Boolean(c.reply && c.reply.trim()));
+      }
+      if (sort === "create") {
+        list.sort((a, b) => b.createTime - a.createTime);
+      } else {
+        list.sort((a, b) => b.likes - a.likes);
+      }
+      const canPost = loggedIn && kind === "course";
+      const postHint = !loggedIn
+        ? "登录后可发表评论"
+        : kind !== "course"
+          ? "仅已购课程可发表评论"
+          : "";
+      const resp: CommentPage = {
+        list,
+        total: tab === "elite" ? list.length : all.length,
         hasMore: false,
+        tab,
+        canPost,
+        postHint,
       };
+      return resp;
+    }
+    case seg[0] === "lesson" && seg[1] === "course" && seg[3] === "comments" && method === "POST": {
+      if (!loggedIn) throw new ApiError("unauthorized", "登录后可发表评论", 401);
+      const enid = seg[2];
+      const content = String(body?.content ?? "").trim();
+      if (!content || content.length > 5000) {
+        throw new ApiError("bad_request", "留言内容需在 1–5000 字之间", 400);
+      }
+      const isPublic = body?.public !== false;
+      const topicObj = body?.topicId ? mockTopics.find((t) => t.id === body.topicId) : undefined;
+      const created: Comment = {
+        id: `cm_new_${++mockCommentSeq}`,
+        author: user.nickname,
+        avatar: user.avatar,
+        authorUid: user.uidHazy,
+        follow: 0,
+        content,
+        images: [],
+        likes: 0,
+        isLiked: false,
+        replyCount: 0,
+        reply: "",
+        replyAuthor: "",
+        createTime: now(),
+        isElite: false,
+        isMine: true,
+        isPrivate: !isPublic,
+        topic: topicObj ? { id: topicObj.id, name: topicObj.name } : undefined,
+      };
+      const list = mockLessonComments.get(enid) || makeInitialLessonComments();
+      mockLessonComments.set(enid, [created, ...list]);
+      return created;
+    }
+    case seg[0] === "comments" && seg[1] === "report-reasons" && method === "GET":
+      return mockReportReasons;
+    case seg[0] === "comments" && seg[1] === "topics" && method === "GET": {
+      const kw = (q.get("q") || "").trim().toLowerCase();
+      if (!kw) return mockTopics;
+      return mockTopics.filter(
+        (t) => t.name.toLowerCase().includes(kw) || (t.intro || "").toLowerCase().includes(kw),
+      );
+    }
+    case seg[0] === "comments" && seg[2] === "replies" && method === "GET": {
+      const noteId = seg[1];
+      const allReplies = mockRepliesMap.get(noteId) || [];
+      const cursorNum = Number(q.get("cursor") || "0") || 0;
+      const count = Math.max(1, Number(q.get("count") || "20") || 20);
+      const slice = allReplies.slice(cursorNum, cursorNum + count);
+      const nextCursor = cursorNum + slice.length;
+      const page: CommentReplyPage = {
+        list: slice,
+        total: allReplies.length,
+        hasMore: nextCursor < allReplies.length,
+        cursor: nextCursor < allReplies.length ? String(nextCursor) : "",
+      };
+      return page;
+    }
+    case seg[0] === "comments" && seg[2] === "like" && method === "POST": {
+      const noteId = seg[1];
+      const like = Boolean(body?.like);
+      for (const [, list] of mockLessonComments) {
+        const hit = list.find((c) => c.id === noteId);
+        if (hit) {
+          if (Boolean(hit.isLiked) !== like) {
+            hit.isLiked = like;
+            hit.likes = Math.max(0, hit.likes + (like ? 1 : -1));
+          }
+        }
+      }
+      return { liked: like };
+    }
+    case seg[0] === "comments" && seg[2] === "report" && method === "POST":
+      return {};
+    case seg[0] === "comments" && seg.length === 2 && method === "DELETE": {
+      const noteId = seg[1];
+      for (const [k, list] of mockLessonComments) {
+        mockLessonComments.set(
+          k,
+          list.filter((c) => c.id !== noteId),
+        );
+      }
+      return { deleted: true };
+    }
+    case seg[0] === "users" && seg[2] === "follow" && method === "POST": {
+      const uid = seg[1];
+      const follow = Boolean(body?.follow);
+      const prev = mockFollowMap.get(uid) ?? 0;
+      let next: FollowState;
+      if (follow) {
+        next = prev === 2 || prev === 3 ? 3 : 1;
+      } else {
+        next = prev === 3 || prev === 2 ? 2 : 0;
+      }
+      mockFollowMap.set(uid, next);
+      return { follow };
+    }
     case seg[0] === "lesson" && seg[3] === "progress":
       return {};
     case seg[0] === "media" && seg[1] === "downloads":
