@@ -37,6 +37,7 @@ type Lesson struct {
 	Duration       int     `json:"duration"`
 	PublishTime    int64   `json:"publishTime"`
 	IsRead         bool    `json:"isRead"`
+	IsFreeTry      bool    `json:"isFreeTry"`
 	HasVideo       bool    `json:"hasVideo"`
 	HighlightCount int     `json:"highlightCount"`
 	AudioCached    bool    `json:"audioCached"`
@@ -57,6 +58,7 @@ type ArticleRow struct {
 	Duration       int
 	HasVideo       bool
 	IsRead         bool
+	IsFreeTry      bool
 	AudioAliasID   string
 	LocalAudioPath string
 	ListenPosition float64
@@ -79,6 +81,7 @@ func (a ArticleRow) ToLesson() Lesson {
 		Duration:       a.Duration,
 		PublishTime:    a.PublishTime,
 		IsRead:         a.IsRead,
+		IsFreeTry:      a.IsFreeTry,
 		HasVideo:       a.HasVideo,
 		HighlightCount: a.HighlightCount,
 		AudioCached:    a.LocalAudioPath != "",
@@ -86,15 +89,16 @@ func (a ArticleRow) ToLesson() Lesson {
 	}
 }
 
-const articleCols = `a.kind,a.enid,a.product_enid,a.chapter_id,a.order_num,a.seq,a.title,a.summary,a.publish_time,a.duration,a.has_video,a.is_read,a.audio_alias_id,a.local_audio_path,a.listen_position,a.blocks_json,a.plain_text,a.detail_json,a.last_studied_at,a.updated_at,
+const articleCols = `a.kind,a.enid,a.product_enid,a.chapter_id,a.order_num,a.seq,a.title,a.summary,a.publish_time,a.duration,a.has_video,a.is_read,a.is_free_try,a.audio_alias_id,a.local_audio_path,a.listen_position,a.blocks_json,a.plain_text,a.detail_json,a.last_studied_at,a.updated_at,
 (SELECT COUNT(1) FROM highlights h WHERE h.lesson_kind=a.kind AND h.lesson_enid=a.enid)`
 
 func scanArticle(sc interface{ Scan(...any) error }) (ArticleRow, error) {
 	var a ArticleRow
-	var hv, ir int
-	err := sc.Scan(&a.Kind, &a.Enid, &a.ProductEnid, &a.ChapterID, &a.OrderNum, &a.Seq, &a.Title, &a.Summary, &a.PublishTime, &a.Duration, &hv, &ir, &a.AudioAliasID, &a.LocalAudioPath, &a.ListenPosition, &a.BlocksJSON, &a.PlainText, &a.DetailJSON, &a.LastStudiedAt, &a.UpdatedAt, &a.HighlightCount)
+	var hv, ir, ift int
+	err := sc.Scan(&a.Kind, &a.Enid, &a.ProductEnid, &a.ChapterID, &a.OrderNum, &a.Seq, &a.Title, &a.Summary, &a.PublishTime, &a.Duration, &hv, &ir, &ift, &a.AudioAliasID, &a.LocalAudioPath, &a.ListenPosition, &a.BlocksJSON, &a.PlainText, &a.DetailJSON, &a.LastStudiedAt, &a.UpdatedAt, &a.HighlightCount)
 	a.HasVideo = hv == 1
 	a.IsRead = ir == 1
+	a.IsFreeTry = ift == 1
 	return a, err
 }
 
@@ -111,8 +115,8 @@ func (d *DB) SyncCourseArticles(productEnid string, rows []ArticleRow) error {
 			continue
 		}
 		kind := nz(a.Kind, "course")
-		_, err := tx.Exec(`INSERT INTO articles(kind,enid,product_enid,chapter_id,order_num,seq,title,summary,publish_time,duration,has_video,is_read,audio_alias_id,updated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		_, err := tx.Exec(`INSERT INTO articles(kind,enid,product_enid,chapter_id,order_num,seq,title,summary,publish_time,duration,has_video,is_read,is_free_try,audio_alias_id,updated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(kind,enid) DO UPDATE SET
  product_enid=excluded.product_enid,
  chapter_id=excluded.chapter_id,
@@ -124,9 +128,10 @@ ON CONFLICT(kind,enid) DO UPDATE SET
  duration=CASE WHEN excluded.duration<>0 THEN excluded.duration ELSE articles.duration END,
  has_video=MAX(articles.has_video, excluded.has_video),
  is_read=MAX(articles.is_read, excluded.is_read),
+ is_free_try=MAX(articles.is_free_try, excluded.is_free_try),
  audio_alias_id=CASE WHEN excluded.audio_alias_id<>'' THEN excluded.audio_alias_id ELSE articles.audio_alias_id END,
  updated_at=excluded.updated_at`,
-			kind, a.Enid, productEnid, a.ChapterID, a.OrderNum, i, a.Title, a.Summary, a.PublishTime, a.Duration, b2i(a.HasVideo), b2i(a.IsRead), a.AudioAliasID, now)
+			kind, a.Enid, productEnid, a.ChapterID, a.OrderNum, i, a.Title, a.Summary, a.PublishTime, a.Duration, b2i(a.HasVideo), b2i(a.IsRead), b2i(a.IsFreeTry), a.AudioAliasID, now)
 		if err != nil {
 			return err
 		}
@@ -147,8 +152,8 @@ func (d *DB) SaveLessonContent(a ArticleRow, blocks []Block) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO articles(kind,enid,product_enid,chapter_id,order_num,title,summary,publish_time,duration,has_video,is_read,audio_alias_id,blocks_json,plain_text,detail_json,updated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err = tx.Exec(`INSERT INTO articles(kind,enid,product_enid,chapter_id,order_num,title,summary,publish_time,duration,has_video,is_read,is_free_try,audio_alias_id,blocks_json,plain_text,detail_json,updated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(kind,enid) DO UPDATE SET
  product_enid=CASE WHEN excluded.product_enid<>'' THEN excluded.product_enid ELSE articles.product_enid END,
  title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE articles.title END,
@@ -156,12 +161,13 @@ ON CONFLICT(kind,enid) DO UPDATE SET
  publish_time=CASE WHEN excluded.publish_time<>0 THEN excluded.publish_time ELSE articles.publish_time END,
  duration=CASE WHEN excluded.duration<>0 THEN excluded.duration ELSE articles.duration END,
  has_video=MAX(articles.has_video, excluded.has_video),
+ is_free_try=MAX(articles.is_free_try, excluded.is_free_try),
  audio_alias_id=CASE WHEN excluded.audio_alias_id<>'' THEN excluded.audio_alias_id ELSE articles.audio_alias_id END,
  blocks_json=excluded.blocks_json,
  plain_text=excluded.plain_text,
  detail_json=CASE WHEN excluded.detail_json<>'' THEN excluded.detail_json ELSE articles.detail_json END,
  updated_at=excluded.updated_at`,
-		kind, a.Enid, a.ProductEnid, a.ChapterID, a.OrderNum, a.Title, a.Summary, a.PublishTime, a.Duration, b2i(a.HasVideo), b2i(a.IsRead), a.AudioAliasID, string(bjs), a.PlainText, a.DetailJSON, now)
+		kind, a.Enid, a.ProductEnid, a.ChapterID, a.OrderNum, a.Title, a.Summary, a.PublishTime, a.Duration, b2i(a.HasVideo), b2i(a.IsRead), b2i(a.IsFreeTry), a.AudioAliasID, string(bjs), a.PlainText, a.DetailJSON, now)
 	if err != nil {
 		return err
 	}

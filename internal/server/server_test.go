@@ -163,6 +163,73 @@ func (f *fakeBackend) Recent() ([]RecentEntry, error) {
 	}, nil
 }
 
+func (f *fakeBackend) CatalogFilter(_ CatalogQuery) (*CatalogFilter, error) {
+	return &CatalogFilter{
+		Total: 3,
+		ProductTypes: []CatalogOption{
+			{Name: "全部", Value: "0"},
+			{Name: "课程", Value: "66"},
+			{Name: "听书", Value: "13"},
+			{Name: "电子书", Value: "2"},
+		},
+		Navigations: []CatalogOption{
+			{Name: "全部分类", Value: ""},
+			{Name: "经济学", Value: "nav_econ", SubOptions: []CatalogOption{{Name: "全部", Value: ""}, {Name: "市场经济", Value: "sub_mkt"}}},
+		},
+		Sorts: []CatalogOption{
+			{Name: "最热", Value: "HOT"},
+			{Name: "最新", Value: "NEW"},
+		},
+	}, nil
+}
+
+func (f *fakeBackend) CatalogProducts(q CatalogQuery) (*CatalogPage, error) {
+	all := []CatalogItem{
+		{Enid: "prod_econ", Kind: "course", ItemType: 66, ProductType: 66, Title: "薛兆丰的经济学讲义", Intro: "建立地道的经济学思维", Author: "薛兆丰·经济学者", EpisodeCount: 2, PriceDesc: "讲", Score: "4.9", LearnCount: 600000},
+		{Enid: "odob_brain", Kind: "odob", ItemType: 13, ProductType: 13, Title: "《自洽大脑》| 方希解读", Intro: "大脑里没有指挥中心", Author: "方希解读", Duration: 1828, Score: "4.9", AliasID: "alias_brain"},
+		{Enid: "eb_1", Kind: "ebook", ItemType: 2, ProductType: 2, Title: "思考，快与慢", Intro: "系统1与系统2", Author: "丹尼尔·卡尼曼", Score: "4.8"},
+	}
+	var filtered []CatalogItem
+	for _, it := range all {
+		switch q.ProductType {
+		case "66":
+			if it.Kind != "course" {
+				continue
+			}
+		case "13":
+			if it.Kind != "odob" && it.Kind != "odobGroup" {
+				continue
+			}
+		case "2":
+			if it.Kind != "ebook" {
+				continue
+			}
+		}
+		filtered = append(filtered, it)
+	}
+	return &CatalogPage{
+		List:      filtered,
+		Total:     len(filtered),
+		HasMore:   false,
+		RequestID: "req_test_1",
+	}, nil
+}
+
+func (f *fakeBackend) CatalogSearch(q string) (*CatalogSearchResult, error) {
+	if strings.TrimSpace(q) == "" {
+		return &CatalogSearchResult{
+			Hot:  []string{"经济学", "文明之旅", "自洽大脑"},
+			List: []CatalogItem{},
+		}, nil
+	}
+	return &CatalogSearchResult{
+		Hot: []string{},
+		List: []CatalogItem{
+			{Enid: "prod_econ", Kind: "course", ItemType: 66, ProductType: 66, Title: "薛兆丰的经济学讲义", Author: "薛兆丰", EpisodeCount: 2, PriceDesc: "讲"},
+		},
+	}, nil
+}
+
 func (f *fakeBackend) Course(enid string, _ *db.Product) (*CourseBundle, error) {
 	if enid != "prod_econ" {
 		return nil, &UpstreamError{Kind: "not_found", Code: 404, Msg: "课程不存在"}
@@ -209,6 +276,25 @@ func (f *fakeBackend) Comments(_, _ string, _, _ int) (*CommentPage, error) {
 	return &CommentPage{
 		List:    []Comment{{ID: "c1", Author: "同学甲", Content: "醍醐灌顶", Likes: 42, CreateTime: 1700000100}},
 		HasMore: false,
+	}, nil
+}
+
+func (f *fakeBackend) EbookDetail(enid string) (*EbookDetail, error) {
+	return &EbookDetail{
+		Enid:         enid,
+		Title:        "思考，快与慢",
+		Author:       "丹尼尔·卡尼曼",
+		Intro:        "人类非理性决策的经典著作",
+		Score:        "4.8",
+		Publisher:    "中信出版集团",
+		PublishTime:  "2023-05-01",
+		WordCount:    285000,
+		PriceDesc:    "¥59.00",
+		IsVip:        true,
+		CanTrialRead: true,
+		CanRead:      f.LoggedIn(),
+		Chapters:     []EbookChapter{{ChapterID: "ch_a", Title: "第一章 系统1与系统2", Index: 0}},
+		Comments:     []EbookReview{{ID: "r1", Author: "读者甲", Score: "5", Content: "认知科学里程碑", Likes: 99, CreateTime: 1700000300}},
 	}, nil
 }
 

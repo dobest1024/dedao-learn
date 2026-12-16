@@ -60,6 +60,15 @@ func (d *DB) migrate() error {
 			return fmt.Errorf("%w: %s", err, firstLine(stmt))
 		}
 	}
+	// 增量幂等列迁移（兼容旧版 learn.db）
+	for _, alter := range []string{
+		`ALTER TABLE products ADD COLUMN in_library INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE articles ADD COLUMN is_free_try INTEGER NOT NULL DEFAULT 0`,
+	} {
+		if _, err := d.sql.ExecContext(ctx, alter); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return fmt.Errorf("%w: %s", err, alter)
+		}
+	}
 	return nil
 }
 

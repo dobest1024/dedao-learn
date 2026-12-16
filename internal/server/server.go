@@ -183,6 +183,11 @@ func (s *Server) buildMux() http.Handler {
 	mux.HandleFunc("PATCH /api/products/{enid}", s.handlePatchProduct)
 	mux.HandleFunc("GET /api/recent", s.handleRecent)
 
+	// 官方全库与全站搜索（免登录可用）
+	mux.HandleFunc("GET /api/catalog/filter", s.handleCatalogFilter)
+	mux.HandleFunc("GET /api/catalog/products", s.handleCatalogProducts)
+	mux.HandleFunc("GET /api/catalog/search", s.handleCatalogSearch)
+
 	// 课程与单讲
 	mux.HandleFunc("GET /api/course/{enid}", s.handleCourse)
 	mux.HandleFunc("GET /api/lesson/{kind}/{enid}", s.handleLesson)
@@ -221,6 +226,7 @@ func (s *Server) buildMux() http.Handler {
 	mux.HandleFunc("POST /api/reveal", s.handleReveal)
 
 	// 电子书
+	mux.HandleFunc("GET /api/ebook/{enid}/detail", s.handleEbookDetail)
 	mux.HandleFunc("GET /api/ebook/{enid}/info", s.handleEbookInfo)
 	mux.HandleFunc("GET /api/ebook/{enid}/pages", s.handleEbookPages)
 	mux.HandleFunc("GET /api/ebook/{enid}/notes", s.handleEbookNotes)
@@ -268,8 +274,14 @@ func (s *Server) writeBackendErr(w http.ResponseWriter, err error) {
 		switch ue.Kind {
 		case "unauthorized":
 			writeErr(w, http.StatusUnauthorized, "unauthorized", nz(ue.Msg, "登录态已失效，请重新登录"))
-		case "rate_limited", "forbidden":
+		case "rate_limited":
 			writeErr(w, http.StatusTooManyRequests, "rate_limited", nz(ue.Msg, "请求过于频繁，请稍后再试"))
+		case "forbidden":
+			if strings.Contains(ue.Msg, "频率") || strings.Contains(ue.Msg, "风控") {
+				writeErr(w, http.StatusTooManyRequests, "rate_limited", ue.Msg)
+			} else {
+				writeErr(w, http.StatusForbidden, "forbidden", nz(ue.Msg, "该内容需登录已购或开通会员后学习"))
+			}
 		case "captcha":
 			writeErr(w, http.StatusTooManyRequests, "captcha", nz(ue.Msg, "触发安全验证，请先在得到网页端完成滑块验证"))
 		case "not_found":
@@ -305,6 +317,10 @@ func nz(s, def string) string {
 
 func validLessonKind(k string) bool {
 	return k == "course" || k == "odob"
+}
+
+func validCourseKind(k string) bool {
+	return k == "course" || k == "odob" || k == "odobGroup"
 }
 
 func validCategory(c string) bool {
@@ -704,6 +720,104 @@ func (s *Server) handleRecent(w http.ResponseWriter, _ *http.Request) {
 	writeOK(w, out)
 }
 
+// ───────────────────────── 官方全库与全站搜索 ─────────────────────────
+
+func parseCatalogQuery(r *http.Request) CatalogQuery {
+	q := r.URL.Query()
+	navType, _ := strconv.Atoi(q.Get("navType"))
+	page, _ := strconv.Atoi(q.Get("page"))
+	if page < 0 {
+		page = 0
+	}
+	pageSize, _ := strconv.Atoi(q.Get("pageSize"))
+	if pageSize <= 0 {
+		pageSize = 18
+	}
+	return CatalogQuery{
+		ProductType:  strings.TrimSpace(q.Get("productType")),
+		NavigationID: strings.TrimSpace(q.Get("navigationId")),
+		LabelID:      strings.TrimSpace(q.Get("labelId")),
+		ClassfcName:  strings.TrimSpace(q.Get("classfcName")),
+		NavType:      navType,
+		Sort:         strings.TrimSpace(q.Get("sort")),
+		Page:         page,
+		PageSize:     pageSize,
+		RequestID:    strings.TrimSpace(q.Get("requestId")),
+	}
+}
+
+func (s *Server) handleCatalogFilter(w http.ResponseWriter, r *http.Request) {
+	if s.backend == nil {
+		writeErr(w, http.StatusInternalServerError, "internal", "得到服务未就绪")
+		return
+	}
+	res, err := s.backend.CatalogFilter(parseCatalogQuery(r))
+	if err != nil {
+		s.writeBackendErr(w, err)
+		return
+	}
+	if res.ProductTypes == nil {
+		res.ProductTypes = []CatalogOption{}
+	}
+	if res.Navigations == nil {
+		res.Navigations = []CatalogOption{}
+	}
+	if res.Sorts == nil {
+		res.Sorts = []CatalogOption{}
+	}
+	writeOK(w, res)
+}
+
+func (s *Server) handleCatalogProducts(w http.ResponseWriter, r *http.Request) {
+	if s.backend == nil {
+		writeErr(w, http.StatusInternalServerError, "internal", "得到服务未就绪")
+		return
+	}
+	page, err := s.backend.CatalogProducts(parseCatalogQuery(r))
+	if err != nil {
+		s.writeBackendErr(w, err)
+		return
+	}
+	if page.List == nil {
+		page.List = []CatalogItem{}
+	}
+	shelf := s.db.LibraryEnidSet()
+	for i := range page.List {
+		if shelf[page.List[i].Enid] || (page.List[i].AliasID != "" && shelf[page.List[i].AliasID]) {
+			page.List[i].InShelf = true
+		}
+	}
+	writeOK(w, page)
+}
+
+func (s *Server) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
+	if s.backend == nil {
+		writeErr(w, http.StatusInternalServerError, "internal", "得到服务未就绪")
+		return
+	}
+	kw := strings.TrimSpace(r.URL.Query().Get("q"))
+	res, err := s.backend.CatalogSearch(kw)
+	if err != nil {
+		s.writeBackendErr(w, err)
+		return
+	}
+	if res.Hot == nil {
+		res.Hot = []string{}
+	}
+	if res.List == nil {
+		res.List = []CatalogItem{}
+	}
+	if len(res.List) > 0 {
+		shelf := s.db.LibraryEnidSet()
+		for i := range res.List {
+			if shelf[res.List[i].Enid] || (res.List[i].AliasID != "" && shelf[res.List[i].AliasID]) {
+				res.List[i].InShelf = true
+			}
+		}
+	}
+	writeOK(w, res)
+}
+
 // ───────────────────────── 课程与单讲 ─────────────────────────
 
 type chapterDTO struct {
@@ -726,6 +840,11 @@ func (s *Server) handleCourse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refresh := r.URL.Query().Get("refresh") == "1"
+	kindHint := strings.TrimSpace(r.URL.Query().Get("kind"))
+	if kindHint != "" && !validCourseKind(kindHint) {
+		writeErr(w, http.StatusBadRequest, "bad_request", "无效的课程类型 kind")
+		return
+	}
 
 	var cachedProd *db.Product
 	if p, err := s.db.GetProduct(enid); err == nil {
@@ -735,6 +854,10 @@ func (s *Server) handleCourse(w http.ResponseWriter, r *http.Request) {
 	rawCache, _ := s.db.CourseJSON(enid)
 	articles, _ := s.db.ListProductArticles(enid)
 	needFetch := refresh || cachedProd == nil || rawCache == "" || len(articles) == 0
+	if cachedProd != nil && kindHint != "" && cachedProd.Kind != kindHint {
+		cachedProd.Kind = kindHint
+		needFetch = true
+	}
 
 	var meta cachedCourseDetail
 	if !needFetch {
@@ -748,13 +871,17 @@ func (s *Server) handleCourse(w http.ResponseWriter, r *http.Request) {
 			s.writeBackendErr(w, ErrNotLoggedIn)
 			return
 		}
-		bundle, err := s.backend.Course(enid, cachedProd)
+		hintProd := cachedProd
+		if hintProd == nil && kindHint != "" {
+			hintProd = &db.Product{Enid: enid, Kind: kindHint}
+		}
+		bundle, err := s.backend.Course(enid, hintProd)
 		if err != nil {
 			s.writeBackendErr(w, err)
 			return
 		}
 		bundle.Product.Enid = enid
-		if err := s.db.UpsertProduct(bundle.Product); err != nil {
+		if err := s.db.UpsertCatalogProduct(bundle.Product); err != nil {
 			writeErr(w, http.StatusInternalServerError, "internal", "保存课程信息失败")
 			return
 		}
@@ -917,6 +1044,7 @@ func (s *Server) fetchAndSaveLesson(kind, enid string) (db.ArticleRow, []db.Bloc
 		PublishTime:  lb.PublishTime,
 		Duration:     dur,
 		HasVideo:     lb.Video != nil && lb.Video.URL != "",
+		IsFreeTry:    lb.IsFreeTry,
 		AudioAliasID: lb.AudioAliasID,
 		PlainText:    plain,
 		DetailJSON:   string(metaJSON),
@@ -947,9 +1075,15 @@ func (s *Server) handleLesson(w http.ResponseWriter, r *http.Request) {
 		if row, err := s.db.GetArticle(kind, enid); err == nil && row.BlocksJSON != "" {
 			if json.Unmarshal([]byte(row.BlocksJSON), &blocks) == nil {
 				_ = json.Unmarshal([]byte(row.DetailJSON), &meta)
-				ar = row
-				blocks = rewriteBlocksImages(blocks)
-				loaded = true
+				// 若匿名浏览时仅缓存了文稿而无音频流，登录后再次打开自动补拉完整音频权限
+				needAuthAudio := s.backend != nil && s.backend.LoggedIn() &&
+					(meta.Audio == nil || meta.Audio.URL == "") &&
+					(kind == "odob" || row.AudioAliasID != "")
+				if !needAuthAudio {
+					ar = row
+					blocks = rewriteBlocksImages(blocks)
+					loaded = true
+				}
 			}
 		}
 	}
@@ -1434,7 +1568,7 @@ func (s *Server) loadLessonAIContext(kind, enid string) ai.LessonContext {
 		return lc
 	}
 	ar, err := s.db.GetArticle(kind, enid)
-	if (err != nil || ar.PlainText == "") && s.backend != nil && s.backend.LoggedIn() {
+	if (err != nil || ar.PlainText == "") && s.backend != nil {
 		if fetched, _, _, fErr := s.fetchAndSaveLesson(kind, enid); fErr == nil {
 			ar = fetched
 			err = nil
@@ -1731,13 +1865,37 @@ func (s *Server) handleReveal(w http.ResponseWriter, r *http.Request) {
 
 // ───────────────────────── 电子书 ─────────────────────────
 
+func (s *Server) handleEbookDetail(w http.ResponseWriter, r *http.Request) {
+	enid := strings.TrimSpace(r.PathValue("enid"))
+	if enid == "" {
+		writeErr(w, http.StatusBadRequest, "bad_request", "缺少电子书 enid")
+		return
+	}
+	if s.backend == nil {
+		writeErr(w, http.StatusInternalServerError, "internal", "得到服务未就绪")
+		return
+	}
+	det, err := s.backend.EbookDetail(enid)
+	if err != nil {
+		s.writeBackendErr(w, err)
+		return
+	}
+	if det.Chapters == nil {
+		det.Chapters = []EbookChapter{}
+	}
+	if det.Comments == nil {
+		det.Comments = []EbookReview{}
+	}
+	writeOK(w, det)
+}
+
 func (s *Server) handleEbookInfo(w http.ResponseWriter, r *http.Request) {
 	enid := strings.TrimSpace(r.PathValue("enid"))
 	if enid == "" {
 		writeErr(w, http.StatusBadRequest, "bad_request", "缺少电子书 enid")
 		return
 	}
-	if s.backend == nil || !s.backend.LoggedIn() {
+	if s.backend == nil {
 		s.writeBackendErr(w, ErrNotLoggedIn)
 		return
 	}
@@ -1814,7 +1972,7 @@ func (s *Server) handleEbookPages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if s.backend == nil || !s.backend.LoggedIn() {
+	if s.backend == nil {
 		s.writeBackendErr(w, ErrNotLoggedIn)
 		return
 	}
@@ -1852,12 +2010,16 @@ func (s *Server) handleEbookNotes(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "缺少电子书 enid")
 		return
 	}
-	if s.backend == nil || !s.backend.LoggedIn() {
-		s.writeBackendErr(w, ErrNotLoggedIn)
+	if s.backend == nil {
+		writeOK(w, []EbookNote{})
 		return
 	}
 	notes, err := s.backend.EbookNotes(enid)
 	if err != nil {
+		if ue, ok := asUpstreamError(err); ok && (ue.Kind == "unauthorized" || ue.Kind == "forbidden") {
+			writeOK(w, []EbookNote{})
+			return
+		}
 		s.writeBackendErr(w, err)
 		return
 	}

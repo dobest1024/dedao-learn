@@ -115,6 +115,7 @@ type LessonBundle struct {
 	Author       string
 	PublishTime  int64
 	Duration     int
+	IsFreeTry    bool
 	AudioAliasID string
 	Blocks       []db.Block
 	PlainText    string
@@ -196,6 +197,106 @@ type EbookNote struct {
 	CreateTime   int64  `json:"createTime"`
 }
 
+// EbookReview 电子书公开书评（CONTRACT §4）。
+type EbookReview struct {
+	ID         string `json:"id"`
+	Author     string `json:"author"`
+	Avatar     string `json:"avatar"`
+	Score      string `json:"score"`
+	Title      string `json:"title,omitempty"`
+	Content    string `json:"content"`
+	Likes      int    `json:"likes"`
+	CreateTime int64  `json:"createTime"`
+}
+
+// EbookDetail 电子书公开详情、目录与书评（CONTRACT §4）。
+type EbookDetail struct {
+	Enid         string         `json:"enid"`
+	Title        string         `json:"title"`
+	Author       string         `json:"author"`
+	Cover        string         `json:"cover"`
+	Intro        string         `json:"intro"`
+	Score        string         `json:"score"`
+	DoubanScore  string         `json:"doubanScore,omitempty"`
+	Publisher    string         `json:"publisher"`
+	PublishTime  string         `json:"publishTime"`
+	WordCount    int            `json:"wordCount"`
+	PriceDesc    string         `json:"priceDesc"`
+	IsVip        bool           `json:"isVip"`
+	IsBuy        bool           `json:"isBuy"`
+	CanTrialRead bool           `json:"canTrialRead"`
+	CanRead      bool           `json:"canRead"`
+	Chapters     []EbookChapter `json:"chapters"`
+	Comments     []EbookReview  `json:"comments"`
+}
+
+// CatalogQuery 官方全部分类目录查询参数。
+type CatalogQuery struct {
+	ProductType  string
+	NavigationID string
+	LabelID      string
+	ClassfcName  string
+	NavType      int
+	Sort         string
+	Page         int
+	PageSize     int
+	RequestID    string
+}
+
+// CatalogOption 官方分类筛选项（含二级子项）。
+type CatalogOption struct {
+	Name       string          `json:"name"`
+	Value      string          `json:"value"`
+	SubOptions []CatalogOption `json:"subOptions,omitempty"`
+}
+
+// CatalogFilter 官方分类筛选器响应。
+type CatalogFilter struct {
+	Total        int             `json:"total"`
+	ProductTypes []CatalogOption `json:"productTypes"`
+	Navigations  []CatalogOption `json:"navigations"`
+	Sorts        []CatalogOption `json:"sorts"`
+}
+
+// CatalogItem 官方全库与全站搜索统一卡片条目。
+type CatalogItem struct {
+	Enid           string `json:"enid"`
+	Kind           string `json:"kind"` // "course"|"odob"|"odobGroup"|"ebook"
+	ItemType       int    `json:"itemType"`
+	ProductType    int    `json:"productType"`
+	Title          string `json:"title"`
+	Intro          string `json:"intro"`
+	Author         string `json:"author"`
+	Cover          string `json:"cover"`
+	CornerImg      string `json:"cornerImg"`
+	EpisodeCount   int    `json:"episodeCount"`
+	PriceDesc      string `json:"priceDesc"`
+	Duration       int    `json:"duration"`
+	Score          string `json:"score"`
+	UserScoreCount int    `json:"userScoreCount"`
+	LearnCount     int    `json:"learnCount"`
+	IsBuy          bool   `json:"isBuy"`
+	IsVip          bool   `json:"isVip"`
+	HasPlayAuth    bool   `json:"hasPlayAuth"`
+	InShelf        bool   `json:"inShelf"`
+	AliasID        string `json:"aliasId"`
+	DdURL          string `json:"ddUrl"`
+}
+
+// CatalogPage 官方全库分页结果。
+type CatalogPage struct {
+	List      []CatalogItem `json:"list"`
+	Total     int           `json:"total"`
+	HasMore   bool          `json:"hasMore"`
+	RequestID string        `json:"requestId"`
+}
+
+// CatalogSearchResult 官方全站搜索或热搜词响应。
+type CatalogSearchResult struct {
+	Hot  []string      `json:"hot"`
+	List []CatalogItem `json:"list"`
+}
+
 // Backend 抽象得到远端能力与账号会话管理（生产由 dedao+config 实现，测试由 FakeBackend 实现）。
 type Backend interface {
 	LoggedIn() bool
@@ -212,11 +313,16 @@ type Backend interface {
 	Products(category string) ([]db.Product, error)
 	Recent() ([]RecentEntry, error)
 
+	CatalogFilter(q CatalogQuery) (*CatalogFilter, error)
+	CatalogProducts(q CatalogQuery) (*CatalogPage, error)
+	CatalogSearch(q string) (*CatalogSearchResult, error)
+
 	Course(enid string, cached *db.Product) (*CourseBundle, error)
 	Lesson(kind, enid string) (*LessonBundle, error)
 	LessonAudioURL(kind, enid, audioAliasID string) (string, error)
 	Comments(kind, enid string, page, limit int) (*CommentPage, error)
 
+	EbookDetail(enid string) (*EbookDetail, error)
 	EbookInfo(enid string) (*EbookInfo, error)
 	EbookPages(enid, chapterID string, index int, layout EbookLayout) (*EbookChunk, error)
 	EbookNotes(enid string) ([]EbookNote, error)

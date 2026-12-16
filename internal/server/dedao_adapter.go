@@ -4,15 +4,26 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 
 	"dedao-learn/internal/config"
 	"dedao-learn/internal/db"
 	"dedao-learn/internal/dedao"
 )
 
+type courseBriefMeta struct {
+	cover        string
+	author       string
+	intro        string
+	episodeCount int
+}
+
 // DedaoBackend 将 internal/config.SessionStore 与 internal/dedao.Client 适配为 server.Backend。
 type DedaoBackend struct {
 	sessions *config.SessionStore
+
+	briefMu     sync.Mutex
+	courseBrief map[string]courseBriefMeta
 }
 
 // NewDedaoBackend 打开 dataDir 下的 session.json 并返回真实得到后端适配器。
@@ -21,7 +32,10 @@ func NewDedaoBackend(dataDir string) (*DedaoBackend, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &DedaoBackend{sessions: st}, nil
+	return &DedaoBackend{
+		sessions:    st,
+		courseBrief: make(map[string]courseBriefMeta),
+	}, nil
 }
 
 func mapDedaoErr(err error) error {
@@ -334,6 +348,195 @@ func (b *DedaoBackend) Recent() ([]RecentEntry, error) {
 	return out, nil
 }
 
+// CatalogFilter 查询官方全部分类目录筛选选项（免登录可用）。
+func (b *DedaoBackend) CatalogFilter(q CatalogQuery) (*CatalogFilter, error) {
+	cli := b.clientOrAnon()
+	res, err := cli.CatalogFilter(toDedaoCatalogQuery(q))
+	if err != nil {
+		return nil, mapDedaoErr(err)
+	}
+	return &CatalogFilter{
+		Total:        res.Total,
+		ProductTypes: mapDedaoCatalogOptions(res.ProductTypes),
+		Navigations:  mapDedaoCatalogOptions(res.Navigations),
+		Sorts:        mapDedaoCatalogOptions(res.Sorts),
+	}, nil
+}
+
+// CatalogProducts 查询官方全部分类目录分页内容列表（免登录可用）。
+func (b *DedaoBackend) CatalogProducts(q CatalogQuery) (*CatalogPage, error) {
+	cli := b.clientOrAnon()
+	page, err := cli.CatalogProducts(toDedaoCatalogQuery(q))
+	if err != nil {
+		return nil, mapDedaoErr(err)
+	}
+	list := make([]CatalogItem, 0, len(page.List))
+	for _, it := range page.List {
+		list = append(list, mapDedaoCatalogItem(it))
+	}
+	return &CatalogPage{
+		List:      list,
+		Total:     page.Total,
+		HasMore:   page.HasMore,
+		RequestID: page.RequestID,
+	}, nil
+}
+
+// CatalogSearch 查询得到官方全站搜索建议，或空关键词时返回热搜词（免登录可用）。
+func (b *DedaoBackend) CatalogSearch(q string) (*CatalogSearchResult, error) {
+	cli := b.clientOrAnon()
+	q = strings.TrimSpace(q)
+	if q == "" {
+		hot, err := cli.SearchHot()
+		if err != nil {
+			return nil, mapDedaoErr(err)
+		}
+		if hot == nil {
+			hot = []string{}
+		}
+		return &CatalogSearchResult{
+			Hot:  hot,
+			List: []CatalogItem{},
+		}, nil
+	}
+
+	items, err := cli.SearchSuggest(q, 10)
+	if err != nil {
+		return nil, mapDedaoErr(err)
+	}
+	list := make([]CatalogItem, 0, len(items))
+	for _, it := range items {
+		list = append(list, mapDedaoCatalogItem(it))
+	}
+
+	// SearchSuggest 的课程条目（type=66）不含封面图，针对前 5 门课程并发补齐封面与讲数并缓存
+	var missingIdx []int
+	for i := range list {
+		if list[i].Kind == "course" && list[i].Cover == "" && list[i].Enid != "" {
+			missingIdx = append(missingIdx, i)
+			if len(missingIdx) >= 5 {
+				break
+			}
+		}
+	}
+	if len(missingIdx) > 0 {
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 4)
+		for _, idx := range missingIdx {
+			enid := list[idx].Enid
+			b.briefMu.Lock()
+			cachedBrief, ok := b.courseBrief[enid]
+			b.briefMu.Unlock()
+			if ok {
+				applyCourseBrief(&list[idx], cachedBrief)
+				continue
+			}
+			wg.Add(1)
+			go func(slot int, courseEnid string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				ci, cErr := cli.CourseInfo(courseEnid)
+				if cErr != nil || ci == nil {
+					return
+				}
+				meta := courseBriefMeta{
+					cover:        nz(ci.ClassInfo.IndexImg, nz(ci.ClassInfo.SquareImg, ci.ClassInfo.Logo)),
+					author:       nz(ci.ClassInfo.LecturerNameAndTitle, ci.ClassInfo.LecturerName),
+					intro:        nz(ci.ClassInfo.Intro, ci.ClassInfo.Highlight),
+					episodeCount: nzInt(ci.ClassInfo.PhaseNum, ci.ClassInfo.CurrentArticleCount),
+				}
+				b.briefMu.Lock()
+				if len(b.courseBrief) > 512 {
+					b.courseBrief = make(map[string]courseBriefMeta)
+				}
+				b.courseBrief[courseEnid] = meta
+				b.briefMu.Unlock()
+				applyCourseBrief(&list[slot], meta)
+			}(idx, enid)
+		}
+		wg.Wait()
+	}
+
+	return &CatalogSearchResult{
+		Hot:  []string{},
+		List: list,
+	}, nil
+}
+
+func applyCourseBrief(dst *CatalogItem, meta courseBriefMeta) {
+	if dst.Cover == "" && meta.cover != "" {
+		dst.Cover = meta.cover
+	}
+	if meta.author != "" && (dst.Author == "" || !strings.Contains(dst.Author, "·")) {
+		dst.Author = meta.author
+	}
+	if dst.Intro == "" && meta.intro != "" {
+		dst.Intro = meta.intro
+	}
+	if dst.EpisodeCount == 0 && meta.episodeCount > 0 {
+		dst.EpisodeCount = meta.episodeCount
+		if dst.PriceDesc == "" {
+			dst.PriceDesc = "讲"
+		}
+	}
+}
+
+func toDedaoCatalogQuery(q CatalogQuery) dedao.CatalogQuery {
+	return dedao.CatalogQuery{
+		ProductType:  q.ProductType,
+		NavigationID: q.NavigationID,
+		LabelID:      q.LabelID,
+		ClassfcName:  q.ClassfcName,
+		NavType:      q.NavType,
+		Sort:         q.Sort,
+		Page:         q.Page,
+		PageSize:     q.PageSize,
+		RequestID:    q.RequestID,
+	}
+}
+
+func mapDedaoCatalogOptions(src []dedao.CatalogOption) []CatalogOption {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]CatalogOption, 0, len(src))
+	for _, o := range src {
+		out = append(out, CatalogOption{
+			Name:       o.Name,
+			Value:      o.Value,
+			SubOptions: mapDedaoCatalogOptions(o.SubOptions),
+		})
+	}
+	return out
+}
+
+func mapDedaoCatalogItem(it dedao.CatalogItem) CatalogItem {
+	return CatalogItem{
+		Enid:           it.Enid,
+		Kind:           it.Kind,
+		ItemType:       it.ItemType,
+		ProductType:    it.ProductType,
+		Title:          it.Title,
+		Intro:          it.Intro,
+		Author:         it.Author,
+		Cover:          it.Cover,
+		CornerImg:      it.CornerImg,
+		EpisodeCount:   it.EpisodeCount,
+		PriceDesc:      it.PriceDesc,
+		Duration:       it.Duration,
+		Score:          it.Score,
+		UserScoreCount: it.UserScoreCount,
+		LearnCount:     it.LearnCount,
+		IsBuy:          it.IsBuy,
+		IsVip:          it.IsVip,
+		HasPlayAuth:    it.HasPlayAuth,
+		InShelf:        it.InShelf,
+		AliasID:        it.AliasID,
+		DdURL:          it.DdURL,
+	}
+}
+
 func chapterKey(idStr string, id int) string {
 	idStr = strings.TrimSpace(idStr)
 	if idStr != "" && idStr != "0" {
@@ -354,39 +557,12 @@ func formatChapterTitle(orderName, name string) string {
 	return nz(name, orderName)
 }
 
-// Course 拉取课程 / 听书单本 / 名家讲书合集目录结构。
+// Course 拉取课程 / 听书单本 / 名家讲书合集目录结构（支持免登录浏览与自动类型探测）。
 func (b *DedaoBackend) Course(enid string, cached *db.Product) (*CourseBundle, error) {
 	cli := b.clientOrAnon()
 	// 1. 听书单本：CONTRACT §4 规定 chapters 只有一个 lesson（enid = audio alias id，kind=odob）
 	if cached != nil && cached.Kind == "odob" {
-		aliasID := cached.AliasID
-		dur := 0
-		summary := cached.Intro
-		if aliasID != "" {
-			if audios, aErr := cli.AudioByAlias(aliasID); aErr == nil && len(audios) > 0 {
-				dur = audios[0].Duration
-				if audios[0].Summary != "" {
-					summary = audios[0].Summary
-				}
-			}
-		}
-		lessonEnid := nz(aliasID, enid)
-		return &CourseBundle{
-			Product:  *cached,
-			Intro:    cached.Intro,
-			Lecturer: Lecturer{Name: cached.Author},
-			Chapters: nil,
-			Articles: []db.ArticleRow{{
-				Kind:         "odob",
-				Enid:         lessonEnid,
-				ProductEnid:  enid,
-				OrderNum:     1,
-				Title:        cached.Title,
-				Summary:      summary,
-				Duration:     dur,
-				AudioAliasID: lessonEnid,
-			}},
-		}, nil
+		return b.fetchSingleOdob(cli, enid, cached)
 	}
 
 	// 2. 名家讲书合集
@@ -394,15 +570,21 @@ func (b *DedaoBackend) Course(enid string, cached *db.Product) (*CourseBundle, e
 		return b.fetchOutsideGroup(cli, enid, cached)
 	}
 
-	// 3. 普通课程（若失败且未指明类型，尝试回退名家讲书合集）
+	// 3. 普通课程（若失败且未指明为 course，自动回退探测名家讲书合集 -> 单本听书）
 	ci, err := cli.CourseInfo(enid)
-	if err != nil {
-		if cached == nil {
+	if err != nil || (ci.ClassInfo.ID == 0 && strings.TrimSpace(ci.ClassInfo.Name) == "") {
+		if cached == nil || cached.Kind == "" {
 			if gb, gErr := b.fetchOutsideGroup(cli, enid, nil); gErr == nil {
 				return gb, nil
 			}
+			if ob, oErr := b.fetchSingleOdob(cli, enid, nil); oErr == nil {
+				return ob, nil
+			}
 		}
-		return nil, mapDedaoErr(err)
+		if err != nil {
+			return nil, mapDedaoErr(err)
+		}
+		return nil, &UpstreamError{Kind: "not_found", Code: 404, Msg: "未找到对应的课程"}
 	}
 	totalHint := nzInt(ci.ClassInfo.CurrentArticleCount, ci.ClassInfo.PhaseNum)
 	arts, err := cli.ArticlesAll(enid, totalHint)
@@ -449,6 +631,7 @@ func (b *DedaoBackend) Course(enid string, cached *db.Product) (*CourseBundle, e
 			Duration:     a.Duration(),
 			HasVideo:     a.HasVideo(),
 			IsRead:       a.IsRead,
+			IsFreeTry:    a.IsFreeTry || a.IsUserFreeTry || bool(a.IsBuy),
 			AudioAliasID: aliasID,
 		})
 	}
@@ -466,6 +649,101 @@ func (b *DedaoBackend) Course(enid string, cached *db.Product) (*CourseBundle, e
 		Chapters: chapters,
 		Articles: rows,
 	}, nil
+}
+
+func (b *DedaoBackend) fetchSingleOdob(cli *dedao.Client, enid string, cached *db.Product) (*CourseBundle, error) {
+	od, err := cli.OdobAudioDetail(enid)
+	if err != nil && cached != nil && cached.AliasID != "" && cached.AliasID != enid {
+		od, err = cli.OdobAudioDetail(cached.AliasID)
+	}
+	if err == nil && od != nil && (od.Title != "" || od.AliasID != "") {
+		var cachedTitle, cachedAuthor, cachedIntro, cachedCover, cachedAlias string
+		if cached != nil {
+			cachedTitle = cached.Title
+			cachedAuthor = cached.Author
+			cachedIntro = cached.Intro
+			cachedCover = cached.Cover
+			cachedAlias = cached.AliasID
+		}
+		aliasID := nz(od.AliasID, nz(cachedAlias, enid))
+		prod := db.Product{
+			Enid:         enid,
+			Category:     "odob",
+			Kind:         "odob",
+			AliasID:      aliasID,
+			Title:        nz(od.Title, cachedTitle),
+			Author:       nz(od.Author, cachedAuthor),
+			Intro:        nz(od.Summary, cachedIntro),
+			Cover:        nz(od.Cover, cachedCover),
+			TotalCount:   1,
+			PublishCount: 1,
+		}
+		if cached != nil {
+			prod.CustomGroup = cached.CustomGroup
+			prod.Pinned = cached.Pinned
+			prod.RemoteGroup = cached.RemoteGroup
+			prod.Progress = cached.Progress
+			prod.LastStudiedAt = cached.LastStudiedAt
+		}
+		return &CourseBundle{
+			Product: prod,
+			Intro:   nz(od.Intro, prod.Intro),
+			Lecturer: Lecturer{
+				Name:   prod.Author,
+				Title:  od.AuthorIntro,
+				Avatar: od.AuthorAvatar,
+			},
+			Chapters: nil,
+			Articles: []db.ArticleRow{{
+				Kind:         "odob",
+				Enid:         aliasID,
+				ProductEnid:  enid,
+				OrderNum:     1,
+				Title:        prod.Title,
+				Summary:      nz(od.Summary, prod.Intro),
+				PublishTime:  normUnixSec(od.PublishTime),
+				Duration:     od.Duration,
+				IsFreeTry:    od.HasPlayAuth || od.IsLimitFree || od.TrialDuration > 0,
+				AudioAliasID: aliasID,
+			}},
+		}, nil
+	}
+
+	// 离线兜底：本地已同步的已购听书仍可由 cached 构建目录
+	if cached != nil && cached.Title != "" {
+		aliasID := cached.AliasID
+		dur := 0
+		summary := cached.Intro
+		if aliasID != "" {
+			if audios, aErr := cli.AudioByAlias(aliasID); aErr == nil && len(audios) > 0 {
+				dur = audios[0].Duration
+				if audios[0].Summary != "" {
+					summary = audios[0].Summary
+				}
+			}
+		}
+		lessonEnid := nz(aliasID, enid)
+		return &CourseBundle{
+			Product:  *cached,
+			Intro:    cached.Intro,
+			Lecturer: Lecturer{Name: cached.Author},
+			Chapters: nil,
+			Articles: []db.ArticleRow{{
+				Kind:         "odob",
+				Enid:         lessonEnid,
+				ProductEnid:  enid,
+				OrderNum:     1,
+				Title:        cached.Title,
+				Summary:      summary,
+				Duration:     dur,
+				AudioAliasID: lessonEnid,
+			}},
+		}, nil
+	}
+	if err != nil {
+		return nil, mapDedaoErr(err)
+	}
+	return nil, &UpstreamError{Kind: "not_found", Code: 404, Msg: "未找到对应的听书内容"}
 }
 
 func buildCourseProductFromClassInfo(enid string, ci dedao.ClassInfo, rowsLen int, cached *db.Product) db.Product {
@@ -498,10 +776,23 @@ func buildCourseProductFromClassInfo(enid string, ci dedao.ClassInfo, rowsLen in
 	return prod
 }
 
+func cleanPossibleASTText(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmed, "[{") {
+		if _, _, plain, err := dedao.ParseArticleContent(trimmed); err == nil && strings.TrimSpace(plain) != "" {
+			return strings.TrimSpace(plain)
+		}
+	}
+	return trimmed
+}
+
 func (b *DedaoBackend) fetchOutsideGroup(cli *dedao.Client, enid string, cached *db.Product) (*CourseBundle, error) {
 	od, err := cli.OutsideDetail(enid)
 	if err != nil {
 		return nil, mapDedaoErr(err)
+	}
+	if strings.TrimSpace(od.SPU.Title) == "" && len(od.Items) == 0 {
+		return nil, &UpstreamError{Kind: "not_found", Code: 404, Msg: "未找到对应的讲书合集"}
 	}
 	rows := make([]db.ArticleRow, 0, len(od.Items))
 	for i, it := range od.Items {
@@ -516,7 +807,7 @@ func (b *DedaoBackend) fetchOutsideGroup(cli *dedao.Client, enid string, cached 
 			OrderNum:     i + 1,
 			Seq:          i,
 			Title:        it.Title,
-			Summary:      nz(it.Summary, it.Intro),
+			Summary:      nz(it.Summary, cleanPossibleASTText(it.Intro)),
 			PublishTime:  normUnixSec(it.Extra.PublishTime),
 			Duration:     nzInt(it.Extra.Duration, it.Extra.OdobAudioDetail.Duration),
 			IsRead:       it.Extra.ProgressIsFinish,
@@ -524,13 +815,15 @@ func (b *DedaoBackend) fetchOutsideGroup(cli *dedao.Client, enid string, cached 
 		})
 	}
 	totalCount, pubCount := clampLessonCounts(nzInt(od.Count, len(rows)), len(rows))
+	fullIntro := cleanPossibleASTText(nz(od.SPU.Intro, od.SPU.Extra.IntroText))
+	shortIntro := nz(strings.TrimSpace(od.SPU.Summary), fullIntro)
 	prod := db.Product{
 		Enid:         enid,
 		Category:     "odob",
 		Kind:         "odobGroup",
 		Title:        od.SPU.Title,
 		Author:       od.SPU.Extra.TeacherName,
-		Intro:        nz(od.SPU.Intro, od.SPU.Extra.IntroText),
+		Intro:        shortIntro,
 		Cover:        od.SPU.Icon,
 		TotalCount:   totalCount,
 		PublishCount: pubCount,
@@ -544,7 +837,7 @@ func (b *DedaoBackend) fetchOutsideGroup(cli *dedao.Client, enid string, cached 
 	}
 	return &CourseBundle{
 		Product: prod,
-		Intro:   prod.Intro,
+		Intro:   nz(fullIntro, shortIntro),
 		Lecturer: Lecturer{
 			Name:   od.SPU.Extra.TeacherName,
 			Title:  od.SPU.Extra.TeacherIntro,
@@ -587,7 +880,29 @@ func convertDedaoBlocks(src []dedao.Block) []db.Block {
 	return out
 }
 
-// Lesson 拉取单讲结构化正文与音视频元数据。
+const lockedLessonMsg = "该讲为付费内容，登录已购或开通会员后可学习"
+const lockedEbookMsg = "该电子书需登录已购或开通电子书会员后阅读"
+
+func isPaywallErr(err error, loggedIn bool) bool {
+	var ae *dedao.APIError
+	if !errors.As(err, &ae) || ae == nil {
+		return false
+	}
+	if !loggedIn && ae.Kind == dedao.ErrKindUnauthorized {
+		return true
+	}
+	if ae.Kind == dedao.ErrKindBusiness {
+		lower := strings.ToLower(ae.Msg)
+		for _, kw := range []string{"user no legal", "未购买", "请购买", "无权限", "购买后", "开通会员", "会员专享", "付费", "read token 为空"} {
+			if strings.Contains(lower, kw) || strings.Contains(ae.Msg, kw) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Lesson 拉取单讲结构化正文与音视频元数据（未购锁定单讲返回友好 forbidden 中文提示）。
 func (b *DedaoBackend) Lesson(kind, enid string) (*LessonBundle, error) {
 	cli := b.clientOrAnon()
 	aType := 1
@@ -596,11 +911,21 @@ func (b *DedaoBackend) Lesson(kind, enid string) (*LessonBundle, error) {
 	}
 	lc, err := cli.Lesson(aType, enid)
 	if err != nil {
+		if isPaywallErr(err, b.LoggedIn()) {
+			return nil, &UpstreamError{Kind: "forbidden", Code: 403, Msg: lockedLessonMsg}
+		}
 		return nil, mapDedaoErr(err)
 	}
+	hasMedia := (lc.Audio != nil && lc.Audio.MP3PlayURL != "") || (lc.Video != nil && lc.Video.URL != "")
+	isAllowed := lc.Info != nil && (bool(lc.Info.IsBuy) || lc.Info.IsFreeTry || lc.Info.IsUserFreeTry)
+	if len(lc.Blocks) == 0 && !hasMedia && !isAllowed {
+		return nil, &UpstreamError{Kind: "forbidden", Code: 403, Msg: lockedLessonMsg}
+	}
+
 	lb := &LessonBundle{
 		Kind:      kind,
 		Enid:      enid,
+		IsFreeTry: isAllowed,
 		Blocks:    convertDedaoBlocks(lc.Blocks),
 		PlainText: lc.PlainText,
 	}
@@ -704,18 +1029,118 @@ func (b *DedaoBackend) Comments(_, enid string, page, limit int) (*CommentPage, 
 	return out, nil
 }
 
-// EbookInfo 获取电子书详情与章节目录。
-func (b *DedaoBackend) EbookInfo(enid string) (*EbookInfo, error) {
-	cli, _, err := b.activeClient()
+// EbookDetail 获取电子书公开详情、目录预览、可读状态与热门书评（免登录可用）。
+func (b *DedaoBackend) EbookDetail(enid string) (*EbookDetail, error) {
+	cli := b.clientOrAnon()
+	det, err := cli.EbookDetail(enid)
 	if err != nil {
-		return nil, err
+		return nil, mapDedaoErr(err)
 	}
+
+	var (
+		wg       sync.WaitGroup
+		cmts     *dedao.EbookCommentPage
+		chs      []dedao.EbookChapter
+		canRead  bool
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		cmts, _ = cli.EbookComments(enid, 1, 15)
+	}()
+	go func() {
+		defer wg.Done()
+		if fetched, chErr := cli.EbookChapters(enid); chErr == nil && len(fetched) > 0 {
+			chs = fetched
+			canRead = true
+		}
+	}()
+	wg.Wait()
+
+	chapters := make([]EbookChapter, 0, len(chs)+len(det.CatalogList))
+	if canRead {
+		for _, c := range chs {
+			chapters = append(chapters, EbookChapter{
+				ChapterID: c.ChapterID,
+				Title:     c.Title,
+				Index:     c.Index,
+			})
+		}
+	} else {
+		// 未登录或无 read/token 权限时，用公开 catalog_list 提供完整目录预览且不阻塞详情展示
+		for i, c := range det.CatalogList {
+			title := strings.TrimSpace(c.Text)
+			if title == "" {
+				continue
+			}
+			href := strings.TrimSpace(c.Href)
+			if hash := strings.IndexByte(href, '#'); hash >= 0 {
+				href = href[:hash]
+			}
+			if href == "" {
+				href = "toc_" + strconv.Itoa(i)
+			}
+			chapters = append(chapters, EbookChapter{
+				ChapterID: href,
+				Title:     title,
+				Index:     len(chapters),
+			})
+		}
+	}
+
+	reviews := make([]EbookReview, 0)
+	score := det.Score
+	if cmts != nil {
+		if score == "" && cmts.AverageScore != "" {
+			score = cmts.AverageScore
+		}
+		for _, c := range cmts.List {
+			reviews = append(reviews, EbookReview{
+				ID:         c.ID,
+				Author:     c.Author,
+				Avatar:     c.Avatar,
+				Score:      c.Score,
+				Title:      c.Title,
+				Content:    c.Content,
+				Likes:      c.Likes,
+				CreateTime: normUnixSec(c.CreateTime),
+			})
+		}
+	}
+
+	return &EbookDetail{
+		Enid:         nz(det.Enid, enid),
+		Title:        nz(det.Title, det.OperatingTitle),
+		Author:       nz(det.Author, det.BookAuthor),
+		Cover:        det.Cover,
+		Intro:        det.Intro,
+		Score:        score,
+		DoubanScore:  det.DoubanScore,
+		Publisher:    det.Publisher,
+		PublishTime:  det.PublishTime,
+		WordCount:    det.Count,
+		PriceDesc:    det.PriceDesc,
+		IsVip:        det.IsVip,
+		IsBuy:        det.IsBuy,
+		CanTrialRead: det.CanTrialRead,
+		CanRead:      canRead,
+		Chapters:     chapters,
+		Comments:     reviews,
+	}, nil
+}
+
+// EbookInfo 获取电子书详情与章节目录（使用 clientOrAnon，支持免费试读与已登录畅读）。
+func (b *DedaoBackend) EbookInfo(enid string) (*EbookInfo, error) {
+	cli := b.clientOrAnon()
 	det, err := cli.EbookDetail(enid)
 	if err != nil {
 		return nil, mapDedaoErr(err)
 	}
 	chs, err := cli.EbookChapters(enid)
 	if err != nil {
+		if isPaywallErr(err, b.LoggedIn()) {
+			return nil, &UpstreamError{Kind: "forbidden", Code: 403, Msg: lockedEbookMsg}
+		}
 		return nil, mapDedaoErr(err)
 	}
 	chapters := make([]EbookChapter, 0, len(chs))
@@ -736,10 +1161,7 @@ func (b *DedaoBackend) EbookInfo(enid string) (*EbookInfo, error) {
 
 // EbookPages 按版式获取电子书分页 SVG（底层由 dedao 客户端执行 0.2 req/s 令牌桶限流与 AES 解密）。
 func (b *DedaoBackend) EbookPages(enid, chapterID string, index int, layout EbookLayout) (*EbookChunk, error) {
-	cli, _, err := b.activeClient()
-	if err != nil {
-		return nil, err
-	}
+	cli := b.clientOrAnon()
 	chunk, err := cli.EbookPages(enid, chapterID, index, dedao.PageLayout{
 		Width:      layout.Width,
 		Height:     layout.Height,
@@ -748,6 +1170,9 @@ func (b *DedaoBackend) EbookPages(enid, chapterID string, index int, layout Eboo
 		FontFamily: layout.FontFamily,
 	})
 	if err != nil {
+		if isPaywallErr(err, b.LoggedIn()) {
+			return nil, &UpstreamError{Kind: "forbidden", Code: 403, Msg: lockedEbookMsg}
+		}
 		return nil, mapDedaoErr(err)
 	}
 	pages := make([]EbookPage, 0, len(chunk.Pages))
@@ -765,14 +1190,21 @@ func (b *DedaoBackend) EbookPages(enid, chapterID string, index int, layout Eboo
 	}, nil
 }
 
-// EbookNotes 获取电子书云端书摘与笔记。
+// EbookNotes 获取电子书个人云端书摘与笔记（未登录或无权限时优雅降级为空列表）。
 func (b *DedaoBackend) EbookNotes(enid string) ([]EbookNote, error) {
-	cli, _, err := b.activeClient()
-	if err != nil {
-		return nil, err
+	if !b.LoggedIn() {
+		return []EbookNote{}, nil
 	}
+	cli := b.clientOrAnon()
 	notes, err := cli.EbookNotes(enid)
 	if err != nil {
+		if isPaywallErr(err, b.LoggedIn()) {
+			return []EbookNote{}, nil
+		}
+		var ae *dedao.APIError
+		if errors.As(err, &ae) && (ae.Kind == dedao.ErrKindUnauthorized || ae.Kind == dedao.ErrKindBusiness) {
+			return []EbookNote{}, nil
+		}
 		return nil, mapDedaoErr(err)
 	}
 	out := make([]EbookNote, 0, len(notes))
