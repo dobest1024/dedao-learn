@@ -129,19 +129,29 @@ export function SelectionToolbar({
     }
   }, [noteOpen]);
 
-  // 计算不超出视口的居中坐标
+  // 计算不超出视口上下左右边界的居中坐标
   useLayoutEffect(() => {
     if (!target) return;
-    const el = barRef.current;
-    const width = el?.offsetWidth || 340;
-    const height = el?.offsetHeight || 44;
-    const cx = target.rect.left + target.rect.width / 2;
-    const half = width / 2;
-    const clampedLeft = Math.max(half + 12, Math.min(window.innerWidth - half - 12, cx));
-    const preferTop = target.rect.top - 10;
-    const below = preferTop - height < 12;
-    const top = below ? target.rect.bottom + 10 : preferTop;
-    setPos({ left: clampedLeft, top, below });
+    const compute = () => {
+      const el = barRef.current;
+      const width = el?.offsetWidth || 340;
+      const height = el?.offsetHeight || 44;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const cx = target.rect.left + target.rect.width / 2;
+      const half = width / 2;
+      const clampedLeft = Math.max(half + 12, Math.min(Math.max(half + 12, vw - half - 12), cx));
+      const preferTop = target.rect.top - 10;
+      const below = preferTop - height < 12;
+      const rawTop = below ? target.rect.bottom + 10 : preferTop;
+      const clampedTop = below
+        ? Math.max(12, Math.min(Math.max(12, vh - height - 12), rawTop))
+        : Math.max(height + 12, Math.min(Math.max(height + 12, vh - 12), rawTop));
+      setPos({ left: clampedLeft, top: clampedTop, below });
+    };
+    compute();
+    window.addEventListener("resize", compute);
+    return () => window.removeEventListener("resize", compute);
   }, [target, noteOpen]);
 
   // 点击浮条外部或按 Esc 关闭

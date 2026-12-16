@@ -13,6 +13,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import {
   api,
+  apiUrl,
   fmtDuration,
   imgUrl,
   type Block,
@@ -94,6 +95,19 @@ function normalizeListRuns(block: Block): { flatRuns: Run[]; itemSpans: [number,
     itemSpans.push([start, cursor]);
   });
   return { flatRuns, itemSpans };
+}
+
+function isSafeHttpUrl(url?: string): boolean {
+  return Boolean(url && /^https?:\/\//i.test(url.trim()));
+}
+
+/** 解析文稿内嵌音频块地址：仅放行 /api/media 代理地址或 http(s) 音频直链；纯音频 aliasId 由顶部 CompanionPlayer 承载，返回空串跳过。 */
+function resolveInlineAudioSrc(rawUrl?: string): string {
+  const raw = (rawUrl || "").trim();
+  if (!raw) return "";
+  if (/^\/api\/media\b/.test(raw)) return apiUrl(raw);
+  if (/^https?:\/\//i.test(raw)) return apiUrl("/api/media?u=" + encodeURIComponent(raw));
+  return "";
 }
 
 function formatDate(ts: number): string {
@@ -496,9 +510,9 @@ export function LessonView(props: LessonViewProps) {
       let node: React.ReactNode = seg.text;
       if (seg.run.bold) node = <strong>{node}</strong>;
       if (seg.run.highlight) node = <span className="dd-run-official-hl">{node}</span>;
-      if (seg.run.link) {
+      if (isSafeHttpUrl(seg.run.link)) {
         node = (
-          <a href={seg.run.link} target="_blank" rel="noreferrer">
+          <a href={seg.run.link!.trim()} target="_blank" rel="noopener noreferrer">
             {node}
           </a>
         );
@@ -593,9 +607,9 @@ export function LessonView(props: LessonViewProps) {
                       let node: React.ReactNode = piece;
                       if (seg.run.bold) node = <strong>{node}</strong>;
                       if (seg.run.highlight) node = <span className="dd-run-official-hl">{node}</span>;
-                      if (seg.run.link) {
+                      if (isSafeHttpUrl(seg.run.link)) {
                         node = (
-                          <a href={seg.run.link} target="_blank" rel="noreferrer">
+                          <a href={seg.run.link!.trim()} target="_blank" rel="noopener noreferrer">
                             {node}
                           </a>
                         );
@@ -669,15 +683,17 @@ export function LessonView(props: LessonViewProps) {
           </div>
         );
 
-      case "audio":
-        if (block.url) {
+      case "audio": {
+        const audioSrc = resolveInlineAudioSrc(block.url);
+        if (audioSrc) {
           return (
             <div key={index} className="dd-block" style={{ margin: "1em 0" }}>
-              <audio controls src={imgUrl(block.url)} style={{ width: "100%" }} />
+              <audio controls src={audioSrc} style={{ width: "100%" }} />
             </div>
           );
         }
         return null;
+      }
 
       case "paragraph":
       default:
@@ -989,6 +1005,54 @@ export function LessonView(props: LessonViewProps) {
           const el = e.currentTarget;
           if (el.scrollTop + el.clientHeight >= el.scrollHeight - 48) {
             void markLessonRead(true);
+          }
+          if (toolbarTarget) {
+            const scrollRect = el.getBoundingClientRect();
+            if (toolbarTarget.mode === "selection") {
+              const sel = window.getSelection();
+              if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
+                setToolbarTarget(null);
+              } else {
+                const r = sel.getRangeAt(0).getBoundingClientRect();
+                if (
+                  (r.width === 0 && r.height === 0) ||
+                  r.bottom < scrollRect.top + 8 ||
+                  r.top > scrollRect.bottom - 8
+                ) {
+                  setToolbarTarget(null);
+                } else {
+                  setToolbarTarget((prev) =>
+                    prev && prev.mode === "selection"
+                      ? {
+                          ...prev,
+                          rect: { top: r.top, bottom: r.bottom, left: r.left, width: r.width },
+                        }
+                      : prev,
+                  );
+                }
+              }
+            } else {
+              const hlEl = articleBodyRef.current?.querySelector(
+                `[data-hl-id="${CSS.escape(toolbarTarget.highlight.id)}"]`,
+              );
+              if (!hlEl) {
+                setToolbarTarget(null);
+              } else {
+                const r = hlEl.getBoundingClientRect();
+                if (r.bottom < scrollRect.top + 8 || r.top > scrollRect.bottom - 8) {
+                  setToolbarTarget(null);
+                } else {
+                  setToolbarTarget((prev) =>
+                    prev && prev.mode === "existing"
+                      ? {
+                          ...prev,
+                          rect: { top: r.top, bottom: r.bottom, left: r.left, width: r.width },
+                        }
+                      : prev,
+                  );
+                }
+              }
+            }
           }
         }}
       >

@@ -9,11 +9,13 @@ import {
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
+  imgUrl,
   type EbookChapter,
   type EbookInfo,
   type EbookPage,
 } from "../../api/client";
 import { useAppStore } from "../../stores/app";
+import { sanitizeEbookSvg } from "./svgSanitize";
 import "./ebook.css";
 
 type EbookPaperTheme = "default" | "paper" | "celadon" | "dark";
@@ -71,26 +73,13 @@ function clampDim(v: number, min: number, max: number): number {
 }
 
 /**
- * 将服务端返回的 <svg width="..." height="..."> 转换为自适应 viewBox，
- * 避免裁剪或留白（参考 dedao-dl EbookReaderPage.tsx）。
- */
-function svgWithViewBox(page: EbookPage): string {
-  const gt = page.svg.indexOf(">");
-  if (gt < 0) return page.svg;
-  const root = page.svg
-    .slice(0, gt)
-    .replace(/\s+width="[^"]*"/i, "")
-    .replace(/\s+height="[^"]*"/i, "");
-  return `${root} viewBox="0 0 ${page.width} ${page.height}" preserveAspectRatio="xMidYMin meet"${page.svg.slice(gt)}`;
-}
-
-/**
  * 单页 SVG 懒挂载：仅当进入视口附近 1600px 内才挂载真实 SVG DOM，
  * 远离视口时卸载为等宽高比空白盒，避免长章数万个 <text> 节点卡顿。
  */
 function LazySvgPage({ page }: { page: EbookPage }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [mounted, setMounted] = useState(false);
+  const safeSvg = useMemo(() => (mounted ? sanitizeEbookSvg(page, imgUrl) : ""), [mounted, page]);
 
   useEffect(() => {
     const el = hostRef.current;
@@ -124,7 +113,7 @@ function LazySvgPage({ page }: { page: EbookPage }) {
       {mounted ? (
         <div
           className="dd-svg-page-inner"
-          dangerouslySetInnerHTML={{ __html: svgWithViewBox(page) }}
+          dangerouslySetInnerHTML={{ __html: safeSvg }}
         />
       ) : null}
     </div>
