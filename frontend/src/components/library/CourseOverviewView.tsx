@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo } from "react";
 import { ArrowLeft, FileText, Pin, Play } from "lucide-react";
 import { api, fmtDuration, imgUrl, type CourseDetail, type Lesson } from "../../api/client";
-import { useAppStore } from "../../stores/app";
+import { resolveContentBackTarget, useAppStore } from "../../stores/app";
 import { Button, EmptyState, Spinner } from "../common";
 
 export interface CourseOverviewViewProps {
@@ -15,12 +15,11 @@ export interface CourseOverviewViewProps {
 export function CourseOverviewView({ detail, onDetailPatch }: CourseOverviewViewProps) {
   const route = useAppStore((s) => s.route);
   const loggedIn = useAppStore((s) => s.loggedIn);
-  const activeCourseFromCatalog = useAppStore((s) => s.activeCourseFromCatalog);
   const navigate = useAppStore((s) => s.navigate);
   const bumpLibrary = useAppStore((s) => s.bumpLibrary);
   const toast = useAppStore((s) => s.toast);
 
-  const fromCatalog = Boolean(route.fromCatalog ?? activeCourseFromCatalog);
+  const fromCatalog = Boolean(route.fromCatalog);
 
   const allLessons = useMemo<Lesson[]>(
     () => (detail ? detail.chapters.flatMap((c) => c.lessons) : []),
@@ -65,6 +64,13 @@ export function CourseOverviewView({ detail, onDetailPatch }: CourseOverviewView
   }
 
   const { product, lecturer, intro } = detail;
+  const backTarget = resolveContentBackTarget({
+    fromCatalog,
+    inLibrary: Boolean(product.inLibrary),
+    category: product.category,
+    kind: product.kind,
+  });
+  const showCatalogMode = backTarget.route.view === "catalog";
 
   const togglePin = async () => {
     try {
@@ -81,24 +87,22 @@ export function CourseOverviewView({ detail, onDetailPatch }: CourseOverviewView
     <div style={{ flex: 1, minWidth: 0, height: "100%", display: "flex", flexDirection: "column", background: "var(--paper)" }}>
       <header className="sip-topbar wails-drag">
         <div className="wails-no-drag" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          {fromCatalog && (
-            <button
-              type="button"
-              data-testid="back-to-catalog-btn"
-              onClick={() => navigate({ view: "catalog" })}
-              className="sip-btn sip-btn--secondary sip-btn--sm"
-              style={{ gap: 5 }}
-            >
-              <ArrowLeft size={13} />
-              <span>返回官方全库</span>
-            </button>
-          )}
+          <button
+            type="button"
+            data-testid={backTarget.testId}
+            onClick={() => navigate(backTarget.route)}
+            className="sip-btn sip-btn--secondary sip-btn--sm"
+            style={{ gap: 5 }}
+          >
+            <ArrowLeft size={13} />
+            <span>{backTarget.label}</span>
+          </button>
           <div style={{ fontSize: 13, color: "var(--muted)" }}>
             {product.kind === "odob" ? "听书概览" : product.kind === "odobGroup" ? "讲书合集概览" : "课程概览"}
           </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          {loggedIn && !fromCatalog && (
+          {loggedIn && !showCatalogMode && (
             <Button
               variant="ghost"
               size="sm"

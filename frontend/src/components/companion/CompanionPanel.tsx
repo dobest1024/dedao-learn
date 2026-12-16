@@ -45,6 +45,7 @@ import { runeLength } from "../reader/offsets";
 import { HIGHLIGHT_COLORS } from "../reader/palette";
 import { CardDeckPanel } from "./CardDeckPanel";
 import { ChatModelPicker } from "./ChatModelPicker";
+import { CommentBody } from "./CommentBody";
 import { MarkdownBody } from "./markdown";
 import "./companion.css";
 
@@ -1607,7 +1608,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                           </span>
                         ) : null}
                       </div>
-                      <div className="dd-comment-body">{c.content}</div>
+                      <CommentBody text={c.content} testId={`comment-body-${c.id}`} />
                       <div style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
                         <button
                           type="button"
@@ -1681,7 +1682,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                             </span>
                           ) : null}
                         </div>
-                        <div className="dd-comment-body">{c.content}</div>
+                        <CommentBody text={c.content} testId={`comment-body-${c.id}`} />
                         {c.reply ? (
                           <div className="dd-comment-reply">
                             <strong style={{ color: "var(--ink)" }}>{c.replyAuthor || "作者"}：</strong>

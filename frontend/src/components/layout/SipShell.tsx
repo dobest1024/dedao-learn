@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import type { CourseDetail, LessonKind } from "../../api/client";
+import type { Category, CourseDetail, LessonKind } from "../../api/client";
 import { useAppStore } from "../../stores/app";
 import { SIP_LAYOUT } from "../../theme/tokens";
 import { LoginPanel, LoginView } from "../auth/LoginView";
@@ -43,7 +43,13 @@ function pickExport<P = any>(fileHint: string, exportName: string): React.Compon
 }
 
 const CatalogViewComp = pickExport<{}>("/CatalogView.tsx", "CatalogView");
-const LessonViewComp = pickExport<{ kind: LessonKind; enid: string; hasOutlinePane?: boolean }>(
+const LessonViewComp = pickExport<{
+  kind: LessonKind;
+  enid: string;
+  hasOutlinePane?: boolean;
+  courseInLibrary?: boolean | null;
+  courseCategory?: Category | null;
+}>(
   "/LessonView.tsx",
   "LessonView",
 );
@@ -77,6 +83,7 @@ export function SipShell() {
   const middleWidth = useAppStore((s) => s.middleWidth);
   const setMiddleWidth = useAppStore((s) => s.setMiddleWidth);
   const companionOpen = useAppStore((s) => s.companionOpen);
+  const outlineCollapsed = useAppStore((s) => s.outlineCollapsed);
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const commandOpen = useAppStore((s) => s.commandOpen);
   const setCommandOpen = useAppStore((s) => s.setCommandOpen);
@@ -128,10 +135,12 @@ export function SipShell() {
       activeCourseKind === "odob" ||
       matchingCourseDetail?.product.kind === "odob");
 
+  // 课程目录中栏是否可用；阅读单讲时可一键收起（收起后仍保持挂载以继续加载课程元信息）
   const showMiddleColumn =
     (route.view === "course" || route.view === "lesson") &&
     Boolean(outlineCourseEnid) &&
     !isSingleOdobLesson;
+  const middleCollapsed = showMiddleColumn && route.view === "lesson" && outlineCollapsed;
 
   return (
     <div
@@ -156,8 +165,10 @@ export function SipShell() {
               courseEnid={outlineCourseEnid}
               activeLessonEnid={route.view === "lesson" ? route.enid : undefined}
               width={middleWidth}
+              collapsed={middleCollapsed}
               onLoaded={setCourseDetail}
             />
+            {middleCollapsed ? null : (
             <Splitter
               testId="splitter-middle"
               value={middleWidth}
@@ -167,6 +178,7 @@ export function SipShell() {
               edge="right"
               onChange={setMiddleWidth}
             />
+            )}
           </>
         )}
 
@@ -210,6 +222,8 @@ export function SipShell() {
                     kind={route.kind || "course"}
                     enid={route.enid || ""}
                     hasOutlinePane={showMiddleColumn}
+                    courseInLibrary={matchingCourseDetail ? Boolean(matchingCourseDetail.product.inLibrary) : null}
+                    courseCategory={matchingCourseDetail?.product.category ?? null}
                   />
                 ) : (
                   <PlaceholderStage title="文稿阅读器加载中" desc="正在接入 LessonView 组件…" />

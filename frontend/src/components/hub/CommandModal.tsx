@@ -245,9 +245,17 @@ export function CommandModal() {
     for (const p of results?.products || []) {
       list.push({
         id: `p-${p.enid}`,
-        group: "已购课程与书籍",
+        group: p.inLibrary === false ? "最近浏览（未购）" : "已购课程与书籍",
         title: p.title,
-        subtitle: `${p.author}${p.category === "ebook" ? " · 已购电子书" : p.category === "odob" ? " · 已购听书" : " · 已购课程"}`,
+        subtitle: `${p.author}${
+          p.inLibrary === false
+            ? " · 官方全库"
+            : p.category === "ebook"
+              ? " · 已购电子书"
+              : p.category === "odob"
+                ? " · 已购听书"
+                : " · 已购课程"
+        }`,
         icon:
           p.category === "ebook" ? (
             <BookOpen size={14} />
@@ -264,13 +272,16 @@ export function CommandModal() {
               kind: p.kind,
               category: p.category,
               aliasId: p.aliasId,
+              // 浏览过但未购的条目仍按官方全库链路打开
+              fromCatalog: p.inLibrary === false,
             }),
           );
         },
       });
     }
 
-    const localEnids = new Set((results?.products || []).map((p) => p.enid));
+    // 本地检索会返回浏览过的未购条目（inLibrary=false），只有已购书房条目才算「已购」
+    const localEnids = new Set((results?.products || []).filter((p) => p.inLibrary === true).map((p) => p.enid));
     for (const c of catalogHits.slice(0, 12)) {
       const kindTag = catalogKindLabel(c.kind);
       const scale = formatCatalogScale(c);
@@ -305,7 +316,8 @@ export function CommandModal() {
               enid: c.enid,
               kind: c.kind,
               aliasId: c.aliasId,
-              fromCatalog: true,
+              // 已购条目按书房链路打开（顶栏返回书房），未购才走官方全库链路
+              fromCatalog: !owned,
               preferEbookDetail: true,
             }),
           );

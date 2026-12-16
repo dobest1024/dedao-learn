@@ -436,7 +436,7 @@
 }
 
 .dd-ebook-column.is-full {
-  max-width: none;
+  max-width: 1240px;
   width: 100%;
 }
 

@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  FileCheck,
   Highlighter,
   RefreshCw,
   Search,
@@ -20,7 +21,7 @@ import {
   type CoursePrefetchStatus,
   type Lesson,
 } from "../../api/client";
-import { useAppStore } from "../../stores/app";
+import { resolveContentBackTarget, useAppStore } from "../../stores/app";
 import { EmptyState, Spinner } from "../common";
 import { useReaderBridge } from "../reader/bridge";
 
@@ -30,6 +31,8 @@ export interface CourseOutlinePaneProps {
   courseEnid: string;
   activeLessonEnid?: string;
   width: number;
+  /** 阅读页收起目录：保持挂载继续加载课程元信息，仅隐藏 */
+  collapsed?: boolean;
   onLoaded?: (detail: CourseDetail) => void;
 }
 
@@ -37,16 +40,21 @@ export interface CourseOutlinePaneProps {
  * 三栏工作台中栏（表面 --list）：章节折叠树 + 单讲列表。
  * 显示时长、已读圆点/状态、划线数、已离线标记，支持正倒序切换与本课搜索。
  */
-export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoaded }: CourseOutlinePaneProps) {
+export function CourseOutlinePane({
+  courseEnid,
+  activeLessonEnid,
+  width,
+  collapsed = false,
+  onLoaded,
+}: CourseOutlinePaneProps) {
   const route = useAppStore((s) => s.route);
   const activeCourseKind = useAppStore((s) => s.activeCourseKind);
-  const activeCourseFromCatalog = useAppStore((s) => s.activeCourseFromCatalog);
   const navigate = useAppStore((s) => s.navigate);
   const highlightVersion = useAppStore((s) => s.highlightVersion);
   const toast = useAppStore((s) => s.toast);
 
   const courseKind = route.productKind || activeCourseKind || undefined;
-  const fromCatalog = Boolean(route.fromCatalog ?? activeCourseFromCatalog);
+  const fromCatalog = Boolean(route.fromCatalog);
 
   const [detail, setDetail] = useState<CourseDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -219,6 +227,13 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
     }
   };
 
+  const backTarget = resolveContentBackTarget({
+    fromCatalog,
+    inLibrary: detail ? Boolean(detail.product.inLibrary) : null,
+    category: detail?.product.category ?? null,
+    kind: detail?.product.kind || courseKind || null,
+  });
+
   const openLesson = (l: Lesson) => {
     navigate({
       view: "lesson",
@@ -233,12 +248,13 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
   return (
     <section
       data-testid="course-outline-pane"
+      aria-hidden={collapsed || undefined}
       style={{
         width,
         flexShrink: 0,
         height: "100%",
         background: "var(--list)",
-        display: "flex",
+        display: collapsed ? "none" : "flex",
         flexDirection: "column",
         overflow: "hidden",
       }}
@@ -248,16 +264,10 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
         <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, flex: 1 }}>
           <button
             type="button"
-            data-testid={fromCatalog ? "outline-back-catalog-btn" : undefined}
-            title={fromCatalog ? "返回官方全库" : "返回书房"}
-            onClick={() =>
-              fromCatalog
-                ? navigate({ view: "catalog" })
-                : navigate({
-                    view: "library",
-                    category: detail?.product.category || "bauhinia",
-                  })
-            }
+            data-testid={backTarget.route.view === "catalog" ? "outline-back-catalog-btn" : "outline-back-library-btn"}
+            title={backTarget.label}
+            aria-label={backTarget.label}
+            onClick={() => navigate(backTarget.route)}
             className="sip-btn sip-btn--ghost sip-btn--icon"
           >
             <ArrowLeft size={14.5} />
@@ -549,7 +559,7 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
                               </span>
                             </div>
 
-                            {/* 元信息行：时长、已读、划线数、已离线、视频 */}
+                            {/* 元信息行：试读（仅未购）、时长、文稿已存小图标、续听、划线数、已离线、视频（已读由左侧勾选表示） */}
                             <div
                               style={{
                                 paddingLeft: 21,
@@ -577,14 +587,20 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
                                 </span>
                               )}
                               {lesson.duration > 0 && <span>{fmtDuration(lesson.duration)}</span>}
+                              {(lesson.contentCached || doneLessonEnidSet.has(lesson.enid)) && (
+                                <span
+                                  data-testid={`lesson-cached-${lesson.enid}`}
+                                  title="文稿已存本地"
+                                  aria-label="文稿已存本地"
+                                  style={{ display: "inline-flex", alignItems: "center", opacity: 0.45 }}
+                                >
+                                  <FileCheck size={10} />
+                                </span>
+                              )}
                               {lesson.listenPosition > 0 && !lesson.isRead && (
                                 <span style={{ color: "var(--accent)" }}>
                                   续听 {fmtDuration(lesson.listenPosition)}
                                 </span>
-                              )}
-                              {lesson.isRead && <span>已读</span>}
-                              {(lesson.contentCached || doneLessonEnidSet.has(lesson.enid)) && (
-                                <span data-testid={`lesson-cached-${lesson.enid}`}>文稿已存</span>
                               )}
                               {lesson.highlightCount > 0 && (
                                 <span style={{ display: "inline-flex", alignItems: "center", gap: 2, color: "var(--accent)" }}>

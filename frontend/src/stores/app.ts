@@ -105,6 +105,65 @@ export function buildContentRoute(target: ContentNavigationTarget): AppRoute {
   };
 }
 
+export interface ContentBackTarget {
+  label: string;
+  route: AppRoute;
+  testId: string;
+}
+
+/**
+ * 课程 / 单讲 / 听书顶栏「返回」目标统一判定：
+ * - 只有真正从官方全库进入、且该内容不在已购书房时才返回官方全库；
+ * - 已购（inLibrary）或非全库链路：听书返回听书书架，其余返回书房对应分类。
+ */
+export function resolveContentBackTarget(opts: {
+  fromCatalog?: boolean;
+  inLibrary?: boolean | null;
+  category?: Category | null;
+  kind?: ProductKind | LessonKind | null;
+}): ContentBackTarget {
+  if (opts.fromCatalog && !opts.inLibrary) {
+    return { label: "返回官方全库", route: { view: "catalog" }, testId: "back-to-catalog-btn" };
+  }
+  const isOdob =
+    opts.category === "odob" || (!opts.category && (opts.kind === "odob" || opts.kind === "odobGroup"));
+  if (isOdob) {
+    return {
+      label: "返回听书书架",
+      route: { view: "library", category: "odob" },
+      testId: "back-to-odob-shelf-btn",
+    };
+  }
+  return {
+    label: "返回书房",
+    route: { view: "library", category: opts.category === "ebook" ? "ebook" : "bauhinia" },
+    testId: "back-to-library-btn",
+  };
+}
+
+/** 阅读视图（进入时触发专注模式：左侧导航自动收为图标栏） */
+export function isReadingView(view: RouteView): boolean {
+  return view === "lesson" || view === "ebookReader";
+}
+
+const FOCUS_AUTO_COLLAPSE_KEY = "dedao-focus-auto-collapse";
+const OUTLINE_COLLAPSED_KEY = "dedao-outline-collapsed";
+
+function readLocalBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = window.localStorage?.getItem(key);
+    if (raw === "1") return true;
+    if (raw === "0") return false;
+  } catch {}
+  return fallback;
+}
+
+function writeLocalBool(key: string, value: boolean) {
+  try {
+    window.localStorage?.setItem(key, value ? "1" : "0");
+  } catch {}
+}
+
 export type ToastKind = "info" | "success" | "error";
 
 export interface ToastItem {
@@ -203,6 +262,12 @@ export interface AppState {
 
   settings: Settings;
   sidebarCollapsed: boolean;
+  /** 进入阅读视图前用户的侧栏折叠状态（专注模式离开阅读视图时恢复；null 表示未处于自动收起） */
+  sidebarBeforeFocus: boolean | null;
+  /** 阅读时自动收起左侧导航（本机偏好，默认开） */
+  focusAutoCollapse: boolean;
+  /** 阅读页课程目录中栏是否收起（本机偏好） */
+  outlineCollapsed: boolean;
   middleWidth: number;
   companionOpen: boolean;
   companionWidth: number;
@@ -227,6 +292,9 @@ export interface AppState {
 
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebar: () => void;
+  setFocusAutoCollapse: (on: boolean) => void;
+  setOutlineCollapsed: (collapsed: boolean) => void;
+  toggleOutline: () => void;
   setMiddleWidth: (w: number) => void;
   setCompanionOpen: (open: boolean) => void;
   setCompanionWidth: (w: number) => void;
@@ -275,6 +343,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     colorMode: initialAppearance.colorMode,
   },
   sidebarCollapsed: false,
+  sidebarBeforeFocus: null,
+  focusAutoCollapse: typeof window !== "undefined" ? readLocalBool(FOCUS_AUTO_COLLAPSE_KEY, true) : true,
+  outlineCollapsed: typeof window !== "undefined" ? readLocalBool(OUTLINE_COLLAPSED_KEY, false) : false,
   middleWidth: SIP_LAYOUT.MIDDLE_DEFAULT_W,
   companionOpen: false,
   companionWidth: 380,
@@ -372,12 +443,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     let nextActiveKind = state.activeCourseKind;
     let nextFromCatalog = state.activeCourseFromCatalog;
     let normalizedNext: AppRoute = { ...next };
+    // 仅当上一视图就是同一课程的概览/单讲链路时才继承「从官方全库进入」，
+    // 防止从书房 / 继续学习 / 统计 / ⌘K 等入口打开同一课程时残留「返回官方全库」
+    const prevChainCourse =
+      prev.view === "course" ? prev.enid : prev.view === "lesson" ? prev.productEnid || state.activeCourseEnid : null;
+    const inheritFromCatalog = (target: string | null | undefined) =>
+      Boolean(target && prevChainCourse && target === prevChainCourse && prev.fromCatalog);
 
     if (next.view === "course" && next.enid) {
       const sameCourse = next.enid === state.activeCourseEnid;
       nextActiveCourse = next.enid;
       nextActiveKind = next.productKind ?? (sameCourse ? state.activeCourseKind : null);
-      nextFromCatalog = next.fromCatalog ?? (sameCourse ? state.activeCourseFromCatalog : false);
+      nextFromCatalog = next.fromCatalog ?? inheritFromCatalog(next.enid);
       normalizedNext = {
         ...normalizedNext,
         productKind: nextActiveKind ?? undefined,
@@ -388,7 +465,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const sameCourse = Boolean(targetCourse && targetCourse === state.activeCourseEnid);
       if (targetCourse) nextActiveCourse = targetCourse;
       nextActiveKind = next.productKind ?? (sameCourse ? state.activeCourseKind : null);
-      nextFromCatalog = next.fromCatalog ?? (sameCourse ? state.activeCourseFromCatalog : false);
+      nextFromCatalog = next.fromCatalog ?? inheritFromCatalog(targetCourse);
       normalizedNext = {
         ...normalizedNext,
         productEnid: targetCourse ?? next.productEnid,
@@ -399,26 +476,57 @@ export const useAppStore = create<AppState>((set, get) => ({
       nextFromCatalog = next.view === "catalog";
     }
 
+    // 专注模式：进入阅读视图自动收起左侧导航，离开时恢复进入前的状态（不改写用户偏好）
+    const focusPatch: Partial<AppState> = {};
+    const wasReading = isReadingView(prev.view);
+    const willRead = isReadingView(normalizedNext.view);
+    if (willRead && !wasReading && state.focusAutoCollapse && state.sidebarBeforeFocus === null) {
+      focusPatch.sidebarBeforeFocus = state.sidebarCollapsed;
+      focusPatch.sidebarCollapsed = true;
+    } else if (!willRead && state.sidebarBeforeFocus !== null) {
+      focusPatch.sidebarCollapsed = state.sidebarBeforeFocus;
+      focusPatch.sidebarBeforeFocus = null;
+    }
+
     set({
       prevRoute: prev,
       route: normalizedNext,
       activeCourseEnid: nextActiveCourse,
       activeCourseKind: nextActiveKind,
       activeCourseFromCatalog: nextFromCatalog,
+      ...focusPatch,
     });
   },
 
   goBack: () => {
-    const prev = get().prevRoute;
-    if (prev) {
-      set({ route: prev, prevRoute: null });
-    } else {
-      set({ route: { view: "catalog" } });
+    const state = get();
+    const prev = state.prevRoute;
+    const target: AppRoute = prev || { view: "catalog" };
+    const focusPatch: Partial<AppState> = {};
+    if (!isReadingView(target.view) && state.sidebarBeforeFocus !== null) {
+      focusPatch.sidebarCollapsed = state.sidebarBeforeFocus;
+      focusPatch.sidebarBeforeFocus = null;
     }
+    set({ route: target, prevRoute: null, ...focusPatch });
   },
 
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+  setFocusAutoCollapse: (on) => {
+    writeLocalBool(FOCUS_AUTO_COLLAPSE_KEY, on);
+    const s = get();
+    if (!on && s.sidebarBeforeFocus !== null) {
+      // 关闭自动收起时立即还原进入阅读前的侧栏状态
+      set({ focusAutoCollapse: false, sidebarCollapsed: s.sidebarBeforeFocus, sidebarBeforeFocus: null });
+      return;
+    }
+    set({ focusAutoCollapse: on });
+  },
+  setOutlineCollapsed: (collapsed) => {
+    writeLocalBool(OUTLINE_COLLAPSED_KEY, collapsed);
+    set({ outlineCollapsed: collapsed });
+  },
+  toggleOutline: () => get().setOutlineCollapsed(!get().outlineCollapsed),
   setMiddleWidth: (w) => set({ middleWidth: w }),
   setCompanionOpen: (open) => set({ companionOpen: open }),
   setCompanionWidth: (w) => set({ companionWidth: Math.round(Math.min(440, Math.max(340, w))) }),

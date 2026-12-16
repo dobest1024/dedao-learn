@@ -50,8 +50,17 @@ export const EBOOK_PREFETCH_POLL_MS = 3500;
 export const EBOOK_WIDTH_MAX: Record<EbookWidthMode, number> = {
   standard: 820,
   wide: 1120,
-  full: 2400,
+  // 「全面撑开」也设上限，避免超宽屏一行过长
+  full: 1200,
 };
+
+/** 伴读栏打开时「全面撑开」自动收为适中版心（仅渲染换算，不改写用户偏好） */
+export function resolveEbookEffectiveWidthMode(
+  widthMode: EbookWidthMode,
+  companionOpen: boolean,
+): EbookWidthMode {
+  return widthMode === "full" && companionOpen ? "standard" : widthMode;
+}
 
 interface EbookPrefs {
   fontSize: number;
@@ -271,6 +280,7 @@ export function EbookReader(props: EbookReaderProps) {
   const [prefs, setPrefs] = useState<EbookPrefs>(initialPrefLoad.prefs);
   const [tocWidth, setTocWidth] = useState<number>(initialPrefLoad.prefs.tocWidth || EBOOK_TOC_DEFAULT_W);
   const [tocQuery, setTocQuery] = useState<string>("");
+  const effectiveWidthMode = resolveEbookEffectiveWidthMode(prefs.widthMode, companionOpen);
   const prevNonFullWidthRef = useRef<"standard" | "wide">(
     initialPrefLoad.prefs.widthMode === "wide" ? "wide" : "standard",
   );
@@ -338,8 +348,8 @@ export function EbookReader(props: EbookReaderProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const activeTocBtnRef = useRef<HTMLButtonElement | null>(null);
   const settingsAnchorRef = useRef<HTMLDivElement | null>(null);
-  const widthModeRef = useRef<EbookWidthMode>(prefs.widthMode);
-  widthModeRef.current = prefs.widthMode;
+  const widthModeRef = useRef<EbookWidthMode>(effectiveWidthMode);
+  widthModeRef.current = effectiveWidthMode;
   const activeChapterRef = useRef<EbookChapter | null>(null);
   const refreshingBookRef = useRef(false);
   const inFlightRef = useRef(false);
@@ -487,7 +497,7 @@ export function EbookReader(props: EbookReaderProps) {
     const scheduleMeasure = () => {
       if (timer !== undefined) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        const next = computeEbookStageDims(stageRef.current, prefs.widthMode);
+        const next = computeEbookStageDims(stageRef.current, effectiveWidthMode);
         setDims((prev) => {
           if (!prev) return next;
           const dw = Math.abs(next.w - prev.w);
@@ -521,7 +531,7 @@ export function EbookReader(props: EbookReaderProps) {
       if (timer !== undefined) window.clearTimeout(timer);
       ro.disconnect();
     };
-  }, [prefs.widthMode, tocOpen, companionOpen, loadingInfo]);
+  }, [effectiveWidthMode, tocOpen, companionOpen, loadingInfo]);
 
   // 版式参数（宽 / 高 / 字号 / 行距 / 字体）改变时重置本地已完成章节集合，等待新版式首屏完成后重新预取
   const clientLayoutSig = dims
@@ -1091,8 +1101,10 @@ export function EbookReader(props: EbookReaderProps) {
             }`}
             title={
               prefs.widthMode === "full"
-                ? "恢复适中版心（当前已全面撑开阅读区）"
-                : "全面撑开阅读区 / 恢复适中版心"
+                ? companionOpen
+                  ? "恢复适中版心（全面撑开中，伴读栏打开时自动收为适中宽度）"
+                  : "恢复适中版心（当前已全面撑开阅读区）"
+                : "全面撑开阅读区（伴读栏打开时自动收为适中宽度）"
             }
             onClick={toggleFullWidth}
           >
@@ -1370,7 +1382,7 @@ export function EbookReader(props: EbookReaderProps) {
         <div
           ref={stageRef}
           data-testid="ebook-stage"
-          className={`dd-ebook-stage ${prefs.widthMode === "full" ? "is-full" : ""}`}
+          className={`dd-ebook-stage ${effectiveWidthMode === "full" ? "is-full" : ""}`}
           onMouseUp={inspectSvgSelection}
           onScroll={(e) => {
             lastActivityRef.current = Date.now();
@@ -1392,9 +1404,9 @@ export function EbookReader(props: EbookReaderProps) {
           <div
             data-testid="ebook-column"
             className={`dd-ebook-column ${
-              prefs.widthMode === "full"
+              effectiveWidthMode === "full"
                 ? "is-full"
-                : prefs.widthMode === "wide"
+                : effectiveWidthMode === "wide"
                   ? "is-wide"
                   : ""
             }`}

@@ -34,6 +34,8 @@ export function SettingsView() {
   const appInfo = useAppStore((s) => s.appInfo);
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const focusAutoCollapse = useAppStore((s) => s.focusAutoCollapse);
+  const setFocusAutoCollapse = useAppStore((s) => s.setFocusAutoCollapse);
   const toast = useAppStore((s) => s.toast);
 
   const aiSectionRef = useRef<HTMLDivElement | null>(null);
@@ -347,13 +349,54 @@ export function SettingsView() {
 
               <SliderRow
                 label="自定义版心最大宽度"
-                valueText={settings.readerWidth === 0 ? "全面撑开 (100%)" : `${settings.readerWidth} px`}
+                valueText={settings.readerWidth === 0 ? "全面撑开（≤40 字/行，伴读栏打开时收为标准）" : `${settings.readerWidth} px`}
                 min={540}
                 max={860}
                 step={20}
                 value={settings.readerWidth === 0 ? 860 : settings.readerWidth}
                 onChange={(v) => void updateSettings({ readerWidth: v })}
               />
+
+              {/* 专注模式：进入单讲 / 电子书阅读时左侧导航自动收为图标栏，离开后恢复 */}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                  <span style={{ fontSize: 13, fontWeight: 500 }}>阅读时自动收起侧栏</span>
+                  <span style={{ fontSize: 12, color: "var(--muted)" }}>
+                    进入文稿或电子书阅读时左侧导航收为图标栏，离开阅读后恢复原状态
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={focusAutoCollapse}
+                  data-testid="settings-focus-auto-collapse"
+                  onClick={() => setFocusAutoCollapse(!focusAutoCollapse)}
+                  style={{
+                    width: 40,
+                    height: 22,
+                    flexShrink: 0,
+                    borderRadius: 999,
+                    padding: 2,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: focusAutoCollapse ? "flex-end" : "flex-start",
+                    background: focusAutoCollapse ? "var(--accent-dot)" : "var(--list)",
+                    border: "1px solid var(--border)",
+                    transition: "background 120ms ease",
+                  }}
+                >
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 16,
+                      height: 16,
+                      borderRadius: "50%",
+                      background: "var(--paper)",
+                      boxShadow: "0 1px 2px color-mix(in srgb, var(--ink) 20%, transparent)",
+                    }}
+                  />
+                </button>
+              </div>
 
               {/* 实时纸样预览 */}
               <div

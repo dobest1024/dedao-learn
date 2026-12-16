@@ -11,7 +11,7 @@ import {
 import React, { useEffect, useRef, useState } from "react";
 import { fmtDuration } from "../../api/client";
 import { useAppStore } from "../../stores/app";
-import { PLAYER_RATES, usePlayerStore } from "../../stores/player";
+import { isSameTrack, PLAYER_RATES, usePlayerStore } from "../../stores/player";
 import { SeekBar } from "./SeekBar";
 import "./player.css";
 
@@ -26,6 +26,8 @@ export function MiniPlayer() {
   const duration = usePlayerStore((s) => s.duration);
   const rate = usePlayerStore((s) => s.rate);
   const queue = usePlayerStore((s) => s.queue);
+  const readingTrack = usePlayerStore((s) => s.readingTrack);
+  const loadLesson = usePlayerStore((s) => s.loadLesson);
 
   const toggle = usePlayerStore((s) => s.toggle);
   const seek = usePlayerStore((s) => s.seek);
@@ -53,10 +55,15 @@ export function MiniPlayer() {
   if (!lesson) return null;
 
   // 若用户正在阅读该讲，且未开始播放且进度为 0，隐藏底部条避免与顶部伴听卡视觉重复；一旦播放过或切到别处则始终驻留
-  const onSameLesson = route.view === "lesson" && route.enid === lesson.enid && route.kind === lesson.kind;
+  const readingActive = route.view === "lesson" && Boolean(readingTrack);
+  const onSameLesson = readingActive
+    ? isSameTrack(readingTrack, lesson)
+    : route.view === "lesson" && route.enid === lesson.enid && route.kind === lesson.kind;
   if (onSameLesson && !playing && currentTime <= 0) {
     return null;
   }
+  // 正在阅读另一讲而播放器停在其他讲：明确标注（播放中 / 已暂停）并提供「切到本讲」
+  const playingOther = readingActive && !onSameLesson && readingTrack !== null;
 
   const effDur = duration || lesson.duration || 0;
   const shownTime = previewSec ?? currentTime;
@@ -92,12 +99,31 @@ export function MiniPlayer() {
           })
         }
       >
-        <span className="dd-mini-title">{lesson.title}</span>
+        <span className="dd-mini-title">
+          {playingOther ? (
+            <span className="dd-mini-other-tag" data-testid="mini-player-other-tag">
+              {playing || loading ? "正在播放：其他讲" : "上次播放：其他讲"}
+            </span>
+          ) : null}
+          {lesson.title}
+        </span>
         <span className="dd-mini-sub">
           {lesson.productTitle}
           {lesson.author ? ` · ${lesson.author}` : ""}
         </span>
       </button>
+
+      {playingOther && readingTrack ? (
+        <button
+          type="button"
+          data-testid="mini-player-switch-btn"
+          className="sip-btn sip-btn--secondary sip-btn--sm"
+          title={`切换为正在阅读的：${readingTrack.title}`}
+          onClick={() => loadLesson(readingTrack, { autoPlay: true })}
+        >
+          切到本讲
+        </button>
+      ) : null}
 
       <div className="dd-player-controls">
         <button

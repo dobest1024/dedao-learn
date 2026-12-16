@@ -243,7 +243,8 @@ describe("EbookReader helpers & full-width / 120-chapter TOC", () => {
 
     expect(useAppStore.getState().settings.readerWidth).toBe(0);
     expect(stage.classList.contains("is-full")).toBe(true);
-    expect(stage.style.maxWidth).toBe("none");
+    // 「全面撑开」也有上限：约 40em（18px 字号 → 720px）
+    expect(stage.style.maxWidth).toBe("720px");
     expect(saveSettingsSpy).toHaveBeenCalledWith(expect.objectContaining({ readerWidth: 0 }));
 
     // 再次点击恢复先前的 680px 标准版心

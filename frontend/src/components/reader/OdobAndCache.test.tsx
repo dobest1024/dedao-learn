@@ -609,7 +609,7 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
     expect(host.querySelector('[data-testid="course-outline-pane"]')).toBeTruthy();
   });
 
-  it("runs CourseOutlinePane course prefetch capsule to 全课已存 ✓ and displays 文稿已存 marks", async () => {
+  it("runs CourseOutlinePane course prefetch capsule to 全课已存 ✓ and displays 文稿已存 icons", async () => {
     vi.useFakeTimers();
 
     vi.spyOn(api, "course").mockResolvedValue({
@@ -677,7 +677,7 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
       await Promise.resolve();
     });
 
-    expect(host.querySelector('[data-testid="lesson-cached-c_econ_l1"]')?.textContent).toBe("文稿已存");
+    expect(host.querySelector('[data-testid="lesson-cached-c_econ_l1"]')?.getAttribute("title")).toBe("文稿已存本地");
     expect(host.querySelector('[data-testid="lesson-cached-c_econ_l2"]')).toBeNull();
 
     const prefetchBtn = host.querySelector('[data-testid="course-prefetch-btn"]') as HTMLButtonElement;
@@ -698,7 +698,7 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
     });
 
     expect(prefetchBtn.textContent).toContain("全课已存 ✓");
-    expect(host.querySelector('[data-testid="lesson-cached-c_econ_l2"]')?.textContent).toBe("文稿已存");
+    expect(host.querySelector('[data-testid="lesson-cached-c_econ_l2"]')?.getAttribute("title")).toBe("文稿已存本地");
   });
 
   it("wires explicit refresh buttons in EbookDetailView & EbookReader and self-heals expired audio URL once per lesson", async () => {

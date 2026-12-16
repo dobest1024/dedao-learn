@@ -42,6 +42,33 @@ export function trackFromDetail(d: LessonDetail): PlayerTrack | null {
   };
 }
 
+export type ReadingSyncDecision = "load" | "same" | "keep";
+
+/**
+ * 打开单讲时全局播放器与正在阅读的这一讲如何同步：
+ * - 播放器空闲 / 已暂停：切到本讲（加载元数据不自动播放，进度用本讲 listenPosition）→ "load"
+ * - 已是本讲 → "same"
+ * - 正在播放（或缓冲中）其他讲：保持播放不打断 → "keep"
+ */
+export function decideReadingSync(
+  cur: Pick<PlayerTrack, "enid" | "kind"> | null,
+  playing: boolean,
+  loading: boolean,
+  track: Pick<PlayerTrack, "enid" | "kind">,
+): ReadingSyncDecision {
+  if (!cur) return "load";
+  if (cur.enid === track.enid && cur.kind === track.kind) return "same";
+  if (playing || loading) return "keep";
+  return "load";
+}
+
+export function isSameTrack(
+  a: Pick<PlayerTrack, "enid" | "kind"> | null | undefined,
+  b: Pick<PlayerTrack, "enid" | "kind"> | null | undefined,
+): boolean {
+  return Boolean(a && b && a.enid === b.enid && a.kind === b.kind);
+}
+
 function readSavedRate(): number {
   try {
     const v = Number(window.localStorage?.getItem("dedao-player-rate"));
@@ -58,6 +85,8 @@ function persistRate(rate: number) {
 
 export interface PlayerState {
   lesson: PlayerTrack | null;
+  /** 当前正在阅读的单讲音轨（阅读页挂载时登记，离开时清空），供播放条判断「正在播放其他讲」 */
+  readingTrack: PlayerTrack | null;
   queue: PlayerTrack[];
   rate: number;
   currentTime: number;
@@ -71,6 +100,9 @@ export interface PlayerState {
   sleepRemainingSec: number;
 
   // Actions
+  /** 登记正在阅读的单讲并按 decideReadingSync 同步播放器（暂停/空闲时切曲目不自动播放；播放中不打断） */
+  syncReadingTrack: (track: PlayerTrack) => ReadingSyncDecision;
+  clearReadingTrack: (track?: Pick<PlayerTrack, "enid" | "kind">) => void;
   loadLesson: (track: PlayerTrack, opts?: { autoPlay?: boolean; startAt?: number }) => void;
   play: () => void;
   pause: () => void;
@@ -411,6 +443,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
   return {
     lesson: null,
+    readingTrack: null,
     queue: [],
     rate: typeof window !== "undefined" ? readSavedRate() : 1,
     currentTime: 0,
@@ -422,6 +455,23 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     sleepMode: null,
     sleepUntil: null,
     sleepRemainingSec: 0,
+
+    syncReadingTrack: (track) => {
+      const st = get();
+      const decision = decideReadingSync(st.lesson, st.playing, st.loading, track);
+      set({ readingTrack: track });
+      if (decision === "load") {
+        get().loadLesson(track, { autoPlay: false });
+      }
+      return decision;
+    },
+
+    clearReadingTrack: (track) => {
+      const cur = get().readingTrack;
+      if (!cur) return;
+      if (track && !isSameTrack(cur, track)) return;
+      set({ readingTrack: null });
+    },
 
     loadLesson: (track, opts) => {
       const cur = get().lesson;

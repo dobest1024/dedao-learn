@@ -140,8 +140,8 @@
   border: 1px solid var(--border);
   background: var(--list);
   font-family: var(--font-serif);
-  font-size: 13.5px;
-  line-height: 1.68;
+  font-size: 14px;
+  line-height: 1.72;
   color: var(--ink);
   display: flex;
   flex-direction: column;
@@ -190,8 +190,8 @@
   padding: 10px 12px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--border);
-  font-size: 13px;
-  line-height: 1.64;
+  font-size: 14px;
+  line-height: 1.72;
   word-break: break-word;
   flex-shrink: 0;
   display: flex;
@@ -916,7 +916,7 @@
 }
 
 .dd-note-card {
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: var(--paper);
@@ -928,8 +928,8 @@
 
 .dd-note-quote {
   font-family: var(--font-serif);
-  font-size: 13px;
-  line-height: 1.62;
+  font-size: 14px;
+  line-height: 1.72;
   color: var(--ink);
   white-space: pre-wrap;
 }
@@ -943,11 +943,11 @@
 }
 
 .dd-note-thought {
-  padding: 6px 9px;
+  padding: 7px 10px;
   border-radius: var(--radius-sm);
   background: var(--list);
-  font-size: 12px;
-  line-height: 1.55;
+  font-size: 13.5px;
+  line-height: 1.7;
   color: var(--ink);
   white-space: pre-wrap;
 }
@@ -970,21 +970,27 @@
 }
 
 .dd-comment-card {
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: var(--paper);
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 10px;
   flex-shrink: 0;
+}
+
+/* 卡片之间留 10–12px（父级 gap 9px + 3px） */
+.dd-comment-card + .dd-comment-card {
+  margin-top: 3px;
 }
 
 .dd-comment-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
+  font-size: 12px;
+  line-height: 1.5;
   color: var(--muted);
 }
 
@@ -993,26 +999,61 @@
   color: var(--ink);
 }
 
+.dd-comment-body-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
 .dd-comment-body {
-  font-size: 12.5px;
-  line-height: 1.62;
+  font-size: 14px;
+  line-height: 1.75;
   color: var(--ink);
+  word-break: break-word;
+}
+
+.dd-comment-body.is-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  line-clamp: 5;
+  overflow: hidden;
+}
+
+.dd-comment-p {
+  margin: 0;
+}
+
+.dd-comment-p + .dd-comment-p {
+  margin-top: 0.6em;
+}
+
+.dd-comment-toggle {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--accent);
+  padding: 1px 0;
+}
+
+.dd-comment-toggle:hover {
+  text-decoration: underline;
 }
 
 .dd-comment-reply {
-  padding: 7px 10px;
+  padding: 8px 11px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--list);
-  font-size: 12px;
-  line-height: 1.55;
+  font-size: 13.5px;
+  line-height: 1.7;
   color: var(--muted);
 }
 
 /* Markdown */
 .dd-md {
-  font-size: 13px;
-  line-height: 1.68;
+  font-size: 14px;
+  line-height: 1.72;
   color: var(--ink);
   display: flex;
   flex-direction: column;
@@ -1031,12 +1072,12 @@
 
 .dd-md-h1,
 .dd-md-h2 {
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .dd-md-h3,
 .dd-md-h4 {
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .dd-md-ul,

@@ -72,14 +72,16 @@ export function CompanionPlayer({ detail }: { detail: LessonDetail }) {
 
   const isCurrent = Boolean(track && lesson && lesson.enid === track.enid && lesson.kind === track.kind);
 
-  // 打开单讲时：若全局播放器空闲，预装载本讲并恢复断点（不打断正在播放的其他讲）
+  const syncReadingTrack = usePlayerStore((s) => s.syncReadingTrack);
+  const clearReadingTrack = usePlayerStore((s) => s.clearReadingTrack);
+
+  // 打开单讲时：全局播放器空闲或已暂停 → 切到本讲（只加载元数据与断点，不自动播放）；
+  // 正在播放其他讲 → 不打断，仅登记正在阅读的这一讲，由播放条提示「切到本讲」
   useEffect(() => {
     if (!track) return;
-    const cur = usePlayerStore.getState().lesson;
-    if (!cur) {
-      loadLesson(track, { autoPlay: false });
-    }
-  }, [track, loadLesson]);
+    syncReadingTrack(track);
+    return () => clearReadingTrack(track);
+  }, [track, syncReadingTrack, clearReadingTrack]);
 
   // 点击外部收起弹出菜单
   useEffect(() => {
@@ -117,6 +119,21 @@ export function CompanionPlayer({ detail }: { detail: LessonDetail }) {
       {detail.video?.src ? <LessonVideoCard detail={detail} /> : null}
       {track ? (
         <div ref={cardRef} className="dd-player-card" data-testid="companion-player">
+          {!isCurrent && lesson && (playing || loading) ? (
+            <div className="dd-player-other-bar" data-testid="companion-other-playing">
+              <span className="dd-player-other-text" title={lesson.title}>
+                正在播放：其他讲 ·《{lesson.title}》
+              </span>
+              <button
+                type="button"
+                data-testid="companion-switch-btn"
+                className="sip-btn sip-btn--secondary sip-btn--sm"
+                onClick={() => loadLesson(track, { autoPlay: true })}
+              >
+                切到本讲
+              </button>
+            </div>
+          ) : null}
           <div className="dd-player-main">
             <button
               type="button"

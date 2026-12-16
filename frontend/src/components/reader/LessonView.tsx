@@ -9,6 +9,8 @@ import {
   LogIn,
   Maximize2,
   Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRight,
   RefreshCw,
   X,
@@ -23,6 +25,7 @@ import {
   fmtDuration,
   imgUrl,
   type Block,
+  type Category,
   type ColorMode,
   type Highlight,
   type HighlightColor,
@@ -30,7 +33,7 @@ import {
   type LessonKind,
   type Run,
 } from "../../api/client";
-import { DEFAULT_SETTINGS, useAppStore } from "../../stores/app";
+import { DEFAULT_SETTINGS, resolveContentBackTarget, useAppStore } from "../../stores/app";
 import { usePlayerStore } from "../../stores/player";
 import {
   READER_FONTS,
@@ -40,6 +43,7 @@ import {
 } from "../../theme/tokens";
 import { CompanionPlayer } from "../player/CompanionPlayer";
 import { useReaderBridge } from "./bridge";
+import { computeEffectiveReaderWidth } from "./readingLayout";
 import { rangeToAnchor, segmentRuns, type Anchor } from "./offsets";
 import { SelectionToolbar, type ToolbarTarget } from "./SelectionToolbar";
 import "./reader.css";
@@ -47,7 +51,12 @@ import "./reader.css";
 export interface LessonViewProps {
   kind?: LessonKind;
   enid?: string;
+  /** 该讲所属课程有可用的课程目录中栏（无论当前是否收起） */
   hasOutlinePane?: boolean;
+  /** 所属课程是否在已购书房（用于顶栏返回目标判定） */
+  courseInLibrary?: boolean | null;
+  /** 所属课程分类（bauhinia | odob | ebook） */
+  courseCategory?: Category | null;
 }
 
 export const READER_WIDTH_PRESETS: { w: number; label: string }[] = [
@@ -143,7 +152,8 @@ export function LessonView(props: LessonViewProps) {
   const loggedIn = useAppStore((s) => s.loggedIn);
   const activeCourseEnid = useAppStore((s) => s.activeCourseEnid);
   const activeCourseKind = useAppStore((s) => s.activeCourseKind);
-  const activeCourseFromCatalog = useAppStore((s) => s.activeCourseFromCatalog);
+  const outlineCollapsed = useAppStore((s) => s.outlineCollapsed);
+  const toggleOutline = useAppStore((s) => s.toggleOutline);
   const navigate = useAppStore((s) => s.navigate);
   const goBack = useAppStore((s) => s.goBack);
   const setLoginModalOpen = useAppStore((s) => s.setLoginModalOpen);
@@ -160,7 +170,7 @@ export function LessonView(props: LessonViewProps) {
 
   const kind: LessonKind = props.kind || route.kind || "course";
   const enid: string = props.enid || route.enid || "";
-  const fromCatalog = Boolean(route.fromCatalog ?? activeCourseFromCatalog);
+  const fromCatalog = Boolean(route.fromCatalog);
 
   const detail = useReaderBridge((s) => s.detail);
   const highlights = useReaderBridge((s) => s.highlights);
@@ -815,6 +825,17 @@ export function LessonView(props: LessonViewProps) {
     props.hasOutlinePane !== undefined
       ? !props.hasOutlinePane
       : isSingleOdob || !Boolean(route.productEnid || activeCourseEnid);
+  const backTarget = resolveContentBackTarget({
+    fromCatalog,
+    inLibrary: props.courseInLibrary,
+    category: props.courseCategory,
+    kind: effectiveProductKind || kind,
+  });
+  const effectiveWidth = computeEffectiveReaderWidth(
+    settings.readerWidth,
+    companionOpen,
+    settings.readerFontSize || DEFAULT_SETTINGS.readerFontSize,
+  );
 
   return (
     <div
@@ -837,34 +858,18 @@ export function LessonView(props: LessonViewProps) {
               <ArrowLeft size={13} />
               漫步
             </button>
-          ) : fromCatalog ? (
+          ) : (
             <button
               type="button"
-              data-testid="back-to-catalog-btn"
+              data-testid={backTarget.testId}
               className="sip-btn sip-btn--secondary sip-btn--sm"
-              onClick={() => navigate({ view: "catalog" })}
-              title="返回官方全库"
+              onClick={() => navigate(backTarget.route)}
+              title={backTarget.label}
             >
               <ArrowLeft size={13} />
-              返回官方全库
+              {backTarget.label}
             </button>
-          ) : noMiddleColumn ? (
-            <button
-              type="button"
-              data-testid={kind === "odob" ? "back-to-odob-shelf-btn" : "back-to-library-btn"}
-              className="sip-btn sip-btn--secondary sip-btn--sm"
-              onClick={() =>
-                navigate({
-                  view: "library",
-                  category: kind === "odob" ? "odob" : "bauhinia",
-                })
-              }
-              title={kind === "odob" ? "返回听书书架" : "返回课程书架"}
-            >
-              <ArrowLeft size={13} />
-              {kind === "odob" ? "返回听书书架" : "返回课程书架"}
-            </button>
-          ) : null}
+          )}
 
           {kind === "odob" ? (
             <span
@@ -952,6 +957,19 @@ export function LessonView(props: LessonViewProps) {
         </nav>
 
         <div className="dd-topbar-actions wails-no-drag">
+          {!noMiddleColumn ? (
+            <button
+              type="button"
+              data-testid="toggle-outline-btn"
+              aria-pressed={!outlineCollapsed}
+              className={`sip-btn sip-btn--ghost sip-btn--icon ${outlineCollapsed ? "" : "is-active"}`}
+              title={outlineCollapsed ? "展开课程目录" : "收起课程目录"}
+              aria-label={outlineCollapsed ? "展开课程目录" : "收起课程目录"}
+              onClick={toggleOutline}
+            >
+              {outlineCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+            </button>
+          ) : null}
           {!isSingleOdob || detail?.prevEnid || detail?.nextEnid ? (
             <>
               <button
@@ -1025,8 +1043,10 @@ export function LessonView(props: LessonViewProps) {
             }`}
             title={
               settings.readerWidth === 0
-                ? "恢复适中版心（当前已全面撑开阅读区）"
-                : "全面撑开阅读区 / 恢复适中版心"
+                ? companionOpen
+                  ? "恢复适中版心（全面撑开中，伴读栏打开时自动收为标准宽度）"
+                  : "恢复适中版心（当前已全面撑开阅读区）"
+                : "全面撑开阅读区（上限约每行 40 字，伴读栏打开时自动收为标准宽度）"
             }
             onClick={() =>
               void updateSettings({
@@ -1195,6 +1215,11 @@ export function LessonView(props: LessonViewProps) {
                     ))}
                   </div>
                 </div>
+                {settings.readerWidth === 0 ? (
+                  <div className="dd-aa-hint" data-testid="aa-full-width-hint">
+                    全面撑开上限约每行 40 字；伴读栏打开时自动收为标准宽度
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -1237,7 +1262,7 @@ export function LessonView(props: LessonViewProps) {
       {/* 主阅读舞台 */}
       <div
         ref={scrollRef}
-        className={`dd-lesson-scroll ${settings.readerWidth === 0 ? "is-full" : ""}`}
+        className={`dd-lesson-scroll ${effectiveWidth.isFull ? "is-full" : ""}`}
         onScroll={(e) => {
           lastReadActivityRef.current = Date.now();
           const el = e.currentTarget;
@@ -1366,7 +1391,7 @@ export function LessonView(props: LessonViewProps) {
                     返回课程概览
                   </button>
                 )}
-                {fromCatalog && (
+                {backTarget.route.view === "catalog" && (
                   <button
                     type="button"
                     className="sip-btn sip-btn--ghost"
@@ -1388,9 +1413,10 @@ export function LessonView(props: LessonViewProps) {
         ) : (
           <div
             data-testid="lesson-stage"
-            className={`dd-lesson-stage ${settings.readerWidth === 0 ? "is-full" : ""}`}
+            data-auto-narrowed={effectiveWidth.autoNarrowed ? "1" : undefined}
+            className={`dd-lesson-stage ${effectiveWidth.isFull ? "is-full" : ""}`}
             style={{
-              maxWidth: settings.readerWidth === 0 ? "none" : `${settings.readerWidth || 680}px`,
+              maxWidth: `${effectiveWidth.maxWidth}px`,
             }}
           >
             <div className="dd-article-head">
