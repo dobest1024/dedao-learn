@@ -93,6 +93,7 @@ func TestGenerateImageZeroKeySVGFallbackAndOpenAIAndGemini(t *testing.T) {
 	defer mockAPI.Close()
 
 	svc := New(nil, mockAPI.Client())
+	svc.Agents().SetSearchDirsForTest([]string{t.TempDir()}, nil)
 	dataDir := t.TempDir()
 
 	// 1. 零密钥模式自动降级到出版级 SVG 概念图解

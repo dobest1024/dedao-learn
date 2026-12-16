@@ -143,6 +143,7 @@ type Service struct {
 	httpClient *http.Client
 	cache      Cache
 	agents     *AgentManager
+	dataDir    string
 }
 
 // New 创建 AI 服务。
@@ -156,6 +157,12 @@ func New(cache Cache, httpClient *http.Client) *Service {
 		agents:     NewAgentManager(3),
 	}
 }
+
+// SetDataDir 设置数据目录，用于自动读取并注入 MEMORY.md 阅读记忆。
+func (s *Service) SetDataDir(dir string) { s.dataDir = strings.TrimSpace(dir) }
+
+// DataDir 返回数据目录路径。
+func (s *Service) DataDir() string { return s.dataDir }
 
 // Agents 返回本机 CLI Agent 管理器。
 func (s *Service) Agents() *AgentManager { return s.agents }
@@ -249,7 +256,7 @@ func (s *Service) StreamChatTarget(ctx context.Context, target ResolvedTarget, r
 	if q == "" {
 		return errors.New("提问内容不能为空")
 	}
-	sys := buildSystemPrompt(req.Lesson, req.Selection)
+	sys := InjectMemoryPrompt(buildSystemPrompt(req.Lesson, req.Selection), s.dataDir)
 	var msgs []Message
 	for _, m := range req.History {
 		role := strings.TrimSpace(m.Role)
@@ -291,7 +298,7 @@ func (s *Service) StreamGuideTarget(ctx context.Context, target ResolvedTarget, 
 		scopeWord = "本章"
 	}
 	prompt := fmt.Sprintf("请为%s生成一份结构紧凑、便于内化的「细品导读」，包含：\n1. **核心命题**（一两句话点透%s主旨）\n2. **关键论点与逻辑脉络**（3～5 条要点提炼）\n3. **思考与实践**（2 条可迁移到日常认知或行动的追问）", scopeWord, scopeWord)
-	sys := buildSystemPrompt(req.Lesson, "")
+	sys := InjectMemoryPrompt(buildSystemPrompt(req.Lesson, ""), s.dataDir)
 	msgs := []Message{{Role: "user", Content: prompt}}
 	full, err := s.StreamTarget(ctx, target, sys, msgs, false, onDelta)
 	if err != nil {

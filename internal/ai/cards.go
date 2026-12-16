@@ -154,7 +154,7 @@ func (s *Service) DistillCards(ctx context.Context, target ResolvedTarget, in Di
 	raw, err := s.StreamTarget(
 		runCtx,
 		target,
-		BuildCardSystemPrompt(in.TargetKind),
+		InjectMemoryPrompt(BuildCardSystemPrompt(in.TargetKind), s.dataDir),
 		[]Message{{Role: "user", Content: userBuilder.String()}},
 		target.Protocol == "cli",
 		nil,

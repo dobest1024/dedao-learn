@@ -221,6 +221,38 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 - `GET /api/ebook/{enid}/prefetch?w=&h=&fs=&fl=&ff=` → `EbookPrefetchStatus = {enid, layoutKey, status:"idle"|"running"|"done"|"paused", cachedChapters, totalChapters, cachedPages, currentChapterIndex, doneChapterIds:string[], error?}`（无活跃 goroutine 时亦由 SQLite `ebook_chunks` 实时计算当前版式缓存进度，已全书缓存直接返回 `status:"done"`）
 - `DELETE /api/ebook/{enid}/prefetch` → `{stopped:bool}`（停止当前后台预取任务）
 
+**终身学习大脑（AI 阅读记忆、自定义快捷指令、无感知识关联、问我的整个书房）**
+- `GET /api/ai/memory` & `PUT /api/ai/memory` `{content}` → `{content, updatedAt, defaultTemplate}`（持久化 `<dataDir>/MEMORY.md` 0600，非空内容自动注入 `aiChat`、`aiGuide`、`aiCards`、`video_gen`、`brain/ask`、`feynman`、`course/map`、`weekly-digest` 的 System Prompt）
+- `GET /api/ai/quick-prompts` & `PUT /api/ai/quick-prompts` `{prompts?:[QuickPrompt], reset?:bool}` → `{prompts:[{id, title, slash, category, scope:"all"|"course"|"odob"|"ebook", body, builtin}]}`（存 SQLite `settings` key `ai_quick_prompts_v1`，内置 `/找漏洞`、`/行动化`、`/类比`、`/费曼`、`/精炼`、`/反方` 6 条指令，`reset:true` 恢复默认）
+- `GET /api/brain/connections?kind=&enid=&text=&limit=8` → `{connections:[{id, kind:"highlight"|"article"|"elite", productEnid, productTitle, lessonKind, lessonEnid, lessonTitle, author, blockIndex, quote, note, score, matchedTerms:[string], createdAt}]}`（纯 Go 本地双语混合检索：中文 bigram/trigram + 英文切词 + TF-IDF 余弦 + RRF 融合，0ms 响应、零 API 消耗，自动排除当前同一讲）
+- `POST /api/brain/ask` `{question, productEnids?:string[], history?:[{role,content}], providerId?, model?}` → SSE：首帧推送 `data: {"citations":[{index, kind, id, productEnid, productTitle, lessonKind, lessonEnid, lessonTitle, author, blockIndex, snippet, score}]}`，随后流式推送 `data: {"delta":"..."}`（跨课共识 · 观点分歧 · 行动建议，带 `[1][2]` 引用）与 `data: {"done":true}`；未配置模型时优雅降级返回本地跨课原文对照摘要
+
+**本地知识大脑 MCP Server（`/api/mcp/*`，只读 Loopback Streamable HTTP `2025-03-26`）**
+- 默认监听 `127.0.0.1:41937`（端口占用自动回退随机端口），`POST http://127.0.0.1:<port>/mcp` 需 `Authorization: Bearer <token>`（持久化于 `<dataDir>/mcp_token` 0600）；暴露 5 个只读工具：`search_library(query, limit?)`、`get_lesson(kind, enid)`、`list_highlights(query?, product_enid?, limit?)`、`get_connections(text, limit?)`、`get_reading_memory()`。
+- `GET /api/mcp/status` → `{enabled, running, endpointUrl, tokenMasked, hasToken, tools:[{name, description, inputSchema}]}`（默认脱敏，不返回明文 token）
+- `POST /api/mcp/toggle` `{enabled:bool}` → 同 `GET /api/mcp/status`
+- `POST /api/mcp/token/reveal` → `{token}`（仅在设置页用户主动点击复制时读取一次）
+- `POST /api/mcp/token/rotate` → 同 `GET /api/mcp/status`（生成新 Token 并立即失效旧 Token）
+
+**外部工具生态直连（Obsidian & AnkiConnect）**
+- `GET /api/integrations/obsidian` & `PUT /api/integrations/obsidian` `{vaultPath, folderName(默认 "DedaoSip"), includeElites:bool}` → 同结构（严格 `filepath.Clean` + `EvalSymlinks` 校验本机已存在目录并防路径穿越）
+- `POST /api/integrations/obsidian/sync` `{vaultPath?, folderName?, includeElites?}` → `{writtenFiles, totalHighlights, targetDir}`（按课程写入 `<vault>/<folderName>/<安全文件名>.md`，含 YAML frontmatter、`[[课程名]]` wikilink、划线/笔记、`- [ ]` 行动项，绝不修改 `<folderName>` 之外文件）
+- `GET /api/integrations/anki` & `PUT /api/integrations/anki` `{url(默认 "http://127.0.0.1:8765"), deck(默认 "细品得到 · 知识复习")}` → 同结构（仅允许 `127.0.0.1` / `localhost` 防 SSRF）
+- `POST /api/integrations/anki/test` `{url?, deck?}` → `{ok:bool, version:int, deck}`
+- `POST /api/integrations/anki/sync` `{url?, deck?}` → `{added, skipped, total}`（调用 AnkiConnect `createDeck` + `addNotes` 且 `allowDuplicate:false`）
+
+**FSRS-4.5 遗忘曲线复习、行动清单、费曼检验、大课导航图与每周认知复盘**
+- `GET /api/review/due?limit=20` → `{dueCount, reviewedToday, totalCards, cards:[ReviewCard]}`（首次调用自动幂等补录历史 `highlights` 进 `review_cards`；`ReviewCard = {id, sourceType:"highlight"|"feynman"|"manual", sourceId?, productEnid, productTitle, lessonKind, lessonEnid, lessonTitle, author, blockIndex, audioTime, front, back, stability, difficulty, reps, lapses, state, dueAt, lastReviewAt, createdAt, intervalPreviews:{"1":float,"2":float,"3":float,"4":float}}`）
+- `POST /api/review/{id}/rate` `{rating:1|2|3|4}`（1=忘了 | 2=模糊 | 3=记住 | 4=掌握）→ `ReviewCard`
+- `POST /api/review/cards` `{sourceType?, sourceId?, productEnid?, productTitle?, lessonKind?, lessonEnid?, lessonTitle?, author?, blockIndex?, audioTime?, front, back}` → `ReviewCard`
+- `GET /api/actions?status=all|open|done&product=` → `{list:[ActionItem]}`（`ActionItem = {id, highlightId, productEnid, productTitle, lessonKind, lessonEnid, lessonTitle, text, status:"open"|"done", dueDate, createdAt, completedAt}`）
+- `POST /api/actions` `{highlightId?, productEnid?, productTitle?, lessonKind?, lessonEnid?, lessonTitle?, text, dueDate?}` → `ActionItem`
+- `PATCH /api/actions/{id}` `{text?, status?:"open"|"done", dueDate?}` → `ActionItem`；`DELETE /api/actions/{id}` → `{deleted:true}`
+- `POST /api/ai/feynman/quiz` `{targetKind, targetId, title?, sourceTitle?, contextText?, providerId?, model?}` → `{questions:[{id, question, hint, keyPoints:[string]}], isFallback?:bool}`（无可用模型时自动从文稿关键句/划重点兜底出题）
+- `POST /api/ai/feynman/grade` `{question, userAnswer, contextText?, keyPoints?:[string], providerId?, model?}` → `{score(0-100), strengths:[string], blindSpots:[string], modelAnswer, suggestedCard:{front, back}, isFallback?:bool}`
+- `POST /api/course/{enid}/map` `{goal?, refresh?:bool, providerId?, model?}` → `{courseEnid, courseTitle, goal, clusters:[{title, summary, lessonEnids:[string]}], quickPath:[{lessonEnid, title, reason}], isFallback?:bool, updatedAt}`（缓存在 `entity_cache("course_map", enid+":"+goal)`，无模型时本地模块聚类兜底）
+- `GET /api/stats/weekly-digest?refresh=0|1` & `POST /api/stats/weekly-digest` `{refresh?, providerId?, model?}` → `{weekKey, startDate, endDate, totalSeconds, activeDays, lessonsStudied, highlightsAdded, notesAdded, actionsCompleted, actionsOpen, summaryMarkdown, recentLessons, openActions, recommendedFinishUp, isFallback?:bool, updatedAt}`（按 ISO 周缓存于 `entity_cache("weekly_digest", weekKey)`）
+
 ## 5. 前端约定（shell 与 reader 共用）
 
 - `src/api/client.ts`（shell 维护）：导出全部类型（与 §4 同名：`Product, Lesson, LessonDetail, Block, Run, Highlight, Comment, Stats, Settings, EbookPage, EbookPrefetchStatus, CoursePrefetchStatus ...`）和 `api` 对象，方法名：

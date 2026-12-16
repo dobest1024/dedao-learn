@@ -559,6 +559,7 @@ func (m *VideoManager) generateDirectorPlan(
 			req.TargetKind, cfg.AspectRatio, cfg.DurationSec,
 			cfg.BilingualSubtitles, cfg.SecondLang, chosenStrategy, req.Prompt, recent,
 		)
+		sysPrompt = InjectMemoryPrompt(sysPrompt, m.dataDir)
 		var userMsg strings.Builder
 		userMsg.WriteString(guidance + "\n\n")
 		if req.SourceTitle != "" {

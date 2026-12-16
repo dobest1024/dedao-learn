@@ -129,6 +129,9 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 	if err := indexDoc(tx, "highlight", h.ID, h.ProductEnid, h.LessonTitle, h.Text+"\n"+h.Note); err != nil {
 		return Highlight{}, err
 	}
+	if err := enqueueHighlightCardTx(tx, h, h.CreatedAt); err != nil {
+		return Highlight{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return Highlight{}, err
 	}
@@ -172,6 +175,8 @@ func (d *DB) UpdateHighlight(id string, p HighlightPatch) (Highlight, error) {
 	if err := indexDoc(tx, "highlight", h.ID, h.ProductEnid, h.LessonTitle, h.Text+"\n"+h.Note); err != nil {
 		return Highlight{}, err
 	}
+	front, back := buildHighlightCardFrontBack(h)
+	_, _ = tx.Exec(`UPDATE review_cards SET front=?, back=? WHERE source_id=?`, front, back, "hl:"+h.ID)
 	if err := tx.Commit(); err != nil {
 		return Highlight{}, err
 	}
@@ -196,6 +201,7 @@ func (d *DB) DeleteHighlight(id string) error {
 	if _, err := tx.Exec(`DELETE FROM search_index WHERE doc_type='highlight' AND doc_id=?`, id); err != nil {
 		return err
 	}
+	_, _ = tx.Exec(`DELETE FROM review_cards WHERE source_id=?`, "hl:"+id)
 	return tx.Commit()
 }
 

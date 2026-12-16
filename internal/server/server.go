@@ -26,6 +26,7 @@ import (
 	"dedao-learn/internal/ai"
 	"dedao-learn/internal/cache"
 	"dedao-learn/internal/db"
+	"dedao-learn/internal/mcp"
 )
 
 const appVersion = "0.1.0"
@@ -44,6 +45,11 @@ type Config struct {
 
 	// AllowLoopbackUpstreamForTest 仅在单测使用 httptest.Server 模拟上游媒体/图床时开启。
 	AllowLoopbackUpstreamForTest bool
+
+	// MCPAddr 可选覆盖内嵌只读 MCP Server 监听地址（默认 127.0.0.1:41937，单测可用 127.0.0.1:0）。
+	MCPAddr string
+	// DisableMCP 设为 true 时不自动启动 MCP 监听（单测隔离用）。
+	DisableMCP bool
 }
 
 // Server 封装全部 HTTP/SSE 路由与本地状态。
@@ -58,6 +64,7 @@ type Server struct {
 	coursePrefetch *coursePrefetchManager
 	aiSvc          *ai.Service
 	videoMgr       *ai.VideoManager
+	mcpSrv         *mcp.Server
 	proxyClient    *http.Client
 	handler        http.Handler
 
@@ -141,6 +148,21 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	aiSvc := ai.New(d, cfg.AIHTTP)
+	aiSvc.SetDataDir(cfg.DataDir)
+	mcpAddr := cfg.MCPAddr
+	if mcpAddr == "" {
+		mcpAddr = mcp.DefaultAddr
+	}
+	mcpSrv, err := mcp.New(cfg.DataDir, d, mcpAddr)
+	if err != nil {
+		if ownDB {
+			_ = d.Close()
+		}
+		return nil, err
+	}
+	if !cfg.DisableMCP {
+		_ = mcpSrv.Start()
+	}
 	s := &Server{
 		cfg:                cfg,
 		db:                 d,
@@ -152,6 +174,7 @@ func New(cfg Config) (*Server, error) {
 		coursePrefetch:     newCoursePrefetchManager(),
 		aiSvc:              aiSvc,
 		videoMgr:           ai.NewVideoManager(cfg.DataDir, aiSvc),
+		mcpSrv:             mcpSrv,
 		proxyClient:        newSafeProxyClient(cfg.AllowLoopbackUpstreamForTest),
 		qrSessions:         map[string]qrEntry{},
 		statsHealTried:     map[string]time.Time{},
@@ -164,6 +187,9 @@ func New(cfg Config) (*Server, error) {
 
 // Close 释放后台电子书预取、课程文稿预取、离线下载队列与数据库连接。
 func (s *Server) Close() error {
+	if s.mcpSrv != nil {
+		_ = s.mcpSrv.Close()
+	}
 	if s.videoMgr != nil {
 		s.videoMgr.Close()
 	}
@@ -263,6 +289,8 @@ func (s *Server) buildMux() http.Handler {
 	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	s.registerAIRoutes(mux)
 	s.registerAIMediaRoutes(mux)
+	s.registerBrainRoutes(mux)
+	s.registerIntegrationRoutes(mux)
 
 	// 海报与文件定位
 	mux.HandleFunc("POST /api/posters", s.handleSavePoster)
