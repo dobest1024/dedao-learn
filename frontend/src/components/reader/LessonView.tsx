@@ -227,9 +227,20 @@ export function LessonView(props: LessonViewProps) {
           api.lesson(kind, enid, refresh),
           api.highlights({ lesson: enid, limit: 500 }).catch(() => ({ list: [] as Highlight[], total: 0 })),
         ]);
+        let mergedHighlights: Highlight[] = hlPage.list || [];
+        if (d.lesson?.enid && d.lesson.enid !== enid) {
+          const resolvedHlPage = await api
+            .highlights({ lesson: d.lesson.enid, limit: 500 })
+            .catch(() => ({ list: [] as Highlight[], total: 0 }));
+          const byId = new Map<string, Highlight>();
+          for (const h of [...(resolvedHlPage.list || []), ...mergedHighlights]) {
+            if (h?.id) byId.set(h.id, h);
+          }
+          mergedHighlights = [...byId.values()];
+        }
         loadedKeyRef.current = targetKey;
         setBridgeDetail(d, false);
-        setBridgeHighlights(hlPage.list || []);
+        setBridgeHighlights(mergedHighlights);
         setIsRead(Boolean(d.lesson.isRead));
         readMarkedRef.current = Boolean(d.lesson.isRead);
         setDownloadState(d.lesson.audioCached ? "cached" : "idle");
@@ -260,13 +271,28 @@ export function LessonView(props: LessonViewProps) {
     void fetchLesson(false);
   }, [fetchLesson, loggedIn]);
 
-  // 外部（如知识本或伴读栏）触发 highlightVersion 更新时重拉本讲划线
+  // 外部（如知识本或伴读栏）触发 highlightVersion 更新时重拉本讲划线（兼容 topic_encode_id -> alias_id 解析后的真实单讲 ID）
   useEffect(() => {
     if (!enid || highlightVersion === 0) return;
-    api
-      .highlights({ lesson: enid, limit: 500 })
-      .then((res) => setBridgeHighlights(res.list || []))
-      .catch(() => {});
+    const resolvedLessonEnid = useReaderBridge.getState().detail?.lesson.enid || enid;
+    const req =
+      resolvedLessonEnid !== enid
+        ? Promise.all([
+            api
+              .highlights({ lesson: resolvedLessonEnid, limit: 500 })
+              .catch(() => ({ list: [] as Highlight[], total: 0 })),
+            api
+              .highlights({ lesson: enid, limit: 500 })
+              .catch(() => ({ list: [] as Highlight[], total: 0 })),
+          ]).then(([a, b]) => {
+            const byId = new Map<string, Highlight>();
+            for (const h of [...(a.list || []), ...(b.list || [])]) {
+              if (h?.id) byId.set(h.id, h);
+            }
+            return [...byId.values()];
+          })
+        : api.highlights({ lesson: resolvedLessonEnid, limit: 500 }).then((res) => res.list || []);
+    req.then((list) => setBridgeHighlights(list)).catch(() => {});
   }, [enid, highlightVersion, setBridgeHighlights]);
 
   // 点击外部关闭 Aa 排版浮层

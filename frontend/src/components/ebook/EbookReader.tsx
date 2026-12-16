@@ -340,6 +340,8 @@ export function EbookReader(props: EbookReaderProps) {
   const settingsAnchorRef = useRef<HTMLDivElement | null>(null);
   const widthModeRef = useRef<EbookWidthMode>(prefs.widthMode);
   widthModeRef.current = prefs.widthMode;
+  const activeChapterRef = useRef<EbookChapter | null>(null);
+  const refreshingBookRef = useRef(false);
   const inFlightRef = useRef(false);
   const drainingRef = useRef(false);
   const nextIndexRef = useRef(0);
@@ -448,6 +450,8 @@ export function EbookReader(props: EbookReaderProps) {
   }, [enid, loggedIn]);
 
   const activeChapter = chapters[chapterIdx] || null;
+  activeChapterRef.current = activeChapter;
+  const activeChapterId = activeChapter?.chapterId || "";
   const chapterLevels = useMemo(() => normalizeEbookTocLevels(chapters), [chapters]);
   const filteredTocItems = useMemo(() => {
     const kw = tocQuery.trim().toLowerCase();
@@ -535,7 +539,7 @@ export function EbookReader(props: EbookReaderProps) {
       token: number,
       opts?: { refresh?: boolean; chapterOverride?: EbookChapter; dimsOverride?: { w: number; h: number } },
     ) => {
-      const targetChapter = opts?.chapterOverride || activeChapter;
+      const targetChapter = opts?.chapterOverride || activeChapterRef.current;
       const targetDims = opts?.dimsOverride || dims;
       if (!enid || !targetChapter || !targetDims) return false;
       if (!opts?.refresh && (inFlightRef.current || loadedIndicesRef.current.has(indexToLoad))) return false;
@@ -594,12 +598,13 @@ export function EbookReader(props: EbookReaderProps) {
         }
       }
     },
-    [enid, activeChapter, dims, debouncedLayout, toast],
+    [enid, activeChapterId, dims, debouncedLayout, toast],
   );
 
   // 显式刷新当前电子书目录、当前章排版分片与云端书摘，并覆盖保存回本地 SQLite
   const handleRefreshBook = useCallback(async () => {
-    if (!enid || refreshingBook) return;
+    if (!enid || refreshingBookRef.current) return;
+    refreshingBookRef.current = true;
     setRefreshingBook(true);
     const token = ++sessionTokenRef.current;
     inFlightRef.current = false;
@@ -625,7 +630,8 @@ export function EbookReader(props: EbookReaderProps) {
 
       const safeIdx = chapterIdx < nextChs.length ? chapterIdx : 0;
       if (safeIdx !== chapterIdx) setChapterIdx(safeIdx);
-      const targetCh = nextChs[safeIdx] || activeChapter;
+      const targetCh = nextChs[safeIdx] || activeChapterRef.current;
+      activeChapterRef.current = targetCh || null;
       const targetDims = dims || computeEbookStageDims(stageRef.current, widthModeRef.current);
       if (!dims) setDims(targetDims);
       if (targetCh && targetDims) {
@@ -639,14 +645,16 @@ export function EbookReader(props: EbookReaderProps) {
     } catch (e) {
       toast((e as Error).message || "刷新电子书失败", "error");
     } finally {
+      refreshingBookRef.current = false;
       setRefreshingBook(false);
     }
-  }, [enid, refreshingBook, chapterIdx, activeChapter, dims, fetchChunk, toast]);
+  }, [enid, chapterIdx, dims, fetchChunk, toast]);
 
   // 当前章无缝静默续页：仅消费本地 SQLite 已缓存分片（onlyCached=true），零上游请求、零 loading 打扰
   const drainCachedChunks = useCallback(
     async (token: number) => {
-      if (!enid || !activeChapter || !dims) return;
+      const curChapter = activeChapterRef.current;
+      if (!enid || !curChapter || !dims) return;
       if (drainingRef.current || inFlightRef.current || isEndRef.current) return;
       let cursor = nextIndexRef.current;
       if (cursor <= 0) return;
@@ -663,7 +671,7 @@ export function EbookReader(props: EbookReaderProps) {
             break;
           }
           const res = await api.ebookPages(enid, {
-            chapterId: activeChapter.chapterId,
+            chapterId: curChapter.chapterId,
             index: cursor,
             w: dims.w,
             h: dims.h,
@@ -686,9 +694,9 @@ export function EbookReader(props: EbookReaderProps) {
           setIsEnd(reachedEnd);
           if (reachedEnd) {
             setLocalDoneChapters((prev) => {
-              if (prev.has(activeChapter.chapterId)) return prev;
+              if (prev.has(curChapter.chapterId)) return prev;
               const next = new Set(prev);
-              next.add(activeChapter.chapterId);
+              next.add(curChapter.chapterId);
               return next;
             });
             break;
@@ -708,12 +716,13 @@ export function EbookReader(props: EbookReaderProps) {
         }
       }
     },
-    [enid, activeChapter, dims, debouncedLayout],
+    [enid, activeChapterId, dims, debouncedLayout],
   );
 
-  // 章节或排版参数变化时重置并只拉首批 index=0（首屏优先，绝不自动连拉多批）
+  // 章节或排版参数变化时重置并只拉首批 index=0（首屏优先，绝不自动连拉多批；手动刷新进行中时跳过重置）
   useEffect(() => {
-    if (loadingInfo || !dims || !activeChapter) return;
+    if (loadingInfo || !dims || !activeChapterId) return;
+    if (refreshingBookRef.current) return;
     const token = ++sessionTokenRef.current;
     inFlightRef.current = false;
     drainingRef.current = false;
@@ -728,7 +737,7 @@ export function EbookReader(props: EbookReaderProps) {
     setError(null);
     stageRef.current?.scrollTo({ top: 0 });
     void fetchChunk(0, token);
-  }, [loadingInfo, dims, activeChapter?.chapterId, debouncedLayout, fetchChunk]);
+  }, [loadingInfo, dims, activeChapterId, debouncedLayout, fetchChunk]);
 
   // 当前章首屏 index=0 就绪后，自动静默启动/重定向后端全书环形缓存（组件卸载时不强杀，保留后台继续缓存）
   useEffect(() => {

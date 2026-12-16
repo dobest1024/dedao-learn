@@ -779,19 +779,27 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
     });
     expect(shelfLibSpy).toHaveBeenCalledTimes(1);
 
-    // 2) EbookReader cache-first & manual refresh
-    const infoSpy = vi.spyOn(api, "ebookInfo").mockResolvedValue({
+    // 2) EbookReader cache-first & manual refresh (must NOT cancel refreshed pages when setChapters produces new object refs)
+    const infoSpy = vi.spyOn(api, "ebookInfo").mockImplementation(async (_enid, refresh) => ({
       title: "三体",
       author: "刘慈欣",
       cover: "",
-      chapters: [{ chapterId: "ec1", title: "第一章", index: 0 }],
-    });
+      chapters: [{ chapterId: "ec1", title: refresh ? "第一章（已同步）" : "第一章", index: 0 }],
+    }));
     const notesSpy = vi.spyOn(api, "ebookNotes").mockResolvedValue([]);
-    const pagesSpy = vi.spyOn(api, "ebookPages").mockResolvedValue({
-      pages: [{ svg: "<svg></svg>", width: 820, height: 832 }],
-      isEnd: true,
-      nextIndex: 1,
-      cached: true,
+    let resolveRefreshedPages!: (v: Awaited<ReturnType<typeof api.ebookPages>>) => void;
+    const pagesSpy = vi.spyOn(api, "ebookPages").mockImplementation((_enid, q) => {
+      if (q.refresh) {
+        return new Promise((resolve) => {
+          resolveRefreshedPages = resolve;
+        });
+      }
+      return Promise.resolve({
+        pages: [{ svg: "<svg viewBox='0 0 820 832'><text>OLD_CACHED_SVG</text></svg>", width: 820, height: 832 }],
+        isEnd: true,
+        nextIndex: 1,
+        cached: true,
+      });
     });
     vi.spyOn(api, "startEbookPrefetch").mockResolvedValue({
       enid: "eb_1",
@@ -811,6 +819,7 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
     });
     expect(infoSpy).toHaveBeenCalledWith("eb_1", false);
     expect(notesSpy).toHaveBeenCalledWith("eb_1", false);
+    expect(pagesSpy).toHaveBeenCalledTimes(1);
     expect(pagesSpy.mock.calls[0][1].refresh).toBeUndefined();
 
     const readerRefreshBtn = host.querySelector('[data-testid="ebook-reader-refresh-btn"]') as HTMLButtonElement;
@@ -823,7 +832,85 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
     });
     expect(infoSpy).toHaveBeenCalledWith("eb_1", true);
     expect(notesSpy).toHaveBeenCalledWith("eb_1", true);
-    expect(pagesSpy).toHaveBeenCalledWith("eb_1", expect.objectContaining({ chapterId: "ec1", refresh: true }));
+    // 严格只有第 2 次 refresh:true 请求，绝不被自身 useEffect 抢发第 3 次无 refresh 请求覆盖
+    expect(pagesSpy).toHaveBeenCalledTimes(2);
+    expect(pagesSpy).toHaveBeenLastCalledWith("eb_1", expect.objectContaining({ chapterId: "ec1", refresh: true }));
+
+    await act(async () => {
+      resolveRefreshedPages({
+        pages: [
+          { svg: "<svg viewBox='0 0 820 832'><text>FRESH_REFRESHED_SVG</text></svg>", width: 820, height: 832 },
+          { svg: "<svg viewBox='0 0 820 832'><text>SECOND_REFRESHED_SVG</text></svg>", width: 820, height: 832 },
+        ],
+        isEnd: true,
+        nextIndex: 2,
+        cached: false,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(pagesSpy).toHaveBeenCalledTimes(2);
+    expect(host.querySelectorAll('[data-testid="ebook-svg-page"]').length).toBe(2);
+
+    // 2b) LessonView: 通过 topic_encode_id 打开单本 odob 时，自动补查并合并解析后 alias_id 下的划线列表
+    vi.spyOn(api, "lesson").mockResolvedValue(mkOdobLessonDetail());
+    const hlSpy = vi.spyOn(api, "highlights").mockImplementation(async (q) => {
+      if (q?.lesson === "alias_sapiens") {
+        return {
+          list: [
+            {
+              id: "hl_alias_1",
+              productEnid: "odob_sapiens",
+              productTitle: "人类简史",
+              lessonEnid: "alias_sapiens",
+              lessonKind: "odob",
+              lessonTitle: "《人类简史》精华解读",
+              author: "尤瓦尔·赫拉利",
+              blockIndex: 1,
+              startOffset: 0,
+              endOffset: 6,
+              text: "大约七万年前",
+              note: "认知革命起点",
+              audioTime: -1,
+              color: "amber",
+              isQuote: false,
+              createdAt: 1700000100,
+              updatedAt: 1700000100,
+            },
+          ],
+          total: 1,
+        };
+      }
+      return { list: [], total: 0 };
+    });
+
+    await act(async () => {
+      useAppStore.setState({
+        route: {
+          view: "lesson",
+          kind: "odob",
+          enid: "odob_sapiens_topic_id",
+          productEnid: "odob_sapiens_topic_id",
+          productKind: "odob",
+        },
+      });
+      root.render(<LessonView kind="odob" enid="odob_sapiens_topic_id" hasOutlinePane={false} />);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hlSpy).toHaveBeenCalledWith(expect.objectContaining({ lesson: "alias_sapiens" }));
+    expect(useReaderBridge.getState().highlights.map((h) => h.id)).toEqual(["hl_alias_1"]);
+    expect(host.querySelector('[data-hl-id="hl_alias_1"]')).toBeTruthy();
+
+    // highlightVersion 变更重拉时同样使用已解析的 alias_sapiens
+    hlSpy.mockClear();
+    await act(async () => {
+      useAppStore.getState().bumpHighlights();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hlSpy).toHaveBeenCalledWith(expect.objectContaining({ lesson: "alias_sapiens" }));
 
     // 3) Player audio URL self-heal (max 1 auto-refresh per lesson)
     const healSpy = vi.spyOn(api, "lesson").mockResolvedValue(
@@ -835,19 +922,22 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
         },
       }),
     );
+    healSpy.mockClear();
 
-    usePlayerStore.getState().loadLesson(
-      {
-        enid: "alias_sapiens",
-        kind: "odob",
-        title: "《人类简史》精华解读",
-        productEnid: "odob_sapiens",
-        productTitle: "人类简史",
-        src: "/api/media?u=https%3A%2F%2Fcdn.example.com%2Fsapiens_expired.mp3",
-        duration: 1620,
-      },
-      { autoPlay: false },
-    );
+    await act(async () => {
+      usePlayerStore.getState().loadLesson(
+        {
+          enid: "alias_sapiens",
+          kind: "odob",
+          title: "《人类简史》精华解读",
+          productEnid: "odob_sapiens",
+          productTitle: "人类简史",
+          src: "/api/media?u=https%3A%2F%2Fcdn.example.com%2Fsapiens_expired.mp3",
+          duration: 1620,
+        },
+        { autoPlay: false },
+      );
+    });
 
     const audioEl = getPlayerAudioElementForTest();
     expect(audioEl).toBeTruthy();
