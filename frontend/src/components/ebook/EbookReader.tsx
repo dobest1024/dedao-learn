@@ -4,11 +4,14 @@ import {
   ChevronRight,
   List,
   Loader2,
+  Lock,
+  LogIn,
   RefreshCw,
 } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
+  ApiError,
   imgUrl,
   type EbookChapter,
   type EbookInfo,
@@ -133,10 +136,15 @@ export interface EbookReaderProps {
  */
 export function EbookReader(props: EbookReaderProps) {
   const route = useAppStore((s) => s.route);
+  const loggedIn = useAppStore((s) => s.loggedIn);
   const navigate = useAppStore((s) => s.navigate);
+  const setLoginModalOpen = useAppStore((s) => s.setLoginModalOpen);
   const toast = useAppStore((s) => s.toast);
 
   const enid = props.enid || route.enid || "";
+  const fromCatalog = Boolean(route.fromCatalog);
+  const fromEbookDetail = Boolean(route.fromEbookDetail);
+  const initialChapterFromRoute = route.tab && /^\d+$/.test(route.tab) ? Number(route.tab) : 0;
 
   const [prefs, setPrefs] = useState<EbookPrefs>(() =>
     typeof window !== "undefined" ? readPrefs() : DEFAULT_PREFS,
@@ -164,6 +172,7 @@ export function EbookReader(props: EbookReaderProps) {
   const [loadingInfo, setLoadingInfo] = useState(true);
   const [loadingPages, setLoadingPages] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [permDenied, setPermDenied] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const settingsAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -209,12 +218,13 @@ export function EbookReader(props: EbookReaderProps) {
     };
   }, [settingsOpen]);
 
-  // 首次打开：拉取书籍详情目录 + 测量可视阅读区宽高
+  // 首次打开（或登录态变更后）：拉取书籍详情目录 + 测量可视阅读区宽高
   useEffect(() => {
     if (!enid) return;
     let cancelled = false;
     setLoadingInfo(true);
     setError(null);
+    setPermDenied(false);
     setPages([]);
     setChapterIdx(0);
 
@@ -223,16 +233,30 @@ export function EbookReader(props: EbookReaderProps) {
         const bookInfo = await api.ebookInfo(enid);
         if (cancelled) return;
         setInfo(bookInfo);
-        setChapters(bookInfo.chapters || []);
+        const chs = bookInfo.chapters || [];
+        setChapters(chs);
+        if (chs.length > 0 && initialChapterFromRoute > 0 && initialChapterFromRoute < chs.length) {
+          setChapterIdx(initialChapterFromRoute);
+        }
         const stage = stageRef.current;
         const measuredW = clampDim((stage?.clientWidth || 760) - 48, 360, 820);
         const measuredH = clampDim((stage?.clientHeight || window.innerHeight - 110) - 48, 480, 1400);
         setDims({ w: measuredW, h: measuredH });
-        if (!bookInfo.chapters?.length) {
-          setError("未获取到该电子书的章节目录");
+        if (!chs.length) {
+          setPermDenied(true);
+          setError(
+            loggedIn
+              ? "当前账号暂无本书在线阅读权限（需已购或开通电子书会员）"
+              : "登录已购或电子书会员账号后即可在线阅读本书",
+          );
         }
       } catch (e) {
-        if (!cancelled) setError((e as Error).message || "电子书目录加载失败");
+        if (!cancelled) {
+          const isPerm =
+            e instanceof ApiError && (e.code === "forbidden" || e.code === "unauthorized");
+          setPermDenied(isPerm || !loggedIn);
+          setError((e as Error).message || "电子书目录加载失败");
+        }
       } finally {
         if (!cancelled) setLoadingInfo(false);
       }
@@ -241,7 +265,7 @@ export function EbookReader(props: EbookReaderProps) {
     return () => {
       cancelled = true;
     };
-  }, [enid]);
+  }, [enid, loggedIn]);
 
   const activeChapter = chapters[chapterIdx] || null;
 
@@ -389,14 +413,48 @@ export function EbookReader(props: EbookReaderProps) {
       {/* 48px 顶栏 */}
       <header className="sip-topbar wails-drag">
         <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }} className="wails-no-drag">
-          <button
-            type="button"
-            className="sip-btn sip-btn--ghost"
-            onClick={() => navigate({ view: "ebook", enid })}
-            title="返回电子书架"
-          >
-            <ArrowLeft size={14} /> 书架
-          </button>
+          {fromEbookDetail ? (
+            <>
+              <button
+                type="button"
+                className="sip-btn sip-btn--secondary sip-btn--sm"
+                onClick={() => navigate({ view: "ebookDetail", enid, fromCatalog })}
+                title="返回电子书详情"
+              >
+                <ArrowLeft size={13.5} /> 书籍详情
+              </button>
+              {fromCatalog && (
+                <button
+                  type="button"
+                  data-testid="back-to-catalog-btn"
+                  className="sip-btn sip-btn--ghost sip-btn--sm"
+                  onClick={() => navigate({ view: "catalog" })}
+                  title="返回官方全库"
+                >
+                  官方全库
+                </button>
+              )}
+            </>
+          ) : fromCatalog ? (
+            <button
+              type="button"
+              data-testid="back-to-catalog-btn"
+              className="sip-btn sip-btn--secondary sip-btn--sm"
+              onClick={() => navigate({ view: "catalog" })}
+              title="返回官方全库"
+            >
+              <ArrowLeft size={13.5} /> 返回官方全库
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="sip-btn sip-btn--ghost"
+              onClick={() => navigate({ view: "ebook", enid })}
+              title="返回电子书架"
+            >
+              <ArrowLeft size={14} /> 书架
+            </button>
+          )}
           <button
             type="button"
             className={`sip-btn sip-btn--ghost sip-btn--icon ${tocOpen ? "is-active" : ""}`}
@@ -622,15 +680,54 @@ export function EbookReader(props: EbookReaderProps) {
         >
           <div className="dd-ebook-column">
             {error && pages.length === 0 ? (
-              <div className="dd-state-box">
-                <span>{error}</span>
-                <button
-                  type="button"
-                  className="sip-btn sip-btn--secondary"
-                  onClick={() => void fetchChunk(0, sessionTokenRef.current)}
-                >
-                  <RefreshCw size={13} /> 重试加载
-                </button>
+              <div
+                className="dd-state-box"
+                data-testid="ebook-reader-error-card"
+                style={{
+                  maxWidth: 460,
+                  margin: "48px auto",
+                  padding: "28px 24px",
+                  borderRadius: 12,
+                  background: "var(--list)",
+                  border: "1px solid var(--border)",
+                  textAlign: "center",
+                  gap: 12,
+                }}
+              >
+                {permDenied && <Lock size={20} style={{ color: "var(--accent)" }} />}
+                <div style={{ fontSize: 15, fontWeight: 600, color: "var(--ink)", fontFamily: "var(--font-serif)" }}>
+                  {permDenied ? "需登录会员或已购账号阅读" : "书页暂时无法加载"}
+                </div>
+                <span style={{ fontSize: 13, color: "var(--muted)", lineHeight: 1.6 }}>{error}</span>
+                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8, marginTop: 4 }}>
+                  {!loggedIn && (
+                    <button
+                      type="button"
+                      className="sip-btn sip-btn--primary"
+                      onClick={() => setLoginModalOpen(true)}
+                    >
+                      <LogIn size={13} /> 登录得到账号
+                    </button>
+                  )}
+                  {fromEbookDetail && (
+                    <button
+                      type="button"
+                      className="sip-btn sip-btn--secondary"
+                      onClick={() => navigate({ view: "ebookDetail", enid, fromCatalog })}
+                    >
+                      <ArrowLeft size={13} /> 返回书籍详情
+                    </button>
+                  )}
+                  {chapters.length > 0 && (
+                    <button
+                      type="button"
+                      className="sip-btn sip-btn--secondary"
+                      onClick={() => void fetchChunk(0, sessionTokenRef.current)}
+                    >
+                      <RefreshCw size={13} /> 重试加载
+                    </button>
+                  )}
+                </div>
               </div>
             ) : prefs.pageMode === "scroll" ? (
               <>

@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { Pin, Play } from "lucide-react";
+import { ArrowLeft, Pin, Play } from "lucide-react";
 import { api, imgUrl, type CourseDetail, type Lesson } from "../../api/client";
 import { useAppStore } from "../../stores/app";
 import { Button, EmptyState, Spinner } from "../common";
@@ -13,20 +13,29 @@ export interface CourseOverviewViewProps {
  * 选中课程尚未点开具体单讲时的右侧纸感概览页（表面 --paper）。
  */
 export function CourseOverviewView({ detail, onDetailPatch }: CourseOverviewViewProps) {
+  const route = useAppStore((s) => s.route);
+  const loggedIn = useAppStore((s) => s.loggedIn);
+  const activeCourseFromCatalog = useAppStore((s) => s.activeCourseFromCatalog);
   const navigate = useAppStore((s) => s.navigate);
   const bumpLibrary = useAppStore((s) => s.bumpLibrary);
   const toast = useAppStore((s) => s.toast);
+
+  const fromCatalog = Boolean(route.fromCatalog ?? activeCourseFromCatalog);
 
   const nextLesson = useMemo<Lesson | null>(() => {
     if (!detail) return null;
     const all = detail.chapters.flatMap((c) => c.lessons);
     if (!all.length) return null;
+    if (fromCatalog && !detail.product.progress) {
+      const freeFirst = all.find((l) => l.isFreeTry);
+      if (freeFirst) return freeFirst;
+    }
     return (
       all.find((l) => l.listenPosition > 0 && !l.isRead) ||
       all.find((l) => !l.isRead) ||
       all[0]
     );
-  }, [detail]);
+  }, [detail, fromCatalog]);
 
   if (!detail) {
     return (
@@ -52,11 +61,35 @@ export function CourseOverviewView({ detail, onDetailPatch }: CourseOverviewView
   return (
     <div style={{ flex: 1, minWidth: 0, height: "100%", display: "flex", flexDirection: "column", background: "var(--paper)" }}>
       <header className="sip-topbar wails-drag">
-        <div style={{ fontSize: 13, color: "var(--muted)" }}>课程概览</div>
+        <div className="wails-no-drag" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {fromCatalog && (
+            <button
+              type="button"
+              data-testid="back-to-catalog-btn"
+              onClick={() => navigate({ view: "catalog" })}
+              className="sip-btn sip-btn--secondary sip-btn--sm"
+              style={{ gap: 5 }}
+            >
+              <ArrowLeft size={13} />
+              <span>返回官方全库</span>
+            </button>
+          )}
+          <div style={{ fontSize: 13, color: "var(--muted)" }}>
+            {product.kind === "odob" ? "听书概览" : product.kind === "odobGroup" ? "讲书合集概览" : "课程概览"}
+          </div>
+        </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Button variant="ghost" size="sm" active={product.pinned} icon={<Pin size={13} />} onClick={() => void togglePin()}>
-            {product.pinned ? "已置顶" : "置顶"}
-          </Button>
+          {loggedIn && !fromCatalog && (
+            <Button
+              variant="ghost"
+              size="sm"
+              active={product.pinned}
+              icon={<Pin size={13} />}
+              onClick={() => void togglePin()}
+            >
+              {product.pinned ? "已置顶" : "置顶"}
+            </Button>
+          )}
         </div>
       </header>
 
@@ -116,7 +149,9 @@ export function CourseOverviewView({ detail, onDetailPatch }: CourseOverviewView
               }}
             >
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 11.5, color: "var(--muted)" }}>推荐继续</div>
+                <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                  {nextLesson.isFreeTry ? "免费试读 / 试听" : "推荐继续"}
+                </div>
                 <div
                   style={{
                     fontSize: 13.5,
@@ -140,10 +175,11 @@ export function CourseOverviewView({ detail, onDetailPatch }: CourseOverviewView
                     kind: nextLesson.kind,
                     enid: nextLesson.enid,
                     productEnid: product.enid,
+                    fromCatalog,
                   })
                 }
               >
-                开始学习
+                {nextLesson.isFreeTry ? "立即试读" : "开始学习"}
               </Button>
             </div>
           ) : (

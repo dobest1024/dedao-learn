@@ -6,7 +6,9 @@ import {
   Compass,
   FileText,
   GraduationCap,
+  Headphones,
   Highlighter,
+  LayoutGrid,
   Moon,
   Palette,
   RefreshCw,
@@ -16,8 +18,9 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { api, type SearchResult } from "../../api/client";
+import { api, type CatalogItem, type SearchResult } from "../../api/client";
 import { useAppStore } from "../../stores/app";
+import { catalogKindLabel, formatCatalogScale, parseCatalogScore } from "../../stores/catalog";
 import { SIP_THEMES } from "../../theme/tokens";
 import { Spinner } from "../common";
 
@@ -61,6 +64,7 @@ export function CommandModal() {
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<SearchResult | null>(null);
+  const [catalogHits, setCatalogHits] = useState<CatalogItem[]>([]);
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -68,6 +72,7 @@ export function CommandModal() {
     setOpen(false);
     setQuery("");
     setResults(null);
+    setCatalogHits([]);
     setActiveIdx(0);
   };
 
@@ -75,6 +80,7 @@ export function CommandModal() {
     if (open) {
       setQuery("");
       setResults(null);
+      setCatalogHits([]);
       setActiveIdx(0);
       requestAnimationFrame(() => inputRef.current?.focus());
     }
@@ -83,10 +89,11 @@ export function CommandModal() {
   const rawTrimmed = query.trim();
   const isCommandMode = rawTrimmed === "" || rawTrimmed.startsWith(">");
 
-  // 搜索防抖
+  // 搜索防抖：并行检索本地知识库与官方全库（课程 / 听书 / 电子书）
   useEffect(() => {
     if (!open || isCommandMode) {
       setResults(null);
+      setCatalogHits([]);
       setSearching(false);
       return;
     }
@@ -94,17 +101,19 @@ export function CommandModal() {
     setSearching(true);
     const timer = window.setTimeout(async () => {
       try {
-        const res = await api.search(rawTrimmed);
+        const [localRes, catRes] = await Promise.all([
+          api.search(rawTrimmed).catch(() => ({ products: [], lessons: [], highlights: [] } as SearchResult)),
+          api.catalogSearch(rawTrimmed).catch(() => ({ hot: [], list: [] as CatalogItem[] })),
+        ]);
         if (!cancelled) {
-          setResults(res);
+          setResults(localRes);
+          setCatalogHits(catRes.list || []);
           setActiveIdx(0);
         }
-      } catch {
-        if (!cancelled) setResults({ products: [], lessons: [], highlights: [] });
       } finally {
         if (!cancelled) setSearching(false);
       }
-    }, 160);
+    }, 170);
 
     return () => {
       cancelled = true;
@@ -127,6 +136,17 @@ export function CommandModal() {
     };
 
     const base: ActionEntry[] = [
+      {
+        id: "cmd-catalog",
+        group: "导航",
+        title: "打开官方全库（发现广场）",
+        subtitle: "免登录浏览全部官方课程、听书与电子书",
+        icon: <LayoutGrid size={14} />,
+        run: () => {
+          close();
+          navigate({ view: "catalog" });
+        },
+      },
       {
         id: "cmd-walk",
         group: "导航",
@@ -219,15 +239,15 @@ export function CommandModal() {
 
   const entries = useMemo<ActionEntry[]>(() => {
     if (isCommandMode) return commands;
-    if (!results) return [];
+    if (!results && catalogHits.length === 0) return [];
     const list: ActionEntry[] = [];
 
-    for (const p of results.products || []) {
+    for (const p of results?.products || []) {
       list.push({
         id: `p-${p.enid}`,
-        group: "课程与书籍",
+        group: "已购课程与书籍",
         title: p.title,
-        subtitle: `${p.author}${p.category === "ebook" ? " · 电子书" : p.category === "odob" ? " · 听书" : " · 课程"}`,
+        subtitle: `${p.author}${p.category === "ebook" ? " · 已购电子书" : p.category === "odob" ? " · 已购听书" : " · 已购课程"}`,
         icon: p.category === "ebook" ? <BookOpen size={14} /> : <GraduationCap size={14} />,
         run: () => {
           close();
@@ -237,7 +257,46 @@ export function CommandModal() {
       });
     }
 
-    for (const l of results.lessons || []) {
+    const localEnids = new Set((results?.products || []).map((p) => p.enid));
+    for (const c of catalogHits.slice(0, 12)) {
+      const kindTag = catalogKindLabel(c.kind);
+      const scale = formatCatalogScale(c);
+      const score = parseCatalogScore(c.score);
+      const owned = c.isBuy || localEnids.has(c.enid);
+      const metaParts = [
+        kindTag,
+        owned ? "已购" : "",
+        c.author,
+        scale,
+        score !== null ? `★ ${score.toFixed(1)}` : "",
+        c.learnCount > 0 ? `${c.learnCount}人学习` : "",
+      ].filter(Boolean);
+
+      list.push({
+        id: `cat-${c.kind}-${c.enid}`,
+        group: "官方全库（课程 / 听书 / 电子书）",
+        title: c.title,
+        subtitle: metaParts.join(" · "),
+        icon:
+          c.kind === "ebook" ? (
+            <BookOpen size={14} />
+          ) : c.kind === "odob" || c.kind === "odobGroup" ? (
+            <Headphones size={14} />
+          ) : (
+            <GraduationCap size={14} />
+          ),
+        run: () => {
+          close();
+          if (c.kind === "ebook") {
+            navigate({ view: "ebookDetail", enid: c.enid, fromCatalog: true });
+          } else {
+            navigate({ view: "course", enid: c.enid, productKind: c.kind, fromCatalog: true });
+          }
+        },
+      });
+    }
+
+    for (const l of results?.lessons || []) {
       list.push({
         id: `l-${l.enid}`,
         group: "单讲文稿",
@@ -257,7 +316,7 @@ export function CommandModal() {
       });
     }
 
-    for (const h of results.highlights || []) {
+    for (const h of results?.highlights || []) {
       list.push({
         id: `h-${h.id}`,
         group: "划线与笔记",
@@ -279,7 +338,7 @@ export function CommandModal() {
     }
 
     return list;
-  }, [isCommandMode, commands, results, navigate]);
+  }, [isCommandMode, commands, results, catalogHits, navigate]);
 
   useEffect(() => {
     if (activeIdx >= entries.length) setActiveIdx(0);
@@ -366,7 +425,7 @@ export function CommandModal() {
                 entries[activeIdx].run();
               }
             }}
-            placeholder="搜索课程、单讲文稿、划线笔记，或输入 > 筛选命令…"
+            placeholder="搜索官方全库课程/听书/电子书、本地文稿与划线，或输入 > 筛选命令…"
             style={{
               flex: 1,
               border: "none",

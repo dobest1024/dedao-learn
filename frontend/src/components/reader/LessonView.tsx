@@ -5,6 +5,8 @@ import {
   ChevronRight,
   Download,
   Loader2,
+  Lock,
+  LogIn,
   PanelRight,
   RefreshCw,
   X,
@@ -13,6 +15,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import {
   api,
+  ApiError,
+  type ApiErrorCode,
   apiUrl,
   fmtDuration,
   imgUrl,
@@ -119,8 +123,12 @@ function formatDate(ts: number): string {
 
 export function LessonView(props: LessonViewProps) {
   const route = useAppStore((s) => s.route);
+  const loggedIn = useAppStore((s) => s.loggedIn);
+  const activeCourseEnid = useAppStore((s) => s.activeCourseEnid);
+  const activeCourseFromCatalog = useAppStore((s) => s.activeCourseFromCatalog);
   const navigate = useAppStore((s) => s.navigate);
   const goBack = useAppStore((s) => s.goBack);
+  const setLoginModalOpen = useAppStore((s) => s.setLoginModalOpen);
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const companionOpen = useAppStore((s) => s.companionOpen);
@@ -134,6 +142,7 @@ export function LessonView(props: LessonViewProps) {
 
   const kind: LessonKind = props.kind || route.kind || "course";
   const enid: string = props.enid || route.enid || "";
+  const fromCatalog = Boolean(route.fromCatalog ?? activeCourseFromCatalog);
 
   const detail = useReaderBridge((s) => s.detail);
   const highlights = useReaderBridge((s) => s.highlights);
@@ -149,6 +158,7 @@ export function LessonView(props: LessonViewProps) {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<ApiErrorCode | null>(null);
   const [isRead, setIsRead] = useState(false);
   const [downloadState, setDownloadState] = useState<"idle" | "busy" | "cached">("idle");
   const [aaOpen, setAaOpen] = useState(false);
@@ -169,6 +179,7 @@ export function LessonView(props: LessonViewProps) {
       if (!enid) return;
       setLoading(true);
       setError(null);
+      setErrorCode(null);
       setToolbarTarget(null);
       setBridgeDetail(null, true);
       try {
@@ -185,6 +196,7 @@ export function LessonView(props: LessonViewProps) {
         lastReadActivityRef.current = Date.now();
       } catch (e) {
         setError((e as Error).message || "单讲文稿加载失败");
+        setErrorCode(e instanceof ApiError ? e.code : null);
         setBridgeDetail(null, false);
       } finally {
         setLoading(false);
@@ -195,7 +207,7 @@ export function LessonView(props: LessonViewProps) {
 
   useEffect(() => {
     void fetchLesson(false);
-  }, [fetchLesson]);
+  }, [fetchLesson, loggedIn]);
 
   // 外部（如知识本或伴读栏）触发 highlightVersion 更新时重拉本讲划线
   useEffect(() => {
@@ -737,6 +749,17 @@ export function LessonView(props: LessonViewProps) {
               <ArrowLeft size={13} />
               漫步
             </button>
+          ) : fromCatalog ? (
+            <button
+              type="button"
+              data-testid="back-to-catalog-btn"
+              className="sip-btn sip-btn--secondary sip-btn--sm"
+              onClick={() => navigate({ view: "catalog" })}
+              title="返回官方全库"
+            >
+              <ArrowLeft size={13} />
+              返回官方全库
+            </button>
           ) : null}
           {detail ? (
             <>
@@ -1062,12 +1085,91 @@ export function LessonView(props: LessonViewProps) {
             <span>正在铺开文稿…</span>
           </div>
         ) : error || !detail ? (
-          <div className="dd-state-box">
-            <span>{error || "未找到该讲内容"}</span>
-            <button type="button" className="sip-btn sip-btn--secondary" onClick={() => void fetchLesson(true)}>
-              <RefreshCw size={13} /> 重试加载
-            </button>
-          </div>
+          errorCode === "forbidden" ||
+          errorCode === "unauthorized" ||
+          (error && /(付费|会员|已购|登录|解锁)/.test(error)) ? (
+            <div
+              data-testid="lesson-locked-card"
+              style={{
+                maxWidth: 460,
+                margin: "64px auto",
+                padding: "30px 26px",
+                borderRadius: 12,
+                background: "var(--list)",
+                border: "1px solid var(--border)",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                textAlign: "center",
+                gap: 12,
+              }}
+            >
+              <span
+                style={{
+                  width: 42,
+                  height: 42,
+                  borderRadius: "50%",
+                  background: "var(--paper)",
+                  border: "1px solid var(--border)",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  color: "var(--accent)",
+                }}
+              >
+                <Lock size={19} />
+              </span>
+              <div style={{ fontFamily: "var(--font-serif)", fontSize: 17, fontWeight: 600, color: "var(--ink)" }}>
+                该讲为付费专享内容
+              </div>
+              <div style={{ fontSize: 13, color: "var(--muted)", lineHeight: 1.65 }}>
+                {error || "登录已购或开通会员后可学习本讲完整文稿与音频。"}
+                <div style={{ marginTop: 4 }}>可在左侧目录点开标有「试读」的免费讲次先行体验。</div>
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8, marginTop: 6 }}>
+                {!loggedIn && (
+                  <button
+                    type="button"
+                    className="sip-btn sip-btn--primary"
+                    onClick={() => setLoginModalOpen(true)}
+                  >
+                    <LogIn size={13} /> 登录同步已购账号
+                  </button>
+                )}
+                {(route.productEnid || activeCourseEnid) && (
+                  <button
+                    type="button"
+                    className="sip-btn sip-btn--secondary"
+                    onClick={() =>
+                      navigate({
+                        view: "course",
+                        enid: route.productEnid || activeCourseEnid || "",
+                        fromCatalog,
+                      })
+                    }
+                  >
+                    返回课程概览
+                  </button>
+                )}
+                {fromCatalog && (
+                  <button
+                    type="button"
+                    className="sip-btn sip-btn--ghost"
+                    onClick={() => navigate({ view: "catalog" })}
+                  >
+                    <ArrowLeft size={13} /> 返回官方全库
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="dd-state-box">
+              <span>{error || "未找到该讲内容"}</span>
+              <button type="button" className="sip-btn sip-btn--secondary" onClick={() => void fetchLesson(true)}>
+                <RefreshCw size={13} /> 重试加载
+              </button>
+            </div>
+          )
         ) : (
           <div className="dd-lesson-stage" style={{ maxWidth: settings.readerWidth || 680 }}>
             <div className="dd-article-head">

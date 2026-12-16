@@ -28,9 +28,15 @@ export interface CourseOutlinePaneProps {
  * 显示时长、已读圆点/状态、划线数、已离线标记，支持正倒序切换与本课搜索。
  */
 export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoaded }: CourseOutlinePaneProps) {
+  const route = useAppStore((s) => s.route);
+  const activeCourseKind = useAppStore((s) => s.activeCourseKind);
+  const activeCourseFromCatalog = useAppStore((s) => s.activeCourseFromCatalog);
   const navigate = useAppStore((s) => s.navigate);
   const highlightVersion = useAppStore((s) => s.highlightVersion);
   const toast = useAppStore((s) => s.toast);
+
+  const courseKind = route.productKind || activeCourseKind || undefined;
+  const fromCatalog = Boolean(route.fromCatalog ?? activeCourseFromCatalog);
 
   const [detail, setDetail] = useState<CourseDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -47,7 +53,7 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
       if (refresh) setRefreshing(true);
       else setLoading(true);
       try {
-        const res = await api.course(courseEnid, refresh);
+        const res = await api.course(courseEnid, refresh, courseKind);
         setDetail(res);
         onLoaded?.(res);
         if (refresh) toast("已刷新课程目录", "success");
@@ -58,7 +64,7 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
         setRefreshing(false);
       }
     },
-    [courseEnid, onLoaded, toast],
+    [courseEnid, courseKind, onLoaded, toast],
   );
 
   useEffect(() => {
@@ -71,14 +77,14 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
   useEffect(() => {
     if (highlightVersion > 0 && courseEnid) {
       api
-        .course(courseEnid, false)
+        .course(courseEnid, false, courseKind)
         .then((res) => {
           setDetail(res);
           onLoaded?.(res);
         })
         .catch(() => {});
     }
-  }, [highlightVersion, courseEnid, onLoaded]);
+  }, [highlightVersion, courseEnid, courseKind, onLoaded]);
 
   const toggleChapter = (id: string) => {
     setCollapsedIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -133,12 +139,15 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
         <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, flex: 1 }}>
           <button
             type="button"
-            title="返回书房"
+            data-testid={fromCatalog ? "outline-back-catalog-btn" : undefined}
+            title={fromCatalog ? "返回官方全库" : "返回书房"}
             onClick={() =>
-              navigate({
-                view: "library",
-                category: detail?.product.category || "bauhinia",
-              })
+              fromCatalog
+                ? navigate({ view: "catalog" })
+                : navigate({
+                    view: "library",
+                    category: detail?.product.category || "bauhinia",
+                  })
             }
             className="sip-btn sip-btn--ghost sip-btn--icon"
           >
@@ -362,6 +371,21 @@ export function CourseOutlinePane({ courseEnid, activeLessonEnid, width, onLoade
                                 color: "var(--muted)",
                               }}
                             >
+                              {lesson.isFreeTry && (
+                                <span
+                                  style={{
+                                    padding: "0 5px",
+                                    borderRadius: 4,
+                                    fontSize: 10.5,
+                                    fontWeight: 600,
+                                    color: "var(--accent)",
+                                    background: "color-mix(in srgb, var(--accent-dot) 12%, var(--paper))",
+                                    border: "1px solid color-mix(in srgb, var(--accent-dot) 32%, var(--border))",
+                                  }}
+                                >
+                                  试读
+                                </span>
+                              )}
                               {lesson.duration > 0 && <span>{fmtDuration(lesson.duration)}</span>}
                               {lesson.listenPosition > 0 && !lesson.isRead && (
                                 <span style={{ color: "var(--accent)" }}>
