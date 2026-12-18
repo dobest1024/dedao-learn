@@ -3,7 +3,6 @@
 package brain
 
 import (
-	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -16,10 +15,10 @@ import (
 // Connection 无感知识关联结果（GET /api/brain/connections）。
 type Connection struct {
 	ID           string   `json:"id"`
-	Kind         string   `json:"kind"` // "highlight" | "article" | "elite"
+	Kind         string   `json:"kind"` // "highlight" | "article" | "elite" | "ebook" | "ebook_note"
 	ProductEnid  string   `json:"productEnid"`
 	ProductTitle string   `json:"productTitle"`
-	LessonKind   string   `json:"lessonKind"`
+	LessonKind   string   `json:"lessonKind"` // 电子书章节为 "ebook"，lessonEnid 为 chapterId
 	LessonEnid   string   `json:"lessonEnid"`
 	LessonTitle  string   `json:"lessonTitle"`
 	Author       string   `json:"author"`
@@ -34,7 +33,7 @@ type Connection struct {
 // AskCitation 「问我的整个书房」跨课引用条目（SSE 首帧 citations）。
 type AskCitation struct {
 	Index        int     `json:"index"` // 1-based，对应正文中 [1][2]
-	Kind         string  `json:"kind"`  // "highlight" | "article" | "elite"
+	Kind         string  `json:"kind"`  // "highlight" | "article" | "elite" | "ebook" | "ebook_note"
 	ID           string  `json:"id"`
 	ProductEnid  string  `json:"productEnid"`
 	ProductTitle string  `json:"productTitle"`
@@ -50,7 +49,7 @@ type AskCitation struct {
 // SearchHit MCP / 本地全库混合检索命中条目。
 type SearchHit struct {
 	ID           string   `json:"id"`
-	Kind         string   `json:"kind"` // "highlight" | "article" | "elite" | "product"
+	Kind         string   `json:"kind"` // "highlight" | "article" | "elite" | "ebook" | "ebook_note" | "mental_model" | "ai_thread" | "product"
 	ProductEnid  string   `json:"productEnid"`
 	ProductTitle string   `json:"productTitle"`
 	LessonKind   string   `json:"lessonKind,omitempty"`
@@ -223,6 +222,7 @@ func scoreTFIDFCosine(qTF, dTF, idf map[string]float64) (float64, []string) {
 
 type corpusDoc struct {
 	id           string
+	embKey       string // doc_embeddings 键（可选语义检索）
 	kind         string // "highlight" | "article" | "elite" | "product"
 	productEnid  string
 	productTitle string
@@ -402,118 +402,6 @@ func computeLexicalScore(queryLow string, phrases []string, title, body string) 
 	return score
 }
 
-func loadKnowledgeCorpus(d *db.DB, includeProducts bool, productFilter map[string]bool) ([]corpusDoc, error) {
-	var docs []corpusDoc
-
-	hls, _, err := d.ListHighlights(db.HighlightFilter{Limit: 800})
-	if err == nil {
-		for _, h := range hls {
-			if len(productFilter) > 0 && !productFilter[h.ProductEnid] {
-				continue
-			}
-			docs = append(docs, corpusDoc{
-				id:           h.ID,
-				kind:         "highlight",
-				productEnid:  h.ProductEnid,
-				productTitle: h.ProductTitle,
-				lessonKind:   h.LessonKind,
-				lessonEnid:   h.LessonEnid,
-				lessonTitle:  h.LessonTitle,
-				author:       h.Author,
-				blockIndex:   h.BlockIndex,
-				quote:        strings.TrimSpace(h.Text),
-				note:         strings.TrimSpace(h.Note),
-				titleText:    h.ProductTitle + " " + h.LessonTitle,
-				searchText:   h.Text + " " + h.Note + " " + h.LessonTitle + " " + h.ProductTitle + " " + h.Author,
-				createdAt:    h.CreatedAt,
-				boost:        1.15, // 个人划线与笔记略微加权
-			})
-		}
-	}
-
-	arts, err := d.ListCachedArticleDocs(500)
-	if err == nil {
-		for _, a := range arts {
-			if len(productFilter) > 0 && !productFilter[a.ProductEnid] {
-				continue
-			}
-			body := strings.TrimSpace(a.PlainText)
-			if body == "" {
-				body = strings.TrimSpace(a.Summary)
-			}
-			if body == "" {
-				continue
-			}
-			docs = append(docs, corpusDoc{
-				id:           a.Kind + ":" + a.Enid,
-				kind:         "article",
-				productEnid:  a.ProductEnid,
-				productTitle: a.ProductTitle,
-				lessonKind:   a.Kind,
-				lessonEnid:   a.Enid,
-				lessonTitle:  a.LessonTitle,
-				author:       a.Author,
-				blockIndex:   0,
-				quote:        trimRunes(body, 220),
-				titleText:    a.ProductTitle + " " + a.LessonTitle,
-				searchText:   a.LessonTitle + " " + a.ProductTitle + " " + a.Author + " " + a.Summary + " " + trimRunes(body, 3600),
-				createdAt:    a.UpdatedAt,
-				boost:        1.0,
-			})
-		}
-	}
-
-	elites, err := d.ListAllElites(500)
-	if err == nil {
-		for _, e := range elites {
-			if len(productFilter) > 0 && !productFilter[e.ProductEnid] {
-				continue
-			}
-			docs = append(docs, corpusDoc{
-				id:           fmt.Sprintf("elite:%s:%s:%d", e.Kind, e.Enid, e.Idx),
-				kind:         "elite",
-				productEnid:  e.ProductEnid,
-				productTitle: e.ProductTitle,
-				lessonKind:   e.Kind,
-				lessonEnid:   e.Enid,
-				lessonTitle:  e.LessonTitle,
-				author:       e.Author,
-				blockIndex:   0,
-				quote:        strings.TrimSpace(e.Text),
-				titleText:    e.ProductTitle + " " + e.LessonTitle,
-				searchText:   e.Text + " " + e.LessonTitle + " " + e.ProductTitle + " " + e.Author,
-				boost:        1.08,
-			})
-		}
-	}
-
-	if includeProducts {
-		prods, err := d.ListProducts("")
-		if err == nil {
-			for _, p := range prods {
-				if len(productFilter) > 0 && !productFilter[p.Enid] {
-					continue
-				}
-				docs = append(docs, corpusDoc{
-					id:           p.Enid,
-					kind:         "product",
-					productEnid:  p.Enid,
-					productTitle: p.Title,
-					lessonKind:   p.Kind,
-					author:       p.Author,
-					quote:        trimRunes(strings.TrimSpace(p.Intro), 180),
-					titleText:    p.Title + " " + p.Author,
-					searchText:   p.Title + " " + p.Author + " " + p.Intro,
-					createdAt:    p.LastStudiedAt,
-					boost:        0.95,
-				})
-			}
-		}
-	}
-
-	return docs, nil
-}
-
 // FindConnections 阅读某讲或给定一段思考时，从其他课程/书籍的划线、笔记和已缓存文稿中召回最相关的旧知（排除当前同一讲）。
 func FindConnections(d *db.DB, kind, enid, text string, limit int) ([]Connection, error) {
 	if limit <= 0 || limit > 30 {
@@ -523,7 +411,13 @@ func FindConnections(d *db.DB, kind, enid, text string, limit int) ([]Connection
 	enid = strings.TrimSpace(enid)
 
 	var seedParts []string
-	if enid != "" {
+	if kind == "ebook" && strings.Contains(enid, ":") {
+		bookEnid, chapterID := splitKindEnid(enid)
+		if ch, err := d.GetEbookChapterText(bookEnid, chapterID); err == nil {
+			seedParts = append(seedParts, ch.ChapterTitle, trimRunes(ch.PlainText, 3000))
+		}
+		enid = chapterID
+	} else if enid != "" {
 		var art db.ArticleRow
 		var err error
 		if kind == "odob" {
@@ -552,20 +446,21 @@ func FindConnections(d *db.DB, kind, enid, text string, limit int) ([]Connection
 		return []Connection{}, nil
 	}
 
-	corpus, err := loadKnowledgeCorpus(d, false, nil)
-	if err != nil {
-		return nil, err
+	opts := corpusOptions{query: seedText}
+	corpus := loadCorpus(d, opts)
+	// 排除当前同一讲 / 同一章
+	keep := func(c corpusDoc) bool {
+		return !(enid != "" && c.lessonEnid == enid && (kind == "" || c.lessonKind == kind))
 	}
-	// 排除当前同一讲
 	filtered := make([]corpusDoc, 0, len(corpus))
 	for _, c := range corpus {
-		if enid != "" && c.lessonEnid == enid && (kind == "" || c.lessonKind == kind) {
-			continue
+		if keep(c) {
+			filtered = append(filtered, c)
 		}
-		filtered = append(filtered, c)
 	}
 
 	ranked := rankCorpus(seedText, filtered, 0.04)
+	ranked = fuseSemantic(d, seedText, ranked, filtered, opts, keep)
 	if len(ranked) == 0 {
 		return []Connection{}, nil
 	}
@@ -587,7 +482,7 @@ func FindConnections(d *db.DB, kind, enid, text string, limit int) ([]Connection
 			perProduct[r.doc.productEnid]++
 		}
 		quote := r.doc.quote
-		if r.doc.kind == "article" {
+		if isLongDocKind(r.doc.kind) {
 			quote = extractRelevantSnippet(r.doc.searchText, r.matchedTerms, 180)
 		}
 		out = append(out, Connection{
@@ -622,15 +517,14 @@ func SearchLibrary(d *db.DB, query string, limit int) ([]SearchHit, error) {
 	if query == "" {
 		return []SearchHit{}, nil
 	}
-	corpus, err := loadKnowledgeCorpus(d, true, nil)
-	if err != nil {
-		return nil, err
-	}
+	opts := corpusOptions{query: query, includeProducts: true, includeExtras: true}
+	corpus := loadCorpus(d, opts)
 	ranked := rankCorpus(query, corpus, 0.03)
+	ranked = fuseSemantic(d, query, ranked, corpus, opts, nil)
 	out := make([]SearchHit, 0, minInt(len(ranked), limit))
 	for _, r := range ranked {
 		snip := r.doc.quote
-		if r.doc.kind == "article" {
+		if isLongDocKind(r.doc.kind) {
 			snip = extractRelevantSnippet(r.doc.searchText, r.matchedTerms, 200)
 		}
 		if r.doc.note != "" {
@@ -675,11 +569,10 @@ func RetrieveForAsk(d *db.DB, question string, productEnids []string, limit int)
 			}
 		}
 	}
-	corpus, err := loadKnowledgeCorpus(d, false, filter)
-	if err != nil {
-		return nil, err
-	}
+	opts := corpusOptions{query: question, productFilter: filter}
+	corpus := loadCorpus(d, opts)
 	ranked := rankCorpus(question, corpus, 0.02)
+	ranked = fuseSemantic(d, question, ranked, corpus, opts, nil)
 	if len(ranked) == 0 {
 		return []AskCitation{}, nil
 	}
@@ -714,7 +607,7 @@ func RetrieveForAsk(d *db.DB, question string, productEnids []string, limit int)
 	out := make([]AskCitation, 0, len(selected))
 	for i, r := range selected {
 		snip := r.doc.quote
-		if r.doc.kind == "article" {
+		if isLongDocKind(r.doc.kind) {
 			snip = extractRelevantSnippet(r.doc.searchText, r.matchedTerms, 240)
 		}
 		if r.doc.note != "" {
@@ -736,6 +629,10 @@ func RetrieveForAsk(d *db.DB, question string, productEnids []string, limit int)
 		})
 	}
 	return out, nil
+}
+
+func isLongDocKind(kind string) bool {
+	return kind == "article" || kind == "ebook" || kind == "ai_thread"
 }
 
 func extractRelevantSnippet(text string, terms []string, maxRunes int) string {

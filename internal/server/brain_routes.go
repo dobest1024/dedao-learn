@@ -146,6 +146,8 @@ func (s *Server) handleBrainAsk(w http.ResponseWriter, r *http.Request) {
 		History      []ai.Message `json:"history"`
 		ProviderID   string       `json:"providerId"`
 		Model        string       `json:"model"`
+		ThreadID     string       `json:"threadId"`
+		SaveThread   bool         `json:"saveThread"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "bad_request", "无效的问书房请求")
@@ -172,12 +174,28 @@ func (s *Server) handleBrainAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 可选持久化：传入 threadId 或 saveThread:true 时，流结束后写入 ai_threads 并在末帧返回 threadId
+	persist := strings.TrimSpace(req.ThreadID) != "" || req.SaveThread
+	finish := func(answer string) {
+		done := map[string]any{"done": true}
+		if persist && strings.TrimSpace(answer) != "" {
+			targetKey := "library"
+			if len(req.ProductEnids) > 0 {
+				targetKey = strings.Join(req.ProductEnids, ",")
+			}
+			if id := s.persistThreadTurn(req.ThreadID, "brain", targetKey, q, answer, citations, req.ProductEnids); id != "" {
+				done["threadId"] = id
+			}
+		}
+		_ = writeSSEEvent(w, fl, done)
+	}
+
 	target := s.resolveAITarget(r.Context(), ai.ScenarioChat, req.ProviderID, req.Model)
 	if !target.Ready {
 		// 未配置模型时优雅降级返回跨课原文对照摘要
 		fallback := buildBrainAskFallbackMarkdown(q, citations)
 		_ = writeSSEEvent(w, fl, map[string]any{"delta": fallback})
-		_ = writeSSEEvent(w, fl, map[string]any{"done": true})
+		finish(fallback)
 		return
 	}
 
@@ -215,20 +233,28 @@ func (s *Server) handleBrainAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	msgs = append(msgs, ai.Message{Role: "user", Content: q})
 
-	_, err = s.aiSvc.StreamTarget(r.Context(), target, sysPrompt, msgs, false, func(delta string) error {
+	var answer strings.Builder
+	full, err := s.aiSvc.StreamTarget(r.Context(), target, sysPrompt, msgs, false, func(delta string) error {
+		answer.WriteString(delta)
 		return writeSSEEvent(w, fl, map[string]any{"delta": delta})
 	})
 	if err != nil {
 		// 若模型调用失败，优雅降级输出本地对照摘要
 		if len(citations) > 0 && r.Context().Err() == nil {
-			_ = writeSSEEvent(w, fl, map[string]any{"delta": buildBrainAskFallbackMarkdown(q, citations)})
-			_ = writeSSEEvent(w, fl, map[string]any{"done": true})
+			fb := buildBrainAskFallbackMarkdown(q, citations)
+			_ = writeSSEEvent(w, fl, map[string]any{"delta": fb})
+			finish(fb)
 			return
 		}
 		_ = writeSSEEvent(w, fl, map[string]any{"error": err.Error()})
 		return
 	}
-	_ = writeSSEEvent(w, fl, map[string]any{"done": true})
+	if answer.Len() == 0 && strings.TrimSpace(full) != "" {
+		// 非流式响应：一次性补发完整内容
+		_ = writeSSEEvent(w, fl, map[string]any{"delta": full})
+		answer.WriteString(full)
+	}
+	finish(answer.String())
 }
 
 func buildBrainAskFallbackMarkdown(question string, citations []brain.AskCitation) string {
@@ -765,22 +791,22 @@ func buildFallbackCourseMap(enid, courseTitle, goal string, articles []db.Articl
 // ───────────────────────── 模块 5：《每周认知复盘》 ─────────────────────────
 
 type weeklyDigestResponse struct {
-	WeekKey             string               `json:"weekKey"`
-	StartDate           string               `json:"startDate"`
-	EndDate             string               `json:"endDate"`
-	TotalSeconds        int                  `json:"totalSeconds"`
-	ActiveDays          int                  `json:"activeDays"`
-	LessonsStudied      int                  `json:"lessonsStudied"`
-	HighlightsAdded     int                  `json:"highlightsAdded"`
-	NotesAdded          int                  `json:"notesAdded"`
-	ActionsCompleted    int                  `json:"actionsCompleted"`
-	ActionsOpen         int                  `json:"actionsOpen"`
-	SummaryMarkdown     string               `json:"summaryMarkdown"`
-	RecentLessons       []db.WeeklyLesson    `json:"recentLessons"`
-	OpenActions         []db.ActionItem      `json:"openActions"`
-	RecommendedFinishUp []db.WeeklyFinishUp  `json:"recommendedFinishUp"`
-	IsFallback          bool                 `json:"isFallback,omitempty"`
-	UpdatedAt           int64                `json:"updatedAt"`
+	WeekKey             string              `json:"weekKey"`
+	StartDate           string              `json:"startDate"`
+	EndDate             string              `json:"endDate"`
+	TotalSeconds        int                 `json:"totalSeconds"`
+	ActiveDays          int                 `json:"activeDays"`
+	LessonsStudied      int                 `json:"lessonsStudied"`
+	HighlightsAdded     int                 `json:"highlightsAdded"`
+	NotesAdded          int                 `json:"notesAdded"`
+	ActionsCompleted    int                 `json:"actionsCompleted"`
+	ActionsOpen         int                 `json:"actionsOpen"`
+	SummaryMarkdown     string              `json:"summaryMarkdown"`
+	RecentLessons       []db.WeeklyLesson   `json:"recentLessons"`
+	OpenActions         []db.ActionItem     `json:"openActions"`
+	RecommendedFinishUp []db.WeeklyFinishUp `json:"recommendedFinishUp"`
+	IsFallback          bool                `json:"isFallback,omitempty"`
+	UpdatedAt           int64               `json:"updatedAt"`
 }
 
 func (s *Server) handleWeeklyDigest(w http.ResponseWriter, r *http.Request) {

@@ -202,7 +202,12 @@ func (d *DB) PutEbookChunk(enid, chapterID string, idx int, layout, data string)
 	_, err := d.sql.Exec(`INSERT INTO ebook_chunks(enid,chapter_id,idx,layout,data,page_count,next_idx,is_end,created_at) VALUES(?,?,?,?,?,?,?,?,?)
 ON CONFLICT(enid,chapter_id,idx,layout) DO UPDATE SET data=excluded.data, page_count=excluded.page_count, next_idx=excluded.next_idx, is_end=excluded.is_end, created_at=excluded.created_at`,
 		enid, chapterID, idx, layout, data, pc, ni, ie, d.now().Unix())
-	return err
+	if err != nil {
+		return err
+	}
+	// 电子书全文入脑：合并该章已缓存分片纯文本，写入 ebook_chapter_texts + FTS5（失败不影响分片缓存）
+	_ = d.rebuildEbookChapterText(enid, chapterID, layout)
+	return nil
 }
 
 // ListEbookChunkMetas 列出某本书在特定版式下已缓存的全部分片链元数据（零 SVG 内存开销）。

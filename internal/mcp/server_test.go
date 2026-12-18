@@ -99,8 +99,8 @@ func TestMCPServerAuthAndFiveTools(t *testing.T) {
 
 	_, listBody := postMCP(t, st.EndpointURL, tok, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
 	tools := listBody["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 5 {
-		t.Fatalf("expected 5 tools, got %d", len(tools))
+	if len(tools) != 8 {
+		t.Fatalf("expected 8 tools, got %d", len(tools))
 	}
 
 	// 3. 调用 5 个只读工具

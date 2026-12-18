@@ -61,6 +61,8 @@ type Server struct {
 	downloader     *cache.Downloader
 	prefetch       *ebookPrefetchManager
 	coursePrefetch *coursePrefetchManager
+	batchPrefetch  *batchPrefetchManager
+	learnBG        *learnBackground
 	aiSvc          *ai.Service
 	videoMgr       *ai.VideoManager
 	mcpSrv         *mcp.Server
@@ -173,6 +175,8 @@ func New(cfg Config) (*Server, error) {
 		downloader:         dl,
 		prefetch:           newEbookPrefetchManager(),
 		coursePrefetch:     newCoursePrefetchManager(),
+		batchPrefetch:      newBatchPrefetchManager(),
+		learnBG:            newLearnBackground(),
 		aiSvc:              aiSvc,
 		videoMgr:           ai.NewVideoManager(cfg.DataDir, aiSvc),
 		mcpSrv:             mcpSrv,
@@ -183,6 +187,7 @@ func New(cfg Config) (*Server, error) {
 		commentLimits:      map[string]time.Time{},
 	}
 	s.handler = s.withSecurity(s.buildMux())
+	s.startLearnBackground()
 	return s, nil
 }
 
@@ -200,6 +205,10 @@ func (s *Server) Close() error {
 	if s.coursePrefetch != nil {
 		s.coursePrefetch.Close()
 	}
+	if s.batchPrefetch != nil {
+		s.batchPrefetch.Close()
+	}
+	s.stopLearnBackground()
 	if s.downloader != nil {
 		s.downloader.Close()
 	}
@@ -292,6 +301,12 @@ func (s *Server) buildMux() http.Handler {
 	s.registerAIMediaRoutes(mux)
 	s.registerBrainRoutes(mux)
 	s.registerIntegrationRoutes(mux)
+	s.registerFocusRoutes(mux)
+	s.registerBatchPrefetchRoutes(mux)
+	s.registerAIThreadRoutes(mux)
+	s.registerEmbeddingRoutes(mux)
+	s.registerTopicRoutes(mux)
+	s.registerModelRoutes(mux)
 
 	// 海报与文件定位
 	mux.HandleFunc("POST /api/posters", s.handleSavePoster)

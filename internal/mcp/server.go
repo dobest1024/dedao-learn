@@ -268,7 +268,7 @@ func loadOrCreateToken(dataDir string) (string, error) {
 	return tok, nil
 }
 
-// ToolsSchema 返回 5 个只读知识检索 MCP 工具定义。
+// ToolsSchema 返回 8 个只读知识检索 MCP 工具定义。
 func ToolsSchema() []ToolSchema {
 	return []ToolSchema{
 		{
@@ -317,6 +317,35 @@ func ToolsSchema() []ToolSchema {
 					"limit": map[string]any{"type": "integer", "default": 8, "description": "返回关联条数上限"},
 				},
 				"required": []string{"text"},
+			},
+		},
+		{
+			Name:        "list_topics",
+			Description: "列出用户的专题研究本（标题、描述、资料数、对话数与认知活文档摘要，只读）。",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+		},
+		{
+			Name:        "get_topic",
+			Description: "读取单个专题研究本：完整认知活文档、资料篮清单与近期研究对话（只读）。",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id": map[string]any{"type": "string", "description": "专题 id（来自 list_topics）"},
+				},
+				"required": []string{"id"},
+			},
+		},
+		{
+			Name:        "list_mental_models",
+			Description: "查询用户个人思维模型库（定义、适用边界、常见误区、实战案例与来源课程，只读）。",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{"type": "string", "description": "可选关键词过滤"},
+				},
 			},
 		},
 		{
@@ -569,6 +598,49 @@ func (s *Server) executeTool(name string, args map[string]any) (any, error) {
 			},
 		}, nil
 
+	case "list_topics":
+		topics, err := s.db.ListStudyTopics()
+		if err != nil {
+			return nil, err
+		}
+		out := make([]map[string]any, 0, len(topics))
+		for _, t := range topics {
+			out = append(out, map[string]any{
+				"id": t.ID, "title": t.Title, "description": t.Description,
+				"sourceCount": t.SourceCount, "threadCount": t.ThreadCount,
+				"livingDocPreview": truncateRunes(t.LivingDoc, 300), "updatedAt": t.UpdatedAt,
+			})
+		}
+		return map[string]any{"count": len(out), "topics": out}, nil
+
+	case "get_topic":
+		id := argString(args, "id")
+		if id == "" {
+			return nil, errors.New("id is required")
+		}
+		t, err := s.db.GetStudyTopic(id)
+		if err != nil {
+			return nil, fmt.Errorf("topic not found: %s", id)
+		}
+		sources, _ := s.db.ListStudyTopicSources(id)
+		threads, _ := s.db.ListAIThreads("topic", id, 5)
+		convs := make([]map[string]any, 0, len(threads))
+		for _, th := range threads {
+			msgs := th.Messages
+			if len(msgs) > 8 {
+				msgs = msgs[len(msgs)-8:]
+			}
+			convs = append(convs, map[string]any{"id": th.ID, "title": th.Title, "updatedAt": th.UpdatedAt, "messages": msgs})
+		}
+		return map[string]any{"topic": t, "sources": sources, "threads": convs}, nil
+
+	case "list_mental_models":
+		models, err := s.db.ListMentalModels(argString(args, "query"), "")
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"count": len(models), "models": models}, nil
+
 	default:
 		return nil, fmt.Errorf("unknown tool: %s", name)
 	}
@@ -601,4 +673,12 @@ func argInt(args map[string]any, key string, def int) int {
 		}
 	}
 	return def
+}
+
+func truncateRunes(s string, n int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= n {
+		return string(r)
+	}
+	return string(r[:n]) + "…"
 }

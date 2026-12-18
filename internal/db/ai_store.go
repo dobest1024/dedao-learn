@@ -121,6 +121,10 @@ func (d *DB) ExtractCachedEbookChapterText(enid, chapterID string) string {
 	if enid == "" || chapterID == "" {
 		return ""
 	}
+	// 优先读取已入脑的章节纯文本（多版式合并后的最完整版本）
+	if t, err := d.GetEbookChapterText(enid, chapterID); err == nil && strings.TrimSpace(t.PlainText) != "" {
+		return t.PlainText
+	}
 	// 取最新缓存的一种 layout 下该章的全部已加载分片
 	var latestLayout string
 	err := d.sql.QueryRow(

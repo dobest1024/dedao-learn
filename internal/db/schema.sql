@@ -205,3 +205,90 @@ CREATE TABLE IF NOT EXISTS action_items (
 );
 CREATE INDEX IF NOT EXISTS idx_action_items_status ON action_items(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_action_items_product ON action_items(product_enid, created_at DESC);
+
+-- ───── AI 时代深度学习升级（AI 对话持久化 / 电子书全文入脑 / 向量检索 / 专题研究本 / 思维模型库）─────
+
+CREATE TABLE IF NOT EXISTS search_doc_rowids (
+    doc_type TEXT NOT NULL,
+    doc_id TEXT NOT NULL,
+    row_id INTEGER NOT NULL,
+    PRIMARY KEY (doc_type, doc_id)
+);
+
+CREATE TABLE IF NOT EXISTS ai_threads (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    target_key TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    messages_json TEXT NOT NULL DEFAULT '[]',
+    citations_json TEXT NOT NULL DEFAULT '[]',
+    product_enids_json TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_threads_target ON ai_threads(kind, target_key, updated_at);
+
+CREATE TABLE IF NOT EXISTS ebook_chapter_texts (
+    enid TEXT NOT NULL,
+    chapter_id TEXT NOT NULL,
+    chapter_title TEXT NOT NULL DEFAULT '',
+    plain_text TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (enid, chapter_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ebook_chapter_texts_updated ON ebook_chapter_texts(updated_at);
+
+CREATE TABLE IF NOT EXISTS doc_embeddings (
+    doc_key TEXT PRIMARY KEY,
+    doc_type TEXT NOT NULL,
+    product_enid TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL,
+    dim INTEGER NOT NULL,
+    vec BLOB NOT NULL,
+    text_hash TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_doc_embeddings_model ON doc_embeddings(model);
+
+CREATE TABLE IF NOT EXISTS study_topics (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    living_doc TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS study_topic_sources (
+    id TEXT PRIMARY KEY,
+    topic_id TEXT NOT NULL,
+    source_kind TEXT NOT NULL,
+    product_enid TEXT NOT NULL DEFAULT '',
+    lesson_kind TEXT NOT NULL DEFAULT '',
+    lesson_enid TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    author TEXT NOT NULL DEFAULT '',
+    snippet TEXT NOT NULL DEFAULT '',
+    added_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_study_topic_sources_topic ON study_topic_sources(topic_id, added_at);
+
+CREATE TABLE IF NOT EXISTS mental_models (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    boundaries TEXT NOT NULL DEFAULT '',
+    pitfalls TEXT NOT NULL DEFAULT '',
+    my_cases TEXT NOT NULL DEFAULT '',
+    source_product_enid TEXT NOT NULL DEFAULT '',
+    source_product_title TEXT NOT NULL DEFAULT '',
+    source_lesson_kind TEXT NOT NULL DEFAULT '',
+    source_lesson_enid TEXT NOT NULL DEFAULT '',
+    source_lesson_title TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL DEFAULT '',
+    use_count INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mental_models_category ON mental_models(category, updated_at);
