@@ -28,7 +28,20 @@ import (
 	"dedao-learn/internal/sysutil"
 )
 
-const appVersion = "0.1.0"
+const (
+	appVersion = "0.1.0"
+
+	// 连载/未完结课程目录自动刷新周期
+	courseOngoingCatalogTTL = 2 * time.Hour
+	// 已完结课程目录自动刷新周期（偶有加餐/答疑更新）
+	courseFinishedCatalogTTL = 7 * 24 * time.Hour
+	// 书房已知发布讲数大于本地已缓存讲数时的最小刷新冷却（避免发刊词等计数差异死循环）
+	courseMismatchCooldown = 5 * time.Minute
+	// 书房已购列表过期自动刷新周期
+	libraryAutoRefreshTTL = 6 * time.Hour
+	// 最近学习列表过期自动刷新周期
+	recentAutoRefreshTTL = 2 * time.Hour
+)
 
 // Config 服务启动配置。
 type Config struct {
@@ -740,7 +753,19 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 		writeOK(w, local)
 		return
 	}
-	if (len(local) == 0 || refresh) && s.backend != nil {
+
+	uid := s.activeUID()
+	syncKey := uid + ":" + cat
+	hardFetch := len(local) == 0 || refresh
+	staleFetch := false
+	if !hardFetch && s.backend != nil && s.backend.LoggedIn() {
+		_, _, updatedAt, ok, _ := s.db.GetEntityCache("library_sync", syncKey)
+		if !ok || isCacheTimestampStale(s.db.Now(), updatedAt, libraryAutoRefreshTTL) {
+			staleFetch = true
+		}
+	}
+
+	if (hardFetch || staleFetch) && s.backend != nil {
 		if !s.backend.LoggedIn() {
 			if len(local) > 0 && !refresh {
 				writeOK(w, local)
@@ -759,16 +784,21 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.db.SyncProducts(cat, remote); err != nil {
+			if staleFetch {
+				writeOK(w, local)
+				return
+			}
 			writeErr(w, http.StatusInternalServerError, "internal", "保存已购列表失败")
 			return
 		}
+		_ = s.db.PutEntityCache("library_sync", syncKey, "1", 1)
 		local, err = s.db.ListProducts(cat)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "internal", "读取已购列表失败")
 			return
 		}
-		if refresh {
-			s.updateLibraryCountsCacheCategory(s.activeUID(), cat, len(local))
+		if refresh || staleFetch {
+			s.updateLibraryCountsCacheCategory(uid, cat, len(local))
 		}
 	}
 	writeOK(w, local)
@@ -820,10 +850,16 @@ func (s *Server) handleRecent(w http.ResponseWriter, r *http.Request) {
 	var remote []RecentEntry
 	if s.backend != nil && s.backend.LoggedIn() {
 		hitCache := false
+		var cachedRemote []RecentEntry
+		hasCached := false
 		if !refresh {
-			if payload, _, _, ok, err := s.db.GetEntityCache("recent", uid); err == nil && ok {
-				if payload == "" || json.Unmarshal([]byte(payload), &remote) == nil {
-					hitCache = true
+			if payload, _, updatedAt, ok, err := s.db.GetEntityCache("recent", uid); err == nil && ok {
+				if payload == "" || json.Unmarshal([]byte(payload), &cachedRemote) == nil {
+					hasCached = true
+					if !isCacheTimestampStale(s.db.Now(), updatedAt, recentAutoRefreshTTL) {
+						remote = cachedRemote
+						hitCache = true
+					}
 				}
 			}
 		}
@@ -861,6 +897,8 @@ func (s *Server) handleRecent(w http.ResponseWriter, r *http.Request) {
 				if len(toPersist) > 0 {
 					_ = s.db.BatchUpsertCatalogProducts(toPersist)
 				}
+			} else if hasCached {
+				remote = cachedRemote
 			}
 		}
 	}
@@ -1195,10 +1233,41 @@ type chapterDTO struct {
 }
 
 type courseDetailDTO struct {
-	Product  db.Product   `json:"product"`
-	Intro    string       `json:"intro"`
-	Lecturer Lecturer     `json:"lecturer"`
-	Chapters []chapterDTO `json:"chapters"`
+	Product              db.Product   `json:"product"`
+	Intro                string       `json:"intro"`
+	Lecturer             Lecturer     `json:"lecturer"`
+	Chapters             []chapterDTO `json:"chapters"`
+	CatalogAutoRefreshed bool         `json:"catalogAutoRefreshed,omitempty"`
+	NewLessonCount       int          `json:"newLessonCount,omitempty"`
+}
+
+func isCacheTimestampStale(now time.Time, updatedAt int64, ttl time.Duration) bool {
+	if updatedAt <= 0 {
+		return true
+	}
+	age := now.Sub(time.Unix(updatedAt, 0))
+	if age < 0 {
+		return false
+	}
+	return age >= ttl
+}
+
+func isCourseCatalogStale(now time.Time, prod *db.Product, articleCount int, syncedAt int64) bool {
+	if prod == nil || syncedAt <= 0 {
+		return true
+	}
+	age := now.Sub(time.Unix(syncedAt, 0))
+	if age < 0 {
+		return false
+	}
+	if prod.PublishCount > articleCount && age >= courseMismatchCooldown {
+		return true
+	}
+	ttl := courseOngoingCatalogTTL
+	if prod.IsFinished {
+		ttl = courseFinishedCatalogTTL
+	}
+	return age >= ttl
 }
 
 func (s *Server) fetchAndSaveCourse(enid, kindHint string, cachedProd *db.Product) (*db.Product, cachedCourseDetail, []db.ArticleRow, error) {
@@ -1217,7 +1286,7 @@ func (s *Server) fetchAndSaveCourse(enid, kindHint string, cachedProd *db.Produc
 		return nil, cachedCourseDetail{}, nil, err
 	}
 	bundle.Product.Enid = enid
-	if err := s.db.UpsertCatalogProduct(bundle.Product); err != nil {
+	if err := s.db.UpsertCourseProduct(bundle.Product); err != nil {
 		return nil, cachedCourseDetail{}, nil, errors.New("保存课程信息失败")
 	}
 	if err := s.db.SyncCourseArticles(enid, bundle.Articles); err != nil {
@@ -1260,27 +1329,41 @@ func (s *Server) handleCourse(w http.ResponseWriter, r *http.Request) {
 		cachedProd = &p
 	}
 
-	rawCache, _ := s.db.CourseJSON(enid)
+	rawCache, syncedAt, _ := s.db.CourseJSONWithSyncTime(enid)
 	articles, _ := s.db.ListProductArticles(enid)
-	needFetch := refresh || cachedProd == nil || rawCache == "" || len(articles) == 0
+	hardFetch := refresh || cachedProd == nil || rawCache == "" || len(articles) == 0
 	if cachedProd != nil && kindHint != "" && cachedProd.Kind != kindHint {
 		cachedProd.Kind = kindHint
-		needFetch = true
+		hardFetch = true
 	}
 
 	var meta cachedCourseDetail
-	if !needFetch {
+	if !hardFetch {
 		if err := json.Unmarshal([]byte(rawCache), &meta); err != nil {
-			needFetch = true
+			hardFetch = true
 		}
 	}
 
-	if needFetch {
+	autoRefreshed := false
+	newLessonCount := 0
+
+	if hardFetch {
 		var err error
 		cachedProd, meta, articles, err = s.fetchAndSaveCourse(enid, kindHint, cachedProd)
 		if err != nil {
 			s.writeBackendErr(w, err)
 			return
+		}
+	} else if s.backend != nil && (!cachedProd.InLibrary || s.backend.LoggedIn()) && isCourseCatalogStale(s.db.Now(), cachedProd, len(articles), syncedAt) {
+		prevCount := len(articles)
+		if nextProd, nextMeta, nextArticles, err := s.fetchAndSaveCourse(enid, kindHint, cachedProd); err == nil && nextProd != nil {
+			cachedProd = nextProd
+			meta = nextMeta
+			articles = nextArticles
+			autoRefreshed = true
+			if diff := len(articles) - prevCount; diff > 0 {
+				newLessonCount = diff
+			}
 		}
 	}
 
@@ -1293,10 +1376,12 @@ func (s *Server) handleCourse(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeOK(w, courseDetailDTO{
-		Product:  *cachedProd,
-		Intro:    nz(meta.Intro, cachedProd.Intro),
-		Lecturer: meta.Lecturer,
-		Chapters: chapters,
+		Product:              *cachedProd,
+		Intro:                nz(meta.Intro, cachedProd.Intro),
+		Lecturer:             meta.Lecturer,
+		Chapters:             chapters,
+		CatalogAutoRefreshed: autoRefreshed,
+		NewLessonCount:       newLessonCount,
 	})
 }
 

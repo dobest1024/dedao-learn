@@ -342,6 +342,8 @@ export interface CourseDetail {
   intro: string;
   lecturer: Lecturer;
   chapters: Chapter[];
+  catalogAutoRefreshed?: boolean;
+  newLessonCount?: number;
 }
 
 export type CoursePrefetchState = "idle" | "running" | "done" | "paused";

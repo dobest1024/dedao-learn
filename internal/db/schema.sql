@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS products (
     sort_order INTEGER NOT NULL DEFAULT 0,
     last_studied_at INTEGER NOT NULL DEFAULT 0,
     course_json TEXT NOT NULL DEFAULT '',
+    course_synced_at INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category, sort_order);

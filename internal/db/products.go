@@ -124,13 +124,17 @@ func defaultKindForCategory(cat string) string {
 	}
 }
 
-func upsertCatalogProductExec(x execer, p Product, now int64) error {
+func upsertCatalogProductExec(x execer, p Product, now int64, updateFinished bool) error {
 	if strings.TrimSpace(p.Enid) == "" {
 		return nil
 	}
 	cat := nz(p.Category, "bauhinia")
 	explicitKind := strings.TrimSpace(p.Kind)
 	insertKind := nz(explicitKind, defaultKindForCategory(cat))
+	finishedClause := ""
+	if updateFinished {
+		finishedClause = "\n is_finished=excluded.is_finished,"
+	}
 	_, err := x.Exec(`INSERT INTO products(enid,category,kind,alias_id,class_id,title,author,intro,cover_url,total_count,publish_count,progress,is_finished,remote_group,in_library,last_studied_at,updated_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)
 ON CONFLICT(enid) DO UPDATE SET
@@ -143,7 +147,7 @@ ON CONFLICT(enid) DO UPDATE SET
  cover_url=CASE WHEN excluded.cover_url<>'' THEN excluded.cover_url ELSE products.cover_url END,
  class_id=CASE WHEN excluded.class_id<>0 THEN excluded.class_id ELSE products.class_id END,
  total_count=CASE WHEN excluded.total_count<>0 THEN excluded.total_count ELSE products.total_count END,
- publish_count=CASE WHEN excluded.publish_count<>0 THEN excluded.publish_count ELSE products.publish_count END,
+ publish_count=CASE WHEN excluded.publish_count<>0 THEN excluded.publish_count ELSE products.publish_count END,`+finishedClause+`
  progress=MAX(products.progress, excluded.progress),
  last_studied_at=MAX(products.last_studied_at, excluded.last_studied_at),
  updated_at=excluded.updated_at`,
@@ -179,12 +183,17 @@ ON CONFLICT(enid) DO UPDATE SET
 	return err
 }
 
-// UpsertCatalogProduct 缓存官方全库浏览/试读的产品元数据：新记录标记 in_library=0（不污染已购书房），已购记录保持 in_library=1。
+// UpsertCatalogProduct 缓存官方全库浏览/试读的产品元数据：新记录标记 in_library=0（不污染已购书房），已购记录保持 in_library=1，且不覆盖已有 is_finished。
 func (d *DB) UpsertCatalogProduct(p Product) error {
-	return upsertCatalogProductExec(d.sql, p, d.now().Unix())
+	return upsertCatalogProductExec(d.sql, p, d.now().Unix(), false)
 }
 
-// BatchUpsertCatalogProducts 在单个事务内批量写入官方目录/最近学习的课程、听书、电子书元数据（in_library=0 不污染已购书架）。
+// UpsertCourseProduct 保存课程详情同步回来的产品元数据：新记录标记 in_library=0，已购记录保持 in_library=1，并权威更新 is_finished。
+func (d *DB) UpsertCourseProduct(p Product) error {
+	return upsertCatalogProductExec(d.sql, p, d.now().Unix(), true)
+}
+
+// BatchUpsertCatalogProducts 在单个事务内批量写入官方目录/最近学习的课程、听书、电子书元数据（in_library=0 不污染已购书架，且不覆盖已有 is_finished）。
 func (d *DB) BatchUpsertCatalogProducts(list []Product) error {
 	if len(list) == 0 {
 		return nil
@@ -199,7 +208,7 @@ func (d *DB) BatchUpsertCatalogProducts(list []Product) error {
 		if strings.TrimSpace(p.Enid) == "" {
 			continue
 		}
-		if err := upsertCatalogProductExec(tx, p, now); err != nil {
+		if err := upsertCatalogProductExec(tx, p, now, false); err != nil {
 			return err
 		}
 	}
@@ -291,19 +300,32 @@ func (d *DB) PatchProduct(enid string, customGroup *string, pinned *bool) (Produ
 	return d.GetProduct(enid)
 }
 
-// SetCourseJSON 缓存课程详情 JSON。
+// SetCourseJSON 缓存课程详情 JSON 并同步记录目录同步时间。
 func (d *DB) SetCourseJSON(enid, js string) error {
-	_, err := d.sql.Exec(`UPDATE products SET course_json=? WHERE enid=?`, js, enid)
+	_, err := d.sql.Exec(`UPDATE products SET course_json=?, course_synced_at=? WHERE enid=?`, js, d.now().Unix(), enid)
 	return err
+}
+
+// SetCourseSyncedAt 显式设置课程目录同步时间戳（Unix 秒，0 表示尚未记录同步时间）。
+func (d *DB) SetCourseSyncedAt(enid string, ts int64) error {
+	_, err := d.sql.Exec(`UPDATE products SET course_synced_at=? WHERE enid=?`, ts, enid)
+	return err
+}
+
+// CourseJSONWithSyncTime 读取课程详情缓存及上次目录同步时间戳（Unix 秒）。
+func (d *DB) CourseJSONWithSyncTime(enid string) (string, int64, error) {
+	var s string
+	var syncedAt int64
+	err := d.sql.QueryRow(`SELECT course_json, course_synced_at FROM products WHERE enid=?`, enid).Scan(&s, &syncedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, nil
+	}
+	return s, syncedAt, err
 }
 
 // CourseJSON 读取课程详情缓存。
 func (d *DB) CourseJSON(enid string) (string, error) {
-	var s string
-	err := d.sql.QueryRow(`SELECT course_json FROM products WHERE enid=?`, enid).Scan(&s)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
+	s, _, err := d.CourseJSONWithSyncTime(enid)
 	return s, err
 }
 

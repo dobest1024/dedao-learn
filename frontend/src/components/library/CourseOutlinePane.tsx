@@ -98,7 +98,11 @@ export function CourseOutlinePane({
         const res = await api.course(courseEnid, refresh, courseKind);
         setDetail(res);
         onLoaded?.(res);
-        if (refresh) toast("已刷新课程目录", "success");
+        if (refresh) {
+          toast("已刷新课程目录", "success");
+        } else if (res.catalogAutoRefreshed && (res.newLessonCount ?? 0) > 0) {
+          toast(`目录已自动更新，新增 ${res.newLessonCount} 讲`, "success");
+        }
       } catch (e) {
         toast((e as Error).message || "加载课程目录失败", "error");
       } finally {

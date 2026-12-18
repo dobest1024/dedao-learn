@@ -202,7 +202,7 @@ func (s *Server) buildCoursePrefetchStatus(enid string) CoursePrefetchStatus {
 		st.Status = "done"
 		return st
 	}
-	if hasMatchJob {
+	if hasMatchJob && jobStatus != "done" {
 		st.Status = nz(jobStatus, "running")
 		st.Error = jobErr
 	}

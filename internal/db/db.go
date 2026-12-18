@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"dedao-learn/internal/sysutil"
@@ -25,8 +26,9 @@ var ErrNotFound = errors.New("not found")
 
 // DB 封装 *sql.DB。
 type DB struct {
-	sql *sql.DB
-	now func() time.Time
+	sql   *sql.DB
+	nowMu sync.RWMutex
+	nowFn func() time.Time
 }
 
 // Open 打开（或创建）dir/learn.db 并执行迁移。
@@ -42,7 +44,7 @@ func OpenFile(path string) (*DB, error) {
 		return nil, err
 	}
 	s.SetMaxOpenConns(8)
-	d := &DB{sql: s, now: time.Now}
+	d := &DB{sql: s, nowFn: time.Now}
 	if err := d.migrate(); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
@@ -54,7 +56,27 @@ func OpenFile(path string) (*DB, error) {
 func (d *DB) Close() error { return d.sql.Close() }
 
 // SetClock 仅供测试注入时间。
-func (d *DB) SetClock(f func() time.Time) { d.now = f }
+func (d *DB) SetClock(f func() time.Time) {
+	if f == nil {
+		f = time.Now
+	}
+	d.nowMu.Lock()
+	d.nowFn = f
+	d.nowMu.Unlock()
+}
+
+func (d *DB) now() time.Time {
+	d.nowMu.RLock()
+	fn := d.nowFn
+	d.nowMu.RUnlock()
+	if fn == nil {
+		return time.Now()
+	}
+	return fn()
+}
+
+// Now 返回数据库当前时钟（支持测试通过 SetClock 注入）。
+func (d *DB) Now() time.Time { return d.now() }
 
 func (d *DB) migrate() error {
 	ctx := context.Background()
@@ -66,6 +88,7 @@ func (d *DB) migrate() error {
 	// 增量幂等列迁移（兼容旧版 learn.db）
 	for _, alter := range []string{
 		`ALTER TABLE products ADD COLUMN in_library INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE products ADD COLUMN course_synced_at INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE articles ADD COLUMN is_free_try INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE ebook_chunks ADD COLUMN page_count INTEGER NOT NULL DEFAULT -1`,
 		`ALTER TABLE ebook_chunks ADD COLUMN next_idx INTEGER NOT NULL DEFAULT -1`,

@@ -663,6 +663,7 @@ func (b *DedaoBackend) fetchSingleOdob(cli *dedao.Client, enid string, cached *d
 			Cover:        nz(od.Cover, cachedCover),
 			TotalCount:   1,
 			PublishCount: 1,
+			IsFinished:   true,
 		}
 		if cached != nil {
 			prod.CustomGroup = cached.CustomGroup
@@ -823,6 +824,7 @@ func (b *DedaoBackend) fetchOutsideGroup(cli *dedao.Client, enid string, cached 
 		prod.RemoteGroup = cached.RemoteGroup
 		prod.Progress = cached.Progress
 		prod.LastStudiedAt = cached.LastStudiedAt
+		prod.IsFinished = cached.IsFinished
 	}
 	return &CourseBundle{
 		Product: prod,
