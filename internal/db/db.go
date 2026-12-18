@@ -196,6 +196,16 @@ func (d *DB) GetEbookChunk(enid, chapterID string, idx int, layout string) (stri
 	return v, err == nil, err
 }
 
+// GetAnyEbookChunk 离线/未登录回退：不限版式返回该章该页码最新缓存分片。
+func (d *DB) GetAnyEbookChunk(enid, chapterID string, idx int) (string, bool, error) {
+	var v string
+	err := d.sql.QueryRow(`SELECT data FROM ebook_chunks WHERE enid=? AND chapter_id=? AND idx=? ORDER BY created_at DESC LIMIT 1`, enid, chapterID, idx).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return v, err == nil, err
+}
+
 // PutEbookChunk 写入电子书分片缓存（同时提取轻量分页链元数据供后台 0ms 跳章使用）。
 func (d *DB) PutEbookChunk(enid, chapterID string, idx int, layout, data string) error {
 	pc, ni, ie := extractEbookChunkMeta(idx, data)

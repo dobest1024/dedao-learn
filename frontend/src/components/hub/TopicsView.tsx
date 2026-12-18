@@ -105,10 +105,11 @@ function fmtDate(ts: number): string {
 /** 默认的资料候选搜索：空词列书房，有词走全站本地搜索 + 电子书标题过滤 */
 export async function defaultSearchTopicSources(q: string): Promise<NewTopicSource[]> {
   const kw = q.trim();
+  const localOnly = !useAppStore.getState().loggedIn;
   const [courses, odobs, ebooks] = await Promise.all([
-    api.library("bauhinia").catch(() => []),
-    api.library("odob").catch(() => []),
-    api.library("ebook").catch(() => []),
+    api.library("bauhinia", false, localOnly).catch(() => []),
+    api.library("odob", false, localOnly).catch(() => []),
+    api.library("ebook", false, localOnly).catch(() => []),
   ]);
   const productToSource = (p: (typeof courses)[number]): NewTopicSource => {
     const isEbook = p.kind === "ebook" || p.category === "ebook";
@@ -516,7 +517,11 @@ export function TopicsView({ api: apiOverride, onOpenSource, initialTopicId }: T
     if (onOpenSource) return onOpenSource(src);
     const lk = src.lessonKind || "";
     if (src.sourceKind === "ebook" || src.sourceKind === "ebook_chapter" || lk === "ebook") {
-      navigate({ view: "ebookReader", enid: src.productEnid });
+      navigate({
+        view: "ebookReader",
+        enid: src.productEnid,
+        chapterId: src.lessonEnid || undefined,
+      });
       return;
     }
     if (src.lessonEnid) {

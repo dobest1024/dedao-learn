@@ -1,0 +1,392 @@
+// @vitest-environment happy-dom
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  api,
+  type AiThread,
+  type BrainConnection,
+  type LessonDetail,
+} from "../../api/client";
+import { useAiStore } from "../../stores/ai";
+import { useAppStore } from "../../stores/app";
+import { useReaderBridge } from "../reader/bridge";
+import { CompanionPanel, type EbookCompanionContext } from "./CompanionPanel";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let container: HTMLDivElement;
+let root: Root;
+
+function makeLessonDetail(enid: string, title = "复利与第一性原理"): LessonDetail {
+  return {
+    productEnid: "prod-1",
+    productTitle: "底层逻辑课",
+    author: "测试讲师",
+    lesson: {
+      id: 1,
+      enid,
+      kind: "course",
+      title,
+      duration: 600,
+      hasAudio: false,
+      hasArticle: true,
+    },
+    blocks: [{ type: "p", text: "这是一段用于伴读测试的正文内容。" }],
+    audio: null,
+    highlights: [],
+  } as unknown as LessonDetail;
+}
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+function setTextareaValue(el: HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  setter.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+beforeEach(() => {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+
+  useAppStore.setState({
+    companionOpen: true,
+    companionTab: "ai",
+    settings: { ai: { hasKey: true } } as unknown as ReturnType<typeof useAppStore.getState>["settings"],
+  });
+  vi.spyOn(useAiStore.getState(), "ensureLoaded").mockResolvedValue();
+  vi.spyOn(api, "quickPrompts").mockResolvedValue({ prompts: [] });
+  vi.spyOn(api, "brainConnections").mockResolvedValue({ connections: [] });
+});
+
+afterEach(() => {
+  act(() => {
+    root.unmount();
+  });
+  container.remove();
+  vi.restoreAllMocks();
+});
+
+describe("CompanionPanel AI threads persistence & ebook connections", () => {
+  it("loads the most recent persisted thread on open and supports switching/deleting in history popover", async () => {
+    const lessonEnid = "lesson-load-1";
+    useReaderBridge.setState({ detail: makeLessonDetail(lessonEnid), highlights: [] });
+
+    const threadLatest: AiThread = {
+      id: "th-latest",
+      kind: "lesson",
+      targetKey: `course:${lessonEnid}`,
+      title: "核心论点是什么？",
+      messages: [
+        { role: "user", content: "核心论点是什么？" },
+        { role: "assistant", content: "核心论点是长期主义与复利效应。" },
+      ],
+      citations: [],
+      productEnids: ["prod-1"],
+      createdAt: 1700000100,
+      updatedAt: 1700000200,
+    };
+    const threadOlder: AiThread = {
+      id: "th-older",
+      kind: "lesson",
+      targetKey: `course:${lessonEnid}`,
+      title: "有哪些反常识洞察？",
+      messages: [
+        { role: "user", content: "有哪些反常识洞察？" },
+        { role: "assistant", content: "慢就是快。" },
+      ],
+      citations: [],
+      productEnids: ["prod-1"],
+      createdAt: 1700000000,
+      updatedAt: 1700000050,
+    };
+
+    const listSpy = vi
+      .spyOn(api, "aiThreads")
+      .mockResolvedValue({ threads: [threadLatest, threadOlder] });
+    const delSpy = vi.spyOn(api, "deleteAiThread").mockResolvedValue({ deleted: true });
+
+    await act(async () => {
+      root.render(<CompanionPanel />);
+    });
+    await flush();
+
+    expect(listSpy).toHaveBeenCalledWith({
+      kind: "lesson",
+      targetKey: `course:${lessonEnid}`,
+      limit: 20,
+    });
+    expect(container.textContent).toContain("核心论点是长期主义与复利效应。");
+
+    // Open history popover and switch to older thread
+    const historyBtn = container.querySelector('[data-testid="ai-thread-history-btn"]') as HTMLButtonElement;
+    expect(historyBtn).toBeTruthy();
+    await act(async () => {
+      historyBtn.click();
+    });
+    await flush();
+
+    expect(container.querySelector('[data-testid="ai-thread-history-popover"]')).toBeTruthy();
+    const olderItem = container.querySelector('[data-testid="ai-thread-item-th-older"]') as HTMLElement;
+    expect(olderItem).toBeTruthy();
+    await act(async () => {
+      olderItem.click();
+    });
+    await flush();
+    expect(container.textContent).toContain("慢就是快。");
+
+    // Re-open history popover and delete older thread (currently active)
+    await act(async () => {
+      historyBtn.click();
+    });
+    await flush();
+    const delBtn = container.querySelector('[data-testid="ai-thread-delete-th-older"]') as HTMLButtonElement;
+    await act(async () => {
+      delBtn.click();
+    });
+    await flush();
+
+    expect(delSpy).toHaveBeenCalledWith("th-older");
+    expect(container.querySelector('[data-testid="ai-thread-item-th-older"]')).toBeNull();
+  });
+
+  it("calls saveAiThread after first reply and updateAiThread on subsequent reply", async () => {
+    const lessonEnid = "lesson-save-2";
+    useReaderBridge.setState({ detail: makeLessonDetail(lessonEnid), highlights: [] });
+
+    vi.spyOn(api, "aiThreads").mockResolvedValue({ threads: [] });
+    vi.spyOn(api, "aiChat")
+      .mockResolvedValueOnce("第一轮回答内容")
+      .mockResolvedValueOnce("第二轮追问回答");
+
+    const saveSpy = vi.spyOn(api, "saveAiThread").mockResolvedValue({
+      id: "th-new-1",
+      kind: "lesson",
+      targetKey: `course:${lessonEnid}`,
+      title: "第一轮问题",
+      messages: [
+        { role: "user", content: "第一轮问题" },
+        { role: "assistant", content: "第一轮回答内容" },
+      ],
+      citations: [],
+      productEnids: ["prod-1"],
+      createdAt: 1700001000,
+      updatedAt: 1700001000,
+    });
+    const updateSpy = vi.spyOn(api, "updateAiThread").mockResolvedValue({
+      id: "th-new-1",
+      kind: "lesson",
+      targetKey: `course:${lessonEnid}`,
+      title: "第一轮问题",
+      messages: [
+        { role: "user", content: "第一轮问题" },
+        { role: "assistant", content: "第一轮回答内容" },
+        { role: "user", content: "继续展开讲讲" },
+        { role: "assistant", content: "第二轮追问回答" },
+      ],
+      citations: [],
+      productEnids: ["prod-1"],
+      createdAt: 1700001000,
+      updatedAt: 1700001100,
+    });
+
+    await act(async () => {
+      root.render(<CompanionPanel />);
+    });
+    await flush();
+
+    const input = container.querySelector('[data-testid="ai-chat-input"]') as HTMLTextAreaElement;
+    const sendBtn = container.querySelector('[data-testid="ai-chat-send"]') as HTMLButtonElement;
+
+    // First turn -> saveAiThread
+    await act(async () => {
+      setTextareaValue(input, "第一轮问题");
+    });
+    await act(async () => {
+      sendBtn.click();
+    });
+    await flush();
+
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(saveSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "lesson",
+        targetKey: `course:${lessonEnid}`,
+        title: "第一轮问题",
+        productEnids: ["prod-1"],
+        messages: [
+          { role: "user", content: "第一轮问题" },
+          { role: "assistant", content: "第一轮回答内容" },
+        ],
+      }),
+    );
+
+    // Second turn -> updateAiThread
+    await act(async () => {
+      setTextareaValue(input, "继续展开讲讲");
+    });
+    await act(async () => {
+      sendBtn.click();
+    });
+    await flush();
+
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy).toHaveBeenCalledWith(
+      "th-new-1",
+      expect.objectContaining({
+        productEnids: ["prod-1"],
+        messages: expect.arrayContaining([
+          { role: "user", content: "继续展开讲讲" },
+          { role: "assistant", content: "第二轮追问回答" },
+        ]),
+      }),
+    );
+  });
+
+  it("clears turns and detaches thread when clicking 新对话", async () => {
+    const lessonEnid = "lesson-clear-3";
+    useReaderBridge.setState({ detail: makeLessonDetail(lessonEnid), highlights: [] });
+
+    vi.spyOn(api, "aiThreads").mockResolvedValue({
+      threads: [
+        {
+          id: "th-existing",
+          kind: "lesson",
+          targetKey: `course:${lessonEnid}`,
+          title: "旧会话",
+          messages: [
+            { role: "user", content: "旧问题" },
+            { role: "assistant", content: "旧回答" },
+          ],
+          citations: [],
+          productEnids: ["prod-1"],
+          createdAt: 1700000000,
+          updatedAt: 1700000000,
+        },
+      ],
+    });
+
+    await act(async () => {
+      root.render(<CompanionPanel />);
+    });
+    await flush();
+
+    expect(container.textContent).toContain("旧回答");
+    expect(container.querySelectorAll('[data-testid^="ai-chat-turn-"]').length).toBe(2);
+
+    const newBtn = container.querySelector('[data-testid="ai-new-thread-btn"]') as HTMLButtonElement;
+    expect(newBtn).toBeTruthy();
+    await act(async () => {
+      newBtn.click();
+    });
+    await flush();
+
+    expect(container.querySelectorAll('[data-testid^="ai-chat-turn-"]').length).toBe(0);
+    expect(container.querySelector('[data-testid="ai-quick-prompts"]')).toBeTruthy();
+  });
+
+  it("navigates to ebookReader with chapterId for ebook connections and without chapterId for ebook_note", async () => {
+    const lessonEnid = "lesson-conn-4";
+    useReaderBridge.setState({ detail: makeLessonDetail(lessonEnid), highlights: [] });
+
+    const navSpy = vi.fn();
+    useAppStore.setState({ navigate: navSpy });
+
+    const ebookConn: BrainConnection = {
+      id: "conn-eb-1",
+      kind: "ebook",
+      productEnid: "book-enid-99",
+      productTitle: "思考，快与慢",
+      lessonKind: "ebook",
+      lessonEnid: "chap-07",
+      lessonTitle: "第七章：锚定效应",
+      blockIndex: 0,
+      quote: "人们在做判断时会不自觉地受到初始数字的影响。",
+      score: 0.92,
+      matchedTerms: ["锚定效应"],
+    };
+    const ebookNoteConn: BrainConnection = {
+      id: "conn-ebnote-2",
+      kind: "ebook_note",
+      productEnid: "book-enid-88",
+      productTitle: "原则",
+      lessonKind: "ebook",
+      lessonEnid: "",
+      lessonTitle: "生活原则",
+      blockIndex: -1,
+      quote: "痛苦 + 反思 = 进步。",
+      score: 0.85,
+      matchedTerms: ["反思"],
+    };
+
+    vi.spyOn(api, "aiThreads").mockResolvedValue({ threads: [] });
+    vi.spyOn(api, "brainConnections").mockResolvedValue({
+      connections: [ebookConn, ebookNoteConn],
+    });
+
+    await act(async () => {
+      root.render(<CompanionPanel />);
+    });
+    await flush();
+
+    const card = container.querySelector('[data-testid="companion-connections-card"]');
+    expect(card).toBeTruthy();
+    expect(card?.textContent).toContain("思考，快与慢 · 第七章：锚定效应");
+    expect(card?.textContent).toContain("人们在做判断时会不自觉地受到初始数字的影响。");
+
+    // Click ebook chapter connection -> navigates with chapterId
+    const ebBtn = container.querySelector('[data-testid="companion-connection-conn-eb-1"]') as HTMLButtonElement;
+    expect(ebBtn).toBeTruthy();
+    await act(async () => {
+      ebBtn.click();
+    });
+    expect(navSpy).toHaveBeenCalledWith({
+      view: "ebookReader",
+      enid: "book-enid-99",
+      chapterId: "chap-07",
+    });
+
+    // Click ebook_note connection (no chapterId) -> navigates with only enid
+    const noteBtn = container.querySelector('[data-testid="companion-connection-conn-ebnote-2"]') as HTMLButtonElement;
+    expect(noteBtn).toBeTruthy();
+    await act(async () => {
+      noteBtn.click();
+    });
+    expect(navSpy).toHaveBeenCalledWith({
+      view: "ebookReader",
+      enid: "book-enid-88",
+    });
+  });
+
+  it("uses kind='ebook' and ebook targetKey when mounted with ebookContext", async () => {
+    const ebookCtx: EbookCompanionContext = {
+      enid: "eb-book-7",
+      bookTitle: "穷查理宝典",
+      author: "查理·芒格",
+      chapterId: "ch-3",
+      chapterTitle: "第三讲：多元思维模型",
+      chapterIndex: 2,
+      contextText: "你需要拥有多元思维模型。",
+    };
+    const listSpy = vi.spyOn(api, "aiThreads").mockResolvedValue({ threads: [] });
+
+    await act(async () => {
+      root.render(<CompanionPanel ebookContext={ebookCtx} />);
+    });
+    await flush();
+
+    expect(listSpy).toHaveBeenCalledWith({
+      kind: "ebook",
+      targetKey: "ebook:eb-book-7:ch-3",
+      limit: 20,
+    });
+  });
+});

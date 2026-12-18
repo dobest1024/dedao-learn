@@ -22,6 +22,7 @@ import {
 } from "../../stores/ai";
 import { useAppStore } from "../../stores/app";
 import { Button } from "../common";
+import { SettingsEmbeddingCard } from "./SettingsEmbeddingCard";
 import { SettingsImageGenCard } from "./SettingsImageGenCard";
 import { SettingsQuickPrompts } from "./SettingsQuickPrompts";
 import { SettingsVideoGenCard } from "./SettingsVideoGenCard";
@@ -1183,7 +1184,8 @@ export function SettingsAiPanel() {
         </div>
       )}
 
-      {/* 对话生图与视觉图解 + AI 讲解视频生成 + 快捷指令管理 */}
+      {/* 混合语义向量检索 + 对话生图与视觉图解 + AI 讲解视频生成 + 快捷指令管理 */}
+      <SettingsEmbeddingCard />
       <SettingsImageGenCard />
       <SettingsVideoGenCard />
       <SettingsQuickPrompts

@@ -18,19 +18,52 @@ type SearchLessonHit struct {
 	Snippet      string `json:"snippet"`
 }
 
-// SearchResult 全局搜索结果（CONTRACT §4）。
-type SearchResult struct {
-	Products   []Product         `json:"products"`
-	Lessons    []SearchLessonHit `json:"lessons"`
-	Highlights []Highlight       `json:"highlights"`
+// SearchEbookChapterHit 搜索命中的电子书章节（CONTRACT §4）。
+type SearchEbookChapterHit struct {
+	Enid         string `json:"enid"`
+	ChapterID    string `json:"chapterId"`
+	Title        string `json:"title"`
+	ProductTitle string `json:"productTitle"`
+	Snippet      string `json:"snippet"`
 }
 
-// Search 在 FTS5 trigram 索引中检索课程、文稿、划线；1~2 字短词自动走子串检索，snippet 用 <mark> 标记命中。
+// SearchAiThreadHit 搜索命中的历史 AI 对话（CONTRACT §4）。
+type SearchAiThreadHit struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	TargetKey string `json:"targetKey"`
+	Title     string `json:"title"`
+	Snippet   string `json:"snippet"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+// SearchMentalModelHit 搜索命中的个人思维模型（CONTRACT §4）。
+type SearchMentalModelHit struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Category string `json:"category"`
+	Snippet  string `json:"snippet"`
+}
+
+// SearchResult 全局搜索结果（CONTRACT §4）。
+type SearchResult struct {
+	Products      []Product               `json:"products"`
+	Lessons       []SearchLessonHit       `json:"lessons"`
+	Highlights    []Highlight             `json:"highlights"`
+	EbookChapters []SearchEbookChapterHit `json:"ebookChapters"`
+	AiThreads     []SearchAiThreadHit     `json:"aiThreads"`
+	MentalModels  []SearchMentalModelHit  `json:"mentalModels"`
+}
+
+// Search 在 FTS5 trigram 索引中检索课程、文稿、划线、电子书章节、历史 AI 对话与思维模型；1~2 字短词自动走子串检索，snippet 用 <mark> 标记命中。
 func (d *DB) Search(q string) (SearchResult, error) {
 	res := SearchResult{
-		Products:   []Product{},
-		Lessons:    []SearchLessonHit{},
-		Highlights: []Highlight{},
+		Products:      []Product{},
+		Lessons:       []SearchLessonHit{},
+		Highlights:    []Highlight{},
+		EbookChapters: []SearchEbookChapterHit{},
+		AiThreads:     []SearchAiThreadHit{},
+		MentalModels:  []SearchMentalModelHit{},
 	}
 	q = strings.TrimSpace(q)
 	if q == "" {
@@ -105,6 +138,9 @@ func (d *DB) Search(q string) (SearchResult, error) {
 	seenProd := map[string]bool{}
 	seenLesson := map[string]bool{}
 	seenHL := map[string]bool{}
+	seenEbook := map[string]bool{}
+	seenThread := map[string]bool{}
+	seenModel := map[string]bool{}
 	for _, h := range hits {
 		switch h.docType {
 		case "product":
@@ -140,6 +176,67 @@ func (d *DB) Search(q string) (SearchResult, error) {
 			if hl, err := d.GetHighlight(h.docID); err == nil {
 				seenHL[h.docID] = true
 				res.Highlights = append(res.Highlights, hl)
+			}
+		case "ebook_chapter":
+			if len(res.EbookChapters) >= 20 || seenEbook[h.docID] {
+				continue
+			}
+			bookEnid, chapterID, ok := strings.Cut(h.docID, ":")
+			if !ok {
+				bookEnid = h.productEnid
+				chapterID = h.docID
+			}
+			if bookEnid == "" {
+				bookEnid = h.productEnid
+			}
+			seenEbook[h.docID] = true
+			src := h.body
+			if src == "" {
+				src = h.title
+			}
+			res.EbookChapters = append(res.EbookChapters, SearchEbookChapterHit{
+				Enid:         bookEnid,
+				ChapterID:    chapterID,
+				Title:        h.title,
+				ProductTitle: getProdTitle(bookEnid),
+				Snippet:      makeMarkedSnippet(src, terms, 72),
+			})
+		case "ai_thread":
+			if len(res.AiThreads) >= 20 || seenThread[h.docID] {
+				continue
+			}
+			if th, err := d.GetAIThread(h.docID); err == nil {
+				seenThread[h.docID] = true
+				src := h.body
+				if src == "" {
+					src = th.Title
+				}
+				res.AiThreads = append(res.AiThreads, SearchAiThreadHit{
+					ID:        th.ID,
+					Kind:      th.Kind,
+					TargetKey: th.TargetKey,
+					Title:     th.Title,
+					Snippet:   makeMarkedSnippet(src, terms, 72),
+					UpdatedAt: th.UpdatedAt,
+				})
+			}
+		case "mental_model":
+			if len(res.MentalModels) >= 15 || seenModel[h.docID] {
+				continue
+			}
+			var name, cat string
+			if err := d.sql.QueryRow(`SELECT name, category FROM mental_models WHERE id=?`, h.docID).Scan(&name, &cat); err == nil {
+				seenModel[h.docID] = true
+				src := h.body
+				if src == "" {
+					src = name
+				}
+				res.MentalModels = append(res.MentalModels, SearchMentalModelHit{
+					ID:       h.docID,
+					Name:     name,
+					Category: cat,
+					Snippet:  makeMarkedSnippet(src, terms, 72),
+				})
 			}
 		}
 	}

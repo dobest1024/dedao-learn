@@ -26,6 +26,7 @@ import {
   type SleepOption,
 } from "../../stores/player";
 import { SeekBar } from "./SeekBar";
+import { cacheLessonBlocks, CaptureMomentControl } from "./MiniPlayer";
 import { findActiveCueIndex, parseVtt, type VttCue } from "./vtt";
 import "./player.css";
 
@@ -82,6 +83,13 @@ export function CompanionPlayer({ detail }: { detail: LessonDetail }) {
     syncReadingTrack(track);
     return () => clearReadingTrack(track);
   }, [track, syncReadingTrack, clearReadingTrack]);
+
+  // 缓存本讲正文块，供「此刻记一笔」在任意播放器按播放进度估算摘录
+  useEffect(() => {
+    if (detail.blocks?.length) {
+      cacheLessonBlocks(detail.lesson.kind, detail.lesson.enid, detail.blocks);
+    }
+  }, [detail.lesson.kind, detail.lesson.enid, detail.blocks]);
 
   // 点击外部收起弹出菜单
   useEffect(() => {
@@ -193,6 +201,16 @@ export function CompanionPlayer({ detail }: { detail: LessonDetail }) {
               >
                 <RotateCw size={14} />
               </button>
+
+              {/* 此刻记一笔 */}
+              <CaptureMomentControl
+                fallbackTrack={track}
+                detailBlocks={detail.blocks}
+                detailKey={`${detail.lesson.kind}:${detail.lesson.enid}`}
+                shortcutPriority={2}
+                popoverDirection="down"
+                testId="companion-capture-btn"
+              />
 
               {!isCurrent ? (
                 <button

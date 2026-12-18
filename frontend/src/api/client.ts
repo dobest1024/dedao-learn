@@ -82,9 +82,51 @@ export type {
   WeeklyFinishUpCourse,
 };
 
+export type * from "./learnTypes";
+import type {
+  AiThread,
+  BatchPrefetchStatus,
+  DiagnoseHandlers,
+  DiagnoseModelRef,
+  DiagnoseReq,
+  EmbeddingConfig,
+  EmbeddingConfigUpdate,
+  EmbeddingStatus,
+  ExtractModelsReq,
+  ExtractModelsResp,
+  FeynmanFollowupReq,
+  FeynmanFollowupResp,
+  LearnSSEEvent,
+  MentalModel,
+  MentalModelInput,
+  NewTopicSource,
+  StudyTopic,
+  StudyTopicDetail,
+  TodayFocus,
+  TopicAskHandlers,
+  TopicAskReq,
+  TopicSource,
+  TopicSynthesizeResp,
+} from "./learnTypes";
+
+/** 问书房流式回调：在原 handlers 基础上可选接收持久化后的 threadId */
+export type BrainAskHandlers = AskLibraryStreamHandlers & { onThreadId?: (threadId: string) => void };
+
+/** 问书房请求体（threadId/saveThread 开启 SQLite 持久化） */
+export interface BrainAskReq {
+  question: string;
+  productEnids?: string[];
+  history?: { role: string; content: string }[];
+  threadId?: string;
+  saveThread?: boolean;
+  providerId?: string;
+  model?: string;
+}
+
 export interface BrainConnection {
   id: string;
-  kind: "highlight" | "article" | "elite";
+  /** ebook = 电子书章节（lessonEnid 为 chapterId）；ebook_note = 电子书云端书摘 */
+  kind: "highlight" | "article" | "elite" | "ebook" | "ebook_note" | string;
   productEnid: string;
   productTitle: string;
   lessonKind: LessonKind | "ebook" | string;
@@ -539,10 +581,37 @@ export interface SearchLessonHit {
   snippet: string;
 }
 
+export interface SearchEbookChapterHit {
+  enid: string;
+  chapterId: string;
+  title: string;
+  productTitle: string;
+  snippet: string;
+}
+
+export interface SearchAiThreadHit {
+  id: string;
+  kind: string;
+  targetKey: string;
+  title: string;
+  snippet: string;
+  updatedAt?: number;
+}
+
+export interface SearchMentalModelHit {
+  id: string;
+  name: string;
+  category?: string;
+  snippet: string;
+}
+
 export interface SearchResult {
   products: Product[];
   lessons: SearchLessonHit[];
   highlights: Highlight[];
+  ebookChapters?: SearchEbookChapterHit[];
+  aiThreads?: SearchAiThreadHit[];
+  mentalModels?: SearchMentalModelHit[];
 }
 
 export interface PulseBody {
@@ -1124,14 +1193,8 @@ export async function streamSSE(
  * POST /api/brain/ask SSE 流：首帧推送 `{"citations":[...]}`，随后流式推送 `{"delta":"..."}` 与 `{"done":true}`。
  */
 export async function streamBrainAsk(
-  body: {
-    question: string;
-    productEnids?: string[];
-    history?: { role: string; content: string }[];
-    providerId?: string;
-    model?: string;
-  },
-  handlers: AskLibraryStreamHandlers,
+  body: BrainAskReq,
+  handlers: BrainAskHandlers,
   signal?: AbortSignal,
 ): Promise<string> {
   if (isMock) {
@@ -1197,6 +1260,7 @@ export async function streamBrainAsk(
         full += ev.delta;
         handlers.onDelta(ev.delta);
       }
+      if (typeof ev.threadId === "string" && ev.threadId) handlers.onThreadId?.(ev.threadId);
       if (ev.done) {
         handlers.onDone();
         return full;
@@ -1204,6 +1268,86 @@ export async function streamBrainAsk(
     }
   }
   handlers.onDone();
+  return full;
+}
+
+/** 解析一段 SSE 文本流（导出以便单测）：返回完整事件与剩余缓冲 */
+export function parseSSEChunk(buffer: string): { events: LearnSSEEvent[]; rest: string } {
+  const events: LearnSSEEvent[] = [];
+  let buf = buffer;
+  let idx: number;
+  while ((idx = buf.indexOf("\n")) >= 0) {
+    const line = buf.slice(0, idx).replace(/\r$/, "");
+    buf = buf.slice(idx + 1);
+    if (!line.startsWith("data:")) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+    try {
+      const ev = JSON.parse(payload);
+      if (ev && typeof ev === "object") events.push(ev as LearnSSEEvent);
+    } catch {
+      /* 忽略半包或非 JSON 行 */
+    }
+  }
+  return { events, rest: buf };
+}
+
+/**
+ * POST 一个多事件 SSE 流（专题 ask / 决策诊断）：每帧事件交给 onEvent（citations/models/threadId/delta），
+ * 返回拼接的完整正文；`?mock=1` 时由 mock.ts 应答。
+ */
+export async function streamLearnSSE(
+  path: string,
+  body: unknown,
+  onEvent: (ev: LearnSSEEvent, full: string) => void,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (isMock) {
+    const m = await loadMock();
+    return m.mockLearnStream(path, body, onEvent, signal);
+  }
+  await resolveBase();
+  let res: Response;
+  try {
+    res = await fetch(apiBase + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify(body ?? {}),
+      signal,
+    });
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw e;
+    throw new ApiError("network", "无法连接本地服务");
+  }
+  const ctype = res.headers.get("content-type") || "";
+  if (!res.ok || ctype.includes("application/json")) {
+    let msg = `请求失败（HTTP ${res.status}）`;
+    let code: ApiErrorCode = "internal";
+    try {
+      const j = await res.json();
+      msg = j?.error?.message || msg;
+      code = j?.error?.code || code;
+    } catch {}
+    throw new ApiError(code, msg, res.status);
+  }
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  let full = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const parsed = parseSSEChunk(buf);
+    buf = parsed.rest;
+    for (const ev of parsed.events) {
+      if (ev.error) throw new ApiError("upstream", String(ev.error));
+      if (typeof ev.delta === "string" && ev.delta) full += ev.delta;
+      onEvent(ev, full);
+      if (ev.done) return full;
+    }
+  }
   return full;
 }
 
@@ -1223,8 +1367,8 @@ export const api = {
   // 书房
   libraryCounts: (refresh = false) =>
     get<LibraryCount[]>(`/api/library/counts${qs({ refresh: refresh ? 1 : undefined })}`),
-  library: (category: Category, refresh = false) =>
-    get<Product[]>(`/api/library${qs({ category, refresh: refresh ? 1 : 0 })}`),
+  library: (category: Category, refresh = false, localOnly = false) =>
+    get<Product[]>(`/api/library${qs({ category, refresh: refresh ? 1 : 0, localOnly: localOnly ? 1 : undefined })}`),
   patchProduct: (enid: string, body: { customGroup?: string; pinned?: boolean }) =>
     patch<Product>(`/api/products/${enc(enid)}`, body),
   recent: (refresh = false) =>
@@ -1435,14 +1579,8 @@ export const api = {
   brainConnections: (q: { kind?: string; enid?: string; text?: string; limit?: number }) =>
     get<{ connections: BrainConnection[] }>(`/api/brain/connections${qs(q as Record<string, unknown>)}`),
   askLibrary: (
-    body: {
-      question: string;
-      productEnids?: string[];
-      history?: { role: string; content: string }[];
-      providerId?: string;
-      model?: string;
-    },
-    handlers: AskLibraryStreamHandlers,
+    body: BrainAskReq,
+    handlers: BrainAskHandlers,
     signal?: AbortSignal,
   ) => streamBrainAsk(body, handlers, signal),
 
@@ -1488,6 +1626,79 @@ export const api = {
     refresh
       ? post<WeeklyDigestData>("/api/stats/weekly-digest", { refresh: true })
       : get<WeeklyDigestData>("/api/stats/weekly-digest"),
+
+  // ───── AI 时代深度学习升级（CONTRACT §4「AI 时代深度学习升级」） ─────
+  // AI 对话持久化
+  aiThreads: (q: { kind?: string; targetKey?: string; limit?: number } = {}) =>
+    get<{ threads: AiThread[] }>(`/api/ai/threads${qs(q)}`),
+  aiThread: (id: string) => get<AiThread>(`/api/ai/threads/${enc(id)}`),
+  saveAiThread: (body: Partial<AiThread>) => post<AiThread>("/api/ai/threads", body),
+  updateAiThread: (id: string, body: Partial<Pick<AiThread, "title" | "messages" | "citations" | "productEnids">>) =>
+    put<AiThread>(`/api/ai/threads/${enc(id)}`, body),
+  deleteAiThread: (id: string) => del<{ deleted: boolean }>(`/api/ai/threads/${enc(id)}`),
+
+  // 专题研究本
+  topics: () => get<{ topics: StudyTopic[] }>("/api/topics"),
+  createTopic: (body: { title: string; description?: string; sources?: NewTopicSource[] }) =>
+    post<StudyTopicDetail>("/api/topics", body),
+  topic: (id: string) => get<StudyTopicDetail>(`/api/topics/${enc(id)}`),
+  updateTopic: (id: string, body: { title?: string; description?: string; livingDoc?: string }) =>
+    patch<StudyTopicDetail>(`/api/topics/${enc(id)}`, body),
+  deleteTopic: (id: string) => del<{ deleted: boolean; id: string }>(`/api/topics/${enc(id)}`),
+  addTopicSources: (id: string, sources: NewTopicSource[]) =>
+    post<{ added: TopicSource[]; sources: TopicSource[] }>(`/api/topics/${enc(id)}/sources`, { sources }),
+  removeTopicSource: (id: string, sourceId: string) =>
+    del<{ deleted: boolean; sources: TopicSource[] }>(`/api/topics/${enc(id)}/sources/${enc(sourceId)}`),
+  synthesizeTopic: (id: string, body: { instruction?: string; providerId?: string; model?: string } = {}) =>
+    post<TopicSynthesizeResp>(`/api/topics/${enc(id)}/synthesize`, body),
+  askTopic: (id: string, body: TopicAskReq, handlers: TopicAskHandlers, signal?: AbortSignal) =>
+    streamLearnSSE(
+      `/api/topics/${enc(id)}/ask`,
+      body,
+      (ev, full) => {
+        if (Array.isArray(ev.citations))
+          handlers.onCitations?.(ev.citations, typeof ev.sourceCount === "number" ? ev.sourceCount : undefined);
+        if (typeof ev.delta === "string" && ev.delta) handlers.onDelta(ev.delta, full);
+        if (typeof ev.threadId === "string" && ev.threadId) handlers.onThreadId?.(ev.threadId);
+      },
+      signal,
+    ),
+
+  // 思维模型库 & 决策诊断台
+  models: (q: { q?: string; category?: string } = {}) =>
+    get<{ models: MentalModel[]; categories: string[] }>(`/api/models${qs(q)}`),
+  createModel: (body: MentalModelInput) => post<MentalModel>("/api/models", body),
+  updateModel: (id: string, body: Partial<MentalModelInput>) => patch<MentalModel>(`/api/models/${enc(id)}`, body),
+  deleteModel: (id: string) => del<{ deleted: boolean; id: string }>(`/api/models/${enc(id)}`),
+  extractModels: (body: ExtractModelsReq) => post<ExtractModelsResp>("/api/models/extract", body),
+  diagnoseModels: (body: DiagnoseReq, handlers: DiagnoseHandlers, signal?: AbortSignal) =>
+    streamLearnSSE(
+      "/api/models/diagnose",
+      body,
+      (ev, full) => {
+        if (Array.isArray(ev.models)) handlers.onModels?.(ev.models as DiagnoseModelRef[]);
+        if (typeof ev.threadId === "string" && ev.threadId) handlers.onThreadId?.(ev.threadId);
+        if (typeof ev.delta === "string" && ev.delta) handlers.onDelta(ev.delta, full);
+      },
+      signal,
+    ),
+
+  // 苏格拉底追问 · 今日学习台
+  feynmanFollowup: (body: FeynmanFollowupReq) => post<FeynmanFollowupResp>("/api/ai/feynman/followup", body),
+  todayFocus: () => get<TodayFocus>("/api/today/focus"),
+
+  // 混合语义向量检索
+  embeddingConfig: () => get<EmbeddingConfig>("/api/ai/embedding/config"),
+  saveEmbeddingConfig: (body: EmbeddingConfigUpdate) => put<EmbeddingConfig>("/api/ai/embedding/config", body),
+  embeddingStatus: () => get<EmbeddingStatus>("/api/ai/embedding/status"),
+  startEmbeddingIndex: () => post<EmbeddingStatus>("/api/ai/embedding/index", {}),
+  stopEmbeddingIndex: () => del<{ stopped: boolean }>("/api/ai/embedding/index"),
+
+  // 书房批量低速建库
+  batchPrefetchStatus: () => get<BatchPrefetchStatus>("/api/library/batch-prefetch"),
+  startBatchPrefetch: (productEnids: string[]) =>
+    post<BatchPrefetchStatus>("/api/library/batch-prefetch", { productEnids }),
+  stopBatchPrefetch: () => del<{ stopped: boolean; status: BatchPrefetchStatus }>("/api/library/batch-prefetch"),
 };
 
 export type Api = typeof api;

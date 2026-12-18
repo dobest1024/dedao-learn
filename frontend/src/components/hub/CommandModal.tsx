@@ -3,13 +3,16 @@ import { createPortal } from "react-dom";
 import {
   BarChart3,
   BookOpen,
+  Brain,
   Compass,
   Feather,
   FileText,
+  FolderKanban,
   GraduationCap,
   Headphones,
   Highlighter,
   LayoutGrid,
+  MessageSquare,
   Moon,
   Palette,
   RefreshCw,
@@ -160,6 +163,28 @@ export function CommandModal() {
         run: () => {
           close();
           navigate({ view: "askLibrary" });
+        },
+      },
+      {
+        id: "cmd-topics",
+        group: "导航",
+        title: "打开「专题研究」工作台",
+        subtitle: "组合多门课程、电子书与划线持续演进专题认知活文档",
+        icon: <FolderKanban size={14} />,
+        run: () => {
+          close();
+          navigate({ view: "topics" });
+        },
+      },
+      {
+        id: "cmd-models",
+        group: "导航",
+        title: "打开「思维模型」与决策诊断台",
+        subtitle: "沉淀跨课可迁移思维模型，遇到难题多框架联合诊断",
+        icon: <Brain size={14} />,
+        run: () => {
+          close();
+          navigate({ view: "models" });
         },
       },
       {
@@ -389,6 +414,7 @@ export function CommandModal() {
             navigate({
               view: "ebookReader",
               enid: h.productEnid,
+              chapterId: h.lessonEnid && !h.lessonEnid.startsWith("ebook:") ? h.lessonEnid : undefined,
             });
             return;
           }
@@ -400,6 +426,89 @@ export function CommandModal() {
             blockIndex: h.blockIndex >= 0 ? h.blockIndex : undefined,
             highlightId: h.id,
           });
+        },
+      });
+    }
+
+    for (const c of results?.ebookChapters || []) {
+      list.push({
+        id: `ec-${c.enid}-${c.chapterId}`,
+        group: "电子书章节",
+        title: c.title || "电子书章节",
+        subtitle: c.productTitle ? `《${c.productTitle}》` : "已读电子书",
+        snippetNode: c.snippet ? renderMarkedSnippet(c.snippet) : undefined,
+        icon: <BookOpen size={14} />,
+        run: () => {
+          close();
+          navigate({
+            view: "ebookReader",
+            enid: c.enid,
+            chapterId: c.chapterId || undefined,
+          });
+        },
+      });
+    }
+
+    for (const m of results?.mentalModels || []) {
+      list.push({
+        id: `mm-${m.id}`,
+        group: "思维模型",
+        title: m.name,
+        subtitle: m.category ? `分类：${m.category}` : "个人思维模型库",
+        snippetNode: m.snippet ? renderMarkedSnippet(m.snippet) : undefined,
+        icon: <Brain size={14} />,
+        run: () => {
+          close();
+          navigate({ view: "models" });
+        },
+      });
+    }
+
+    for (const th of results?.aiThreads || []) {
+      const kindLabel =
+        th.kind === "brain"
+          ? "问书房"
+          : th.kind === "topic"
+            ? "专题研究"
+            : th.kind === "diagnose"
+              ? "决策诊断"
+              : th.kind === "ebook"
+                ? "电子书伴读"
+                : "课程伴读";
+      list.push({
+        id: `th-${th.id}`,
+        group: "历史 AI 对话",
+        title: th.title || "未命名对话",
+        subtitle: kindLabel,
+        snippetNode: th.snippet ? renderMarkedSnippet(th.snippet) : undefined,
+        icon: <MessageSquare size={14} />,
+        run: () => {
+          close();
+          if (th.kind === "brain") {
+            navigate({ view: "askLibrary" });
+            return;
+          }
+          if (th.kind === "topic") {
+            navigate({ view: "topics", topicId: th.targetKey || undefined });
+            return;
+          }
+          if (th.kind === "diagnose") {
+            navigate({ view: "models" });
+            return;
+          }
+          if (th.kind === "ebook" && th.targetKey) {
+            const parts = th.targetKey.replace(/^ebook:/, "").split(":");
+            navigate({ view: "ebookReader", enid: parts[0], chapterId: parts[1] || undefined });
+            return;
+          }
+          if (th.targetKey) {
+            const [k, enid] = th.targetKey.split(":");
+            if (enid) {
+              navigate({ view: "lesson", kind: k === "odob" ? "odob" : "course", enid });
+              return;
+            }
+          }
+          navigate({ view: "askLibrary" });
         },
       });
     }

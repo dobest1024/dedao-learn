@@ -26,6 +26,8 @@ export type RouteView =
   | "lesson"
   | "walk"
   | "askLibrary"
+  | "topics"
+  | "models"
   | "knowledge"
   | "stats"
   | "ebook"
@@ -56,6 +58,10 @@ export interface AppRoute {
   fromEbookDetail?: boolean;
   /** 子面板标签（如 settings / knowledge） */
   tab?: string;
+  /** ebookReader 直达指定章节（电子书章节引用 / 关联旧知 / ⌘K 命中） */
+  chapterId?: string;
+  /** topics 视图直达指定专题 */
+  topicId?: string;
 }
 
 export interface ContentNavigationTarget {

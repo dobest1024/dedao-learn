@@ -390,3 +390,86 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ───────── 听课「此刻记一笔」轻量浮层 ───────── */
+.dd-capture-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.dd-capture-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 60;
+  width: min(320px, 84vw);
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dd-capture-popover.is-up {
+  top: auto;
+  bottom: calc(100% + 10px);
+}
+
+.dd-capture-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.dd-capture-time {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.dd-capture-quote {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  max-height: 76px;
+  overflow-y: auto;
+}
+
+.dd-capture-note {
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+  font-family: inherit;
+}
+
+.dd-capture-note:focus {
+  border-color: var(--accent);
+}
+
+.dd-capture-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}

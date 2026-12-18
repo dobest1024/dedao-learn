@@ -56,6 +56,7 @@ function buildMockMarkdown(list: Highlight[], courseTitle?: string): string {
  * 知识本：按课程 / 4 色 / 关键词检索全部划线，支持行内编辑笔记、改色、做海报与导出 Obsidian Markdown。
  */
 export function KnowledgeView() {
+  const route = useAppStore((s) => s.route);
   const navigate = useAppStore((s) => s.navigate);
   const settings = useAppStore((s) => s.settings);
   const openPoster = useAppStore((s) => s.openPoster);
@@ -66,7 +67,13 @@ export function KnowledgeView() {
   const [allHighlights, setAllHighlights] = useState<Highlight[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const [activeTab, setActiveTab] = useState<"highlights" | "actions">("highlights");
+  const [activeTab, setActiveTab] = useState<"highlights" | "actions">(
+    route.tab === "actions" ? "actions" : "highlights",
+  );
+  useEffect(() => {
+    if (route.tab === "actions") setActiveTab("actions");
+    else if (route.tab === "highlights") setActiveTab("highlights");
+  }, [route.tab]);
   const [actions, setActions] = useState<ActionItem[]>([]);
   const [actionsLoading, setActionsLoading] = useState(false);
   const [newActionText, setNewActionText] = useState("");
@@ -611,6 +618,7 @@ export function KnowledgeView() {
                           navigate({
                             view: "ebookReader",
                             enid: h.productEnid,
+                            chapterId: h.lessonEnid && !h.lessonEnid.startsWith("ebook:") ? h.lessonEnid : undefined,
                           });
                           return;
                         }
@@ -797,6 +805,7 @@ export function KnowledgeView() {
                             navigate({
                               view: "ebookReader",
                               enid: h.productEnid,
+                              chapterId: h.lessonEnid && !h.lessonEnid.startsWith("ebook:") ? h.lessonEnid : undefined,
                             });
                             return;
                           }

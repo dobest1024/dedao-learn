@@ -3,6 +3,7 @@ import { ArrowRight, BookOpen, Clock, Flame, GraduationCap, Headphones, Play, Re
 import { api, imgUrl, type Category, type RecentItem } from "../../api/client";
 import { useAppStore } from "../../stores/app";
 import { Button, EmptyState, Spinner } from "../common";
+import { TodayFocusCard } from "../hub/TodayFocusCard";
 
 function formatRelative(ts: number): string {
   if (!ts) return "";
@@ -27,6 +28,8 @@ function formatMinutes(sec: number): string {
  * 首页「继续学习」：聚合本地与远程最近学习记录，一键续读续听。
  */
 export function HomeView() {
+  const loggedIn = useAppStore((s) => s.loggedIn);
+  const setLoginModalOpen = useAppStore((s) => s.setLoginModalOpen);
   const user = useAppStore((s) => s.user);
   const libraryCounts = useAppStore((s) => s.libraryCounts);
   const libraryVersion = useAppStore((s) => s.libraryVersion);
@@ -40,6 +43,12 @@ export function HomeView() {
 
   const load = useCallback(
     async (refresh = false) => {
+      if (!loggedIn) {
+        setRecent([]);
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
       if (refresh) setRefreshing(true);
       else setLoading(true);
       try {
@@ -57,7 +66,7 @@ export function HomeView() {
         setRefreshing(false);
       }
     },
-    [refreshLibraryCounts, toast],
+    [loggedIn, refreshLibraryCounts, toast],
   );
 
   useEffect(() => {
@@ -152,6 +161,9 @@ export function HomeView() {
 
       <div style={{ flex: 1, overflowY: "auto", padding: "24px 28px 36px" }}>
         <div style={{ maxWidth: 960, margin: "0 auto", display: "flex", flexDirection: "column", gap: 28 }}>
+          {/* 今日 5 分钟学习台 */}
+          <TodayFocusCard />
+
           {/* 三类书房概览入口 */}
           <section
             style={{
@@ -214,12 +226,22 @@ export function HomeView() {
               </div>
             ) : recent.length === 0 ? (
               <EmptyState
-                title="还没有最近学习记录"
-                description="去「已购课程」或「每天听本书」挑一门感兴趣的课开始细品吧。"
+                title={loggedIn ? "还没有最近学习记录" : "登录得到账号同步最近在学"}
+                description={
+                  loggedIn
+                    ? "去「已购课程」或「每天听本书」挑一门感兴趣的课开始细品吧。"
+                    : "本地学习台（今日复习、行动清单、思维模型与专题研究）已就绪；登录账号即可同步云端学习记录与已购书房。"
+                }
                 action={
-                  <Button variant="primary" onClick={() => navigate({ view: "library", category: "bauhinia" })}>
-                    浏览已购课程
-                  </Button>
+                  loggedIn ? (
+                    <Button variant="primary" onClick={() => navigate({ view: "library", category: "bauhinia" })}>
+                      浏览已购课程
+                    </Button>
+                  ) : (
+                    <Button variant="primary" onClick={() => setLoginModalOpen(true)}>
+                      登录得到账号
+                    </Button>
+                  )
                 }
               />
             ) : (

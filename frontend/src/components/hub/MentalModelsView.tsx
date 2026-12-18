@@ -450,7 +450,11 @@ export function MentalModelsView({
   const openSource = (m: MentalModel) => {
     if (onOpenSource) return onOpenSource(m);
     if (m.sourceLessonKind === "ebook") {
-      navigate({ view: "ebookReader", enid: m.sourceProductEnid });
+      navigate({
+        view: "ebookReader",
+        enid: m.sourceProductEnid,
+        chapterId: m.sourceLessonEnid || undefined,
+      });
       return;
     }
     if (m.sourceLessonEnid) {

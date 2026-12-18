@@ -7,6 +7,8 @@ import { Dialog, EmptyState, Splitter } from "../common";
 import { AskLibraryView } from "../hub/AskLibraryView";
 import { CommandModal } from "../hub/CommandModal";
 import { KnowledgeView } from "../hub/KnowledgeView";
+import { MentalModelsView } from "../hub/MentalModelsView";
+import { TopicsView } from "../hub/TopicsView";
 import { StatsView } from "../hub/StatsView";
 import { WalkView } from "../hub/WalkView";
 import { CourseOutlinePane } from "../library/CourseOutlinePane";
@@ -60,7 +62,7 @@ const CompanionPanelComp = pickExport<{}>("/CompanionPanel.tsx", "CompanionPanel
 const PosterModalComp = pickExport<{}>("/PosterModal.tsx", "PosterModal");
 const EbookShelfComp = pickExport<{}>("/EbookShelf.tsx", "EbookShelf");
 const EbookDetailViewComp = pickExport<{ enid: string }>("/EbookDetailView.tsx", "EbookDetailView");
-const EbookReaderComp = pickExport<{ enid: string }>("/EbookReader.tsx", "EbookReader");
+const EbookReaderComp = pickExport<{ enid: string; chapterId?: string }>("/EbookReader.tsx", "EbookReader");
 
 function PlaceholderStage({ title, desc }: { title: string; desc: string }) {
   return (
@@ -147,6 +149,43 @@ export function SipShell() {
     !isSingleOdobLesson;
   const middleCollapsed = showMiddleColumn && route.view === "lesson" && outlineCollapsed;
 
+  // 专题研究 / 思维模型等来源卡片统一跳转（支持电子书章节 chapterId 直达）
+  const openLearnSource = (src: {
+    sourceKind?: string;
+    productEnid: string;
+    lessonKind?: string;
+    lessonEnid: string;
+    blockIndex?: number;
+  }) => {
+    const lk = src.lessonKind || "";
+    if (src.sourceKind === "ebook" || src.sourceKind === "ebook_chapter" || lk === "ebook") {
+      navigate({
+        view: "ebookReader",
+        enid: src.productEnid,
+        chapterId: src.lessonEnid || undefined,
+      });
+      return;
+    }
+    if (src.lessonEnid) {
+      const kind: LessonKind = lk === "odob" || src.sourceKind === "odob" ? "odob" : "course";
+      navigate({
+        view: "lesson",
+        kind,
+        enid: src.lessonEnid,
+        productEnid: src.productEnid,
+        blockIndex: typeof src.blockIndex === "number" ? src.blockIndex : undefined,
+      });
+      return;
+    }
+    if (src.productEnid) {
+      navigate({
+        view: "course",
+        enid: src.productEnid,
+        productKind: src.sourceKind === "odob" ? "odobGroup" : "course",
+      });
+    }
+  };
+
   return (
     <div
       data-testid="sip-shell"
@@ -196,8 +235,7 @@ export function SipShell() {
               <PlaceholderStage title="官方全库加载中" desc="正在铺开全部课程、听书与电子书分类广场…" />
             ))}
 
-          {route.view === "home" &&
-            (loggedIn ? <HomeView /> : <LoginView inShell sectionLabel="继续学习 · 登录同步学习记录" />)}
+          {route.view === "home" && <HomeView />}
 
           {route.view === "library" &&
             (loggedIn ? (
@@ -260,23 +298,6 @@ export function SipShell() {
           {route.view === "askLibrary" && (
             <div style={{ flex: 1, minWidth: 0, height: "100%", overflow: "hidden" }}>
               <AskLibraryView
-                onAsk={(question, handlers, signal) =>
-                  api.askLibrary({ question }, handlers, signal).then(() => undefined)
-                }
-                onOpenCitation={(cite) => {
-                  if (cite.lessonKind === "ebook") {
-                    navigate({ view: "ebookReader", enid: cite.productEnid || cite.lessonEnid });
-                    return;
-                  }
-                  const kind: LessonKind = cite.lessonKind === "odob" ? "odob" : "course";
-                  navigate({
-                    view: "lesson",
-                    kind,
-                    enid: cite.lessonEnid,
-                    productEnid: cite.productEnid,
-                    blockIndex: typeof cite.blockIndex === "number" ? cite.blockIndex : undefined,
-                  });
-                }}
                 onSaveNote={async (payload) => {
                   const first = payload.citations[0];
                   await api.createHighlight({
@@ -298,6 +319,16 @@ export function SipShell() {
                   bumpHighlights();
                 }}
               />
+            </div>
+          )}
+          {route.view === "topics" && (
+            <div style={{ flex: 1, minWidth: 0, height: "100%", overflow: "hidden" }}>
+              <TopicsView initialTopicId={route.topicId} onOpenSource={openLearnSource} />
+            </div>
+          )}
+          {route.view === "models" && (
+            <div style={{ flex: 1, minWidth: 0, height: "100%", overflow: "hidden" }}>
+              <MentalModelsView />
             </div>
           )}
           {route.view === "knowledge" && <KnowledgeView />}
@@ -327,7 +358,7 @@ export function SipShell() {
           {route.view === "ebookReader" &&
             (EbookReaderComp ? (
               <div style={{ flex: 1, minWidth: 0, height: "100%", overflow: "hidden" }}>
-                <EbookReaderComp enid={route.enid || ""} />
+                <EbookReaderComp enid={route.enid || ""} chapterId={route.chapterId} />
               </div>
             ) : (
               <PlaceholderStage title="电子书阅读器加载中" desc={`正在打开电子书 ${route.enid || ""}…`} />

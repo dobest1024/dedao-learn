@@ -2,9 +2,6 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
-  Copy,
-  Feather,
-  Image as ImageIcon,
   List,
   Loader2,
   Lock,
@@ -12,13 +9,11 @@ import {
   Maximize2,
   Minimize2,
   PanelRight,
-  PenLine,
   RefreshCw,
   Search,
   X,
 } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import {
   api,
   ApiError,
@@ -28,10 +23,17 @@ import {
   type EbookNote,
   type EbookPage,
   type EbookPrefetchStatus,
+  type Highlight,
+  type HighlightColor,
+  type LessonDetail,
+  type LessonKind,
 } from "../../api/client";
 import { useAppStore } from "../../stores/app";
 import { Splitter } from "../common";
 import { CompanionPanel } from "../companion";
+import { type Anchor } from "../reader/offsets";
+import { SelectionToolbar, type ToolbarTarget } from "../reader/SelectionToolbar";
+import "../reader/reader.css";
 import { sanitizeEbookSvg } from "./svgSanitize";
 import { extractEbookPagesText } from "./svgText";
 import "./ebook.css";
@@ -234,6 +236,7 @@ function LazySvgPage({ page }: { page: EbookPage }) {
 
 export interface EbookReaderProps {
   enid?: string;
+  chapterId?: string;
 }
 
 /**
@@ -250,13 +253,14 @@ export function EbookReader(props: EbookReaderProps) {
   const companionOpen = useAppStore((s) => s.companionOpen);
   const toggleCompanion = useAppStore((s) => s.toggleCompanion);
   const askAiWithSelection = useAppStore((s) => s.askAiWithSelection);
-  const openNoteWithSelection = useAppStore((s) => s.openNoteWithSelection);
   const openPoster = useAppStore((s) => s.openPoster);
+  const bumpHighlights = useAppStore((s) => s.bumpHighlights);
   const navigate = useAppStore((s) => s.navigate);
   const setLoginModalOpen = useAppStore((s) => s.setLoginModalOpen);
   const toast = useAppStore((s) => s.toast);
 
   const enid = props.enid || route.enid || "";
+  const targetChapterId = (props.chapterId ?? route.chapterId ?? "").trim();
   const fromCatalog = Boolean(route.fromCatalog);
   const fromEbookDetail = Boolean(route.fromEbookDetail);
   const initialChapterFromRoute = route.tab && /^\d+$/.test(route.tab) ? Number(route.tab) : 0;
@@ -341,13 +345,15 @@ export function EbookReader(props: EbookReaderProps) {
   const [notesRefreshNonce, setNotesRefreshNonce] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [permDenied, setPermDenied] = useState(false);
-  const [svgSelection, setSvgSelection] = useState<{ text: string; top: number; left: number } | null>(
-    null,
-  );
+  const [toolbarTarget, setToolbarTarget] = useState<ToolbarTarget | null>(null);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const activeTocBtnRef = useRef<HTMLButtonElement | null>(null);
   const settingsAnchorRef = useRef<HTMLDivElement | null>(null);
+  const targetChapterIdRef = useRef<string>(targetChapterId);
+  targetChapterIdRef.current = targetChapterId;
+  const lastAppliedChapterIdRef = useRef<string>("");
+  const pointerSelectingRef = useRef<boolean>(false);
   const widthModeRef = useRef<EbookWidthMode>(effectiveWidthMode);
   widthModeRef.current = effectiveWidthMode;
   const activeChapterRef = useRef<EbookChapter | null>(null);
@@ -416,6 +422,7 @@ export function EbookReader(props: EbookReaderProps) {
     setLocalDoneChapters(new Set());
     setChapterIdx(0);
     setTocQuery("");
+    lastAppliedChapterIdRef.current = "";
 
     const run = async () => {
       void api
@@ -430,7 +437,12 @@ export function EbookReader(props: EbookReaderProps) {
         setInfo(bookInfo);
         const chs = bookInfo.chapters || [];
         setChapters(chs);
-        if (chs.length > 0 && initialChapterFromRoute > 0 && initialChapterFromRoute < chs.length) {
+        const wantedChapterId = targetChapterIdRef.current;
+        const matchedIdx = wantedChapterId ? chs.findIndex((c) => c.chapterId === wantedChapterId) : -1;
+        if (matchedIdx >= 0) {
+          lastAppliedChapterIdRef.current = wantedChapterId;
+          setChapterIdx(matchedIdx);
+        } else if (chs.length > 0 && initialChapterFromRoute > 0 && initialChapterFromRoute < chs.length) {
           setChapterIdx(initialChapterFromRoute);
         }
         setDims(computeEbookStageDims(stageRef.current, widthModeRef.current));
@@ -462,6 +474,17 @@ export function EbookReader(props: EbookReaderProps) {
   const activeChapter = chapters[chapterIdx] || null;
   activeChapterRef.current = activeChapter;
   const activeChapterId = activeChapter?.chapterId || "";
+
+  // chapterId prop / 路由变化时直达对应章节（优先于上次进度）
+  useEffect(() => {
+    if (!targetChapterId || chapters.length === 0) return;
+    if (lastAppliedChapterIdRef.current === targetChapterId) return;
+    const idx = chapters.findIndex((c) => c.chapterId === targetChapterId);
+    if (idx >= 0) {
+      lastAppliedChapterIdRef.current = targetChapterId;
+      setChapterIdx(idx);
+    }
+  }, [targetChapterId, chapters]);
   const chapterLevels = useMemo(() => normalizeEbookTocLevels(chapters), [chapters]);
   const filteredTocItems = useMemo(() => {
     const kw = tocQuery.trim().toLowerCase();
@@ -950,30 +973,165 @@ export function EbookReader(props: EbookReaderProps) {
   const inspectSvgSelection = useCallback(() => {
     const stage = stageRef.current;
     if (!stage || typeof window === "undefined") return;
+    // 若焦点正在浮条内（如写笔记 textarea），不因 selectionchange 关闭浮条
+    const activeEl = document.activeElement;
+    if (activeEl && activeEl.closest?.('[data-testid="selection-toolbar"]')) {
+      return;
+    }
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
-      setSvgSelection(null);
+      setToolbarTarget(null);
       return;
     }
     const text = sel.toString().replace(/\s+/g, " ").trim();
     if (text.length < 2) {
-      setSvgSelection(null);
+      setToolbarTarget(null);
       return;
     }
     const range = sel.getRangeAt(0);
     if (!stage.contains(range.commonAncestorContainer)) {
       return;
     }
-    const rect = range.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) return;
-    const top = rect.top > 56 ? rect.top - 42 : rect.bottom + 8;
-    const left = Math.max(120, Math.min(window.innerWidth - 120, rect.left + rect.width / 2));
-    setSvgSelection({ text: text.slice(0, 600), top, left });
-  }, []);
+    const rawRect = range.getBoundingClientRect();
+    const fallbackEl =
+      range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+        ? (range.commonAncestorContainer as Element)
+        : range.commonAncestorContainer.parentElement;
+    const rect =
+      rawRect.width === 0 && rawRect.height === 0 && fallbackEl
+        ? fallbackEl.getBoundingClientRect()
+        : rawRect;
+    const safeRect =
+      rect.width === 0 && rect.height === 0
+        ? { top: 200, bottom: 224, left: 320, width: 120 }
+        : { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width };
+    setToolbarTarget({
+      mode: "selection",
+      anchor: {
+        blockIndex: pageCursor,
+        startOffset: range.startOffset,
+        endOffset: range.endOffset,
+        text: text.slice(0, 600),
+      },
+      rect: safeRect,
+    });
+  }, [pageCursor]);
 
   useEffect(() => {
-    setSvgSelection(null);
+    const onSelectionChange = () => {
+      if (pointerSelectingRef.current) return;
+      inspectSvgSelection();
+    };
+    const onWindowMouseUp = () => {
+      if (!pointerSelectingRef.current) return;
+      pointerSelectingRef.current = false;
+      inspectSvgSelection();
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    window.addEventListener("mouseup", onWindowMouseUp);
+    return () => {
+      document.removeEventListener("selectionchange", onSelectionChange);
+      window.removeEventListener("mouseup", onWindowMouseUp);
+    };
+  }, [inspectSvgSelection]);
+
+  useEffect(() => {
+    setToolbarTarget(null);
   }, [chapterIdx, pageCursor]);
+
+  const toolbarDetail = useMemo<LessonDetail>(
+    () => ({
+      lesson: {
+        enid: activeChapter?.chapterId || enid,
+        kind: "ebook" as unknown as LessonKind,
+        title: activeChapter?.title || `第 ${chapterIdx + 1} 章`,
+        summary: "",
+        orderNum: chapterIdx,
+        duration: 0,
+        publishTime: 0,
+        isRead: false,
+        hasVideo: false,
+        highlightCount: 0,
+        audioCached: false,
+        listenPosition: 0,
+      },
+      productEnid: enid,
+      productTitle: info?.title || "电子书",
+      author: info?.author || "",
+      blocks: [],
+    }),
+    [activeChapter?.chapterId, activeChapter?.title, chapterIdx, enid, info?.author, info?.title],
+  );
+
+  const handleCreateEbookHighlight = useCallback(
+    async (opts: {
+      anchor: Anchor;
+      color: HighlightColor;
+      note: string;
+      isQuote: boolean;
+      audioTime: number;
+    }): Promise<Highlight | null> => {
+      const ch = activeChapterRef.current;
+      if (!enid || !ch) return null;
+      try {
+        const created = await api.createHighlight({
+          productEnid: enid,
+          productTitle: info?.title || "电子书",
+          lessonEnid: ch.chapterId,
+          lessonKind: "ebook",
+          lessonTitle: ch.title || `第 ${chapterIdx + 1} 章`,
+          author: info?.author || "",
+          blockIndex: opts.anchor.blockIndex,
+          startOffset: opts.anchor.startOffset,
+          endOffset: opts.anchor.endOffset,
+          text: opts.anchor.text,
+          note: opts.note,
+          audioTime: -1,
+          color: opts.color,
+          isQuote: opts.isQuote,
+        });
+        bumpHighlights();
+        setNotesRefreshNonce((n) => n + 1);
+        toast(opts.note ? "已保存笔记" : opts.isQuote ? "已收录到金句库" : "已保存划线", "success");
+        return created;
+      } catch (e) {
+        toast((e as Error).message || "保存划线失败", "error");
+        return null;
+      }
+    },
+    [enid, info?.title, info?.author, chapterIdx, bumpHighlights, toast],
+  );
+
+  const handleUpdateEbookHighlight = useCallback(
+    async (
+      id: string,
+      patch: { color?: HighlightColor; note?: string; isQuote?: boolean },
+    ): Promise<Highlight | null> => {
+      try {
+        const updated = await api.updateHighlight(id, patch);
+        bumpHighlights();
+        if (patch.note !== undefined) toast("笔记已更新", "success");
+        return updated;
+      } catch (e) {
+        toast((e as Error).message || "更新划线失败", "error");
+        return null;
+      }
+    },
+    [bumpHighlights, toast],
+  );
+
+  const handleDeleteEbookHighlight = useCallback(
+    async (id: string) => {
+      try {
+        await api.deleteHighlight(id);
+        bumpHighlights();
+        toast("已删除划线", "info");
+      } catch (e) {
+        toast((e as Error).message || "删除划线失败", "error");
+      }
+    },
+    [bumpHighlights, toast],
+  );
 
   return (
     <div className="dd-ebook-reader" data-testid="ebook-reader">
@@ -1391,10 +1549,16 @@ export function EbookReader(props: EbookReaderProps) {
           ref={stageRef}
           data-testid="ebook-stage"
           className={`dd-ebook-stage ${effectiveWidthMode === "full" ? "is-full" : ""}`}
-          onMouseUp={inspectSvgSelection}
+          onMouseDown={() => {
+            pointerSelectingRef.current = true;
+          }}
+          onMouseUp={() => {
+            pointerSelectingRef.current = false;
+            inspectSvgSelection();
+          }}
           onScroll={(e) => {
             lastActivityRef.current = Date.now();
-            if (svgSelection) setSvgSelection(null);
+            if (toolbarTarget) setToolbarTarget(null);
             if (prefs.pageMode !== "scroll" || loadingPages || isEnd || error || nextIndex <= 0) {
               return;
             }
@@ -1586,72 +1750,27 @@ export function EbookReader(props: EbookReaderProps) {
         ) : null}
       </div>
 
-      {/* 电子书 SVG 文本选区浮条：支持引用问 AI、记笔记、做金句海报与复制 */}
-      {svgSelection && typeof document !== "undefined"
-        ? createPortal(
-            <div
-              className="dd-ebook-sel-bar"
-              data-testid="ebook-selection-bar"
-              style={{ top: svgSelection.top, left: svgSelection.left }}
-              onMouseDown={(e) => e.preventDefault()}
-            >
-              <button
-                type="button"
-                data-testid="ebook-sel-ask-ai"
-                className="sip-btn sip-btn--ghost sip-btn--sm"
-                onClick={() => {
-                  askAiWithSelection(svgSelection.text);
-                  setSvgSelection(null);
-                  window.getSelection()?.removeAllRanges();
-                }}
-              >
-                <Feather size={12} style={{ color: "var(--accent)" }} /> 问 AI
-              </button>
-              <button
-                type="button"
-                data-testid="ebook-sel-note"
-                className="sip-btn sip-btn--ghost sip-btn--sm"
-                onClick={() => {
-                  openNoteWithSelection(svgSelection.text);
-                  setSvgSelection(null);
-                  window.getSelection()?.removeAllRanges();
-                }}
-              >
-                <PenLine size={12} /> 记笔记
-              </button>
-              <button
-                type="button"
-                data-testid="ebook-sel-poster"
-                className="sip-btn sip-btn--ghost sip-btn--sm"
-                onClick={() => {
-                  openPoster({
-                    text: svgSelection.text,
-                    productTitle: info?.title || "电子书",
-                    lessonTitle: activeChapter?.title || "",
-                    author: info?.author || "",
-                  });
-                  setSvgSelection(null);
-                  window.getSelection()?.removeAllRanges();
-                }}
-              >
-                <ImageIcon size={12} /> 海报
-              </button>
-              <button
-                type="button"
-                className="sip-btn sip-btn--ghost sip-btn--sm"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(svgSelection.text);
-                  toast("已复制选文", "success");
-                  setSvgSelection(null);
-                  window.getSelection()?.removeAllRanges();
-                }}
-              >
-                <Copy size={12} /> 复制
-              </button>
-            </div>,
-            document.body,
-          )
-        : null}
+      {/* 电子书 SVG 文本划选轻纸浮条（复用 SelectionToolbar：4 色划线记笔记 / 问 AI / 转行动 / 做海报 / 复制） */}
+      <SelectionToolbar
+        target={toolbarTarget}
+        detail={toolbarDetail}
+        liveAudioTime={-1}
+        onClose={() => setToolbarTarget(null)}
+        onCreateHighlight={handleCreateEbookHighlight}
+        onUpdateHighlight={handleUpdateEbookHighlight}
+        onDeleteHighlight={handleDeleteEbookHighlight}
+        onOpenPoster={(quote, note) =>
+          openPoster({
+            text: quote,
+            productTitle: info?.title || "电子书",
+            lessonTitle: activeChapter?.title || "",
+            author: info?.author || "",
+            note,
+          })
+        }
+        onAskAi={(quote) => askAiWithSelection(quote)}
+        onToast={toast}
+      />
     </div>
   );
 }

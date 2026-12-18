@@ -332,7 +332,12 @@ export function WalkView() {
     highlightId?: string;
   }) => {
     if (target.lessonKind === "ebook" || target.lessonEnid.startsWith("ebook:")) {
-      navigate({ view: "ebookReader", enid: target.productEnid, fromWalk: true });
+      navigate({
+        view: "ebookReader",
+        enid: target.productEnid,
+        chapterId: target.lessonEnid && !target.lessonEnid.startsWith("ebook:") ? target.lessonEnid : undefined,
+        fromWalk: true,
+      });
       return;
     }
     navigate({

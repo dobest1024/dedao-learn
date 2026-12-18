@@ -135,6 +135,51 @@ export function MarkdownBody({ content, streaming }: { content: string; streamin
       continue;
     }
 
+    // GFM 表格（| a | b | + | --- | --- |）
+    if (
+      line.trim().includes("|") &&
+      i + 1 < lines.length &&
+      /^\s*\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(lines[i + 1])
+    ) {
+      const parseCells = (row: string) =>
+        row
+          .trim()
+          .replace(/^\|/, "")
+          .replace(/\|$/, "")
+          .split("|")
+          .map((c) => c.trim());
+      const headers = parseCells(line);
+      i += 2;
+      const bodyRows: string[][] = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+        bodyRows.push(parseCells(lines[i]));
+        i++;
+      }
+      nodes.push(
+        <div key={key++} className="dd-md-table-wrap">
+          <table className="dd-md-table">
+            <thead>
+              <tr>
+                {headers.map((h, ci) => (
+                  <th key={ci}>{renderInline(h)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {bodyRows.map((row, ri) => (
+                <tr key={ri}>
+                  {headers.map((_, ci) => (
+                    <td key={ci}>{renderInline(row[ci] ?? "")}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      );
+      continue;
+    }
+
     // 普通段落
     const pLines: string[] = [line.trim()];
     i++;

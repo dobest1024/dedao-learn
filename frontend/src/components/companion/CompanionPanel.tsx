@@ -39,6 +39,8 @@ import {
   isMock,
   type AiImageArtifact,
   type AiTargetKind,
+  type AiThread,
+  type AiThreadMessage,
   type AiVideoJob,
   type BrainConnection,
   type ChatMessage,
@@ -116,6 +118,73 @@ const QUICK_PROMPTS = [
 // 会话级内存缓存（切换标签或章节不丢失已生成的导读与多轮对话）
 const guideCache = new Map<string, string>();
 const chatCache = new Map<string, ChatTurn[]>();
+const threadIdCache = new Map<string, string>();
+
+function threadMessagesToTurns(thread: AiThread): ChatTurn[] {
+  const msgs = Array.isArray(thread.messages) ? thread.messages : [];
+  const out: ChatTurn[] = [];
+  let lastUserContent = "";
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
+    const role: "user" | "assistant" = m.role === "user" ? "user" : "assistant";
+    const content = m.content || "";
+    if (role === "user") {
+      lastUserContent = content.trim();
+      out.push({
+        id: `${thread.id}_u_${i}`,
+        role: "user",
+        content,
+      });
+    } else {
+      out.push({
+        id: `${thread.id}_a_${i}`,
+        role: "assistant",
+        content,
+        questionForReply: lastUserContent || undefined,
+        streaming: false,
+      });
+    }
+  }
+  return out;
+}
+
+function turnsToThreadMessages(list: ChatTurn[]): AiThreadMessage[] {
+  return list
+    .filter((t) => !t.streaming && t.content.trim().length > 0)
+    .map((t) => ({
+      role: t.role,
+      content:
+        t.role === "user" && t.selection
+          ? `【引用原文】${t.selection}\n\n${t.content}`
+          : t.content,
+    }));
+}
+
+function deriveThreadTitle(list: ChatTurn[], fallback: string): string {
+  const firstUser = list.find((t) => t.role === "user" && t.content.trim());
+  const raw = (firstUser?.content || fallback || "伴读对话").replace(/\s+/g, " ").trim();
+  return raw.length > 36 ? raw.slice(0, 35) + "…" : raw;
+}
+
+function formatThreadTime(ts?: number): string {
+  if (!ts) return "";
+  const ms = ts > 1e12 ? ts : ts * 1000;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mi = String(d.getMinutes()).padStart(2, "0");
+  if (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  ) {
+    return `${hh}:${mi}`;
+  }
+  return `${mm}-${dd} ${hh}:${mi}`;
+}
 
 function stripMarkdownForPoster(md: string): string {
   const cleaned = (md || "")
@@ -218,6 +287,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     : detail?.lesson.enid || "";
 
   const contextKey = hasContext ? `${targetKind}:${targetId}` : "";
+  const threadKind = isEbook ? "ebook" : "lesson";
   const productEnid = isEbook ? ebookContext!.enid : detail?.productEnid || "";
   const productTitle = isEbook ? ebookContext!.bookTitle : detail?.productTitle || "";
   const itemTitle = isEbook
@@ -392,6 +462,13 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
 
   // ── AI 对话状态 ──
   const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [threads, setThreads] = useState<AiThread[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const activeThreadIdRef = useRef<string | null>(null);
+  activeThreadIdRef.current = activeThreadId;
+  const userTouchedThreadRef = useRef(false);
+  const historyPopoverWrapRef = useRef<HTMLDivElement | null>(null);
   const [quotedSelection, setQuotedSelection] = useState<string>("");
   const [question, setQuestion] = useState("");
   const scopedSlashPrompts = useMemo(() => {
@@ -458,7 +535,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     }
   }, []);
 
-  // 切换单讲或电子书章节时同步缓存并中止旧流/旧视频轮询；卸载时自动取消在途流式请求
+  // 切换单讲或电子书章节时同步缓存、拉取持久化会话并中止旧流/旧视频轮询；卸载时自动取消在途流式请求
   useEffect(() => {
     guideAbortRef.current?.abort();
     chatAbortRef.current?.abort();
@@ -468,13 +545,46 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     setChatBusy(false);
     setGuideError(null);
     setGuideSavedNote(false);
+    setHistoryOpen(false);
+    userTouchedThreadRef.current = false;
     setGuideText(contextKey ? guideCache.get(contextKey) || "" : "");
-    setTurns(contextKey ? chatCache.get(contextKey) || [] : []);
+
+    const cachedTurns = contextKey ? chatCache.get(contextKey) : undefined;
+    const cachedTid = contextKey ? threadIdCache.get(contextKey) || null : null;
+    setTurns(cachedTurns || []);
+    setActiveThreadId(cachedTid);
+    activeThreadIdRef.current = cachedTid;
+    setThreads([]);
+
+    let alive = true;
+    if (contextKey) {
+      void api
+        .aiThreads({ kind: threadKind, targetKey: contextKey, limit: 20 })
+        .then((res) => {
+          if (!alive || contextKeyRef.current !== contextKey) return;
+          const list = Array.isArray(res?.threads) ? res.threads : [];
+          setThreads(list);
+          if ((!cachedTurns || cachedTurns.length === 0) && !userTouchedThreadRef.current && list.length > 0) {
+            const latest = list[0];
+            const hydrated = threadMessagesToTurns(latest);
+            setActiveThreadId(latest.id);
+            activeThreadIdRef.current = latest.id;
+            threadIdCache.set(contextKey, latest.id);
+            setTurns(hydrated);
+            chatCache.set(contextKey, hydrated);
+          }
+        })
+        .catch(() => {
+          // 持久化查询失败静默降级至内存态
+        });
+    }
+
     return () => {
+      alive = false;
       guideAbortRef.current?.abort();
       chatAbortRef.current?.abort();
     };
-  }, [contextKey, isEbook, stopVideoPoll]);
+  }, [contextKey, threadKind, isEbook, stopVideoPoll]);
 
   useEffect(() => {
     return () => stopVideoPoll();
@@ -517,9 +627,9 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     window.setTimeout(doScroll, 180);
   }, []);
 
-  // 点击外部或按 Esc 关闭视频配置浮层与 /指令 浮层
+  // 点击外部或按 Esc 关闭视频配置浮层、/指令 浮层与历史会话弹层
   useEffect(() => {
-    if (!videoPopoverOpen && !slashMenuOpen) return;
+    if (!videoPopoverOpen && !slashMenuOpen && !historyOpen) return;
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -529,11 +639,15 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
       if (slashMenuOpen && slashPopoverRef.current && !slashPopoverRef.current.contains(target)) {
         setSlashMenuOpen(false);
       }
+      if (historyOpen && historyPopoverWrapRef.current && !historyPopoverWrapRef.current.contains(target)) {
+        setHistoryOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (videoPopoverOpen) setVideoPopoverOpen(false);
         if (slashMenuOpen) setSlashMenuOpen(false);
+        if (historyOpen) setHistoryOpen(false);
       }
     };
     document.addEventListener("mousedown", onMouseDown);
@@ -542,7 +656,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
       document.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [videoPopoverOpen, slashMenuOpen]);
+  }, [videoPopoverOpen, slashMenuOpen, historyOpen]);
 
   // 接收来自正文或电子书选文的「问 AI」草稿
   useEffect(() => {
@@ -673,11 +787,135 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     }
   };
 
+  // 持久化当前伴读对话到 SQLite ai_threads（失败静默降级）
+  const persistThreadTurns = useCallback(
+    async (
+      finalTurns: ChatTurn[],
+      meta: {
+        key: string;
+        kind: string;
+        prodEnid: string;
+        fallbackTitle: string;
+        threadId: string | null;
+      },
+    ) => {
+      if (!meta.key) return;
+      const messages = turnsToThreadMessages(finalTurns);
+      if (messages.length === 0) return;
+      const productEnids = meta.prodEnid ? [meta.prodEnid] : [];
+      try {
+        if (meta.threadId) {
+          const updated = await api.updateAiThread(meta.threadId, {
+            messages,
+            productEnids,
+          });
+          if (updated?.id && contextKeyRef.current === meta.key) {
+            setThreads((prev) => [updated, ...prev.filter((x) => x.id !== updated.id)]);
+          }
+        } else {
+          const created = await api.saveAiThread({
+            kind: meta.kind,
+            targetKey: meta.key,
+            title: deriveThreadTitle(finalTurns, meta.fallbackTitle),
+            messages,
+            productEnids,
+          });
+          if (created?.id) {
+            threadIdCache.set(meta.key, created.id);
+            if (contextKeyRef.current === meta.key) {
+              setActiveThreadId(created.id);
+              activeThreadIdRef.current = created.id;
+              setThreads((prev) => [created, ...prev.filter((x) => x.id !== created.id)]);
+            }
+          }
+        }
+      } catch {
+        // 保存失败静默降级，不中断伴读体验
+      }
+    },
+    [],
+  );
+
+  // 开启新对话（清空当前消息并解除旧线程绑定）
+  const handleStartNewThread = useCallback(() => {
+    chatAbortRef.current?.abort();
+    userTouchedThreadRef.current = true;
+    setChatBusy(false);
+    setTurns([]);
+    setActiveThreadId(null);
+    activeThreadIdRef.current = null;
+    setHistoryOpen(false);
+    if (contextKey) {
+      chatCache.delete(contextKey);
+      threadIdCache.delete(contextKey);
+    }
+  }, [contextKey]);
+
+  // 切换到指定历史会话
+  const handleSelectThread = useCallback(
+    async (thread: AiThread) => {
+      chatAbortRef.current?.abort();
+      userTouchedThreadRef.current = true;
+      setChatBusy(false);
+      setHistoryOpen(false);
+      setActiveThreadId(thread.id);
+      activeThreadIdRef.current = thread.id;
+      if (contextKey) threadIdCache.set(contextKey, thread.id);
+
+      let source = thread;
+      if (!Array.isArray(thread.messages) || thread.messages.length === 0) {
+        try {
+          const full = await api.aiThread(thread.id);
+          if (full?.id) source = full;
+        } catch {
+          // 静默降级使用列表项
+        }
+      }
+      if (activeThreadIdRef.current !== thread.id) return;
+      const hydrated = threadMessagesToTurns(source);
+      setTurns(hydrated);
+      if (contextKey) chatCache.set(contextKey, hydrated);
+    },
+    [contextKey],
+  );
+
+  // 删除指定历史会话
+  const handleDeleteThread = useCallback(
+    async (e: React.MouseEvent, threadId: string) => {
+      e.stopPropagation();
+      try {
+        await api.deleteAiThread(threadId);
+      } catch {
+        toast("删除会话失败", "error");
+        return;
+      }
+      setThreads((prev) => prev.filter((x) => x.id !== threadId));
+      if (activeThreadIdRef.current === threadId) {
+        userTouchedThreadRef.current = true;
+        setActiveThreadId(null);
+        activeThreadIdRef.current = null;
+        setTurns([]);
+        if (contextKey) {
+          chatCache.delete(contextKey);
+          threadIdCache.delete(contextKey);
+        }
+      }
+    },
+    [contextKey, toast],
+  );
+
   // 发送多轮 AI 伴读提问（SSE 流式）
   const sendChat = async (overrideQuestion?: string) => {
     if (!hasContext || chatBusy) return;
     const q = (overrideQuestion ?? question).trim();
     if (!q) return;
+
+    userTouchedThreadRef.current = true;
+    const saveContextKey = contextKey;
+    const saveThreadKind = threadKind;
+    const saveProductEnid = productEnid;
+    const saveItemTitle = itemTitle;
+    const saveThreadId = activeThreadIdRef.current;
 
     const sel = quotedSelection.trim() || undefined;
     const history: ChatMessage[] = turns
@@ -745,10 +983,19 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
         },
         ctrl.signal,
       );
-      setTurns((cur) => {
-        const fin = cur.map((t) => (t.id === botId ? { ...t, content: full, streaming: false } : t));
-        if (contextKey) chatCache.set(contextKey, fin);
-        return fin;
+      const finalizedTurns = nextTurns.map((t) =>
+        t.id === botId ? { ...t, content: full, streaming: false } : t,
+      );
+      if (saveContextKey) chatCache.set(saveContextKey, finalizedTurns);
+      if (contextKeyRef.current === saveContextKey) {
+        setTurns(finalizedTurns);
+      }
+      void persistThreadTurns(finalizedTurns, {
+        key: saveContextKey,
+        kind: saveThreadKind,
+        prodEnid: saveProductEnid,
+        fallbackTitle: saveItemTitle,
+        threadId: saveThreadId,
       });
     } catch (e) {
       const aborted = (e as Error).name === "AbortError";
@@ -764,7 +1011,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
               }
             : t,
         );
-        if (contextKey) chatCache.set(contextKey, fin);
+        if (saveContextKey) chatCache.set(saveContextKey, fin);
         return fin;
       });
     } finally {
@@ -1220,6 +1467,81 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
         ) : tab === "ai" ? (
           /* ═══════════════════════ 标签一：对话（AI 伴读问答） ═══════════════════════ */
           <div className="dd-chat-wrap">
+            {/* 伴读会话顶栏：新对话 & 历史会话 */}
+            <div className="dd-chat-thread-bar" ref={historyPopoverWrapRef}>
+              <span className="dd-chat-thread-current" title={threads.find((x) => x.id === activeThreadId)?.title || "当前新对话"}>
+                {threads.find((x) => x.id === activeThreadId)?.title || "新对话"}
+              </span>
+              <div className="dd-chat-thread-actions">
+                <button
+                  type="button"
+                  data-testid="ai-thread-history-btn"
+                  className={`dd-chat-thread-btn ${historyOpen ? "is-open" : ""}`}
+                  title="查看本讲/本章历史会话"
+                  onClick={() => setHistoryOpen((v) => !v)}
+                >
+                  <Clock size={12} />
+                  <span>历史会话</span>
+                  {threads.length > 0 ? <span className="dd-chat-thread-count">{threads.length}</span> : null}
+                </button>
+                <button
+                  type="button"
+                  data-testid="ai-new-thread-btn"
+                  className="dd-chat-thread-btn"
+                  title="开启新对话"
+                  onClick={handleStartNewThread}
+                >
+                  <Plus size={12.5} />
+                  <span>新对话</span>
+                </button>
+              </div>
+
+              {historyOpen ? (
+                <div className="dd-chat-history-popover" data-testid="ai-thread-history-popover">
+                  {threads.length === 0 ? (
+                    <div className="dd-chat-history-empty">暂无历史会话</div>
+                  ) : (
+                    threads.map((th) => {
+                      const isActive = th.id === activeThreadId;
+                      return (
+                        <div
+                          key={th.id}
+                          data-testid={`ai-thread-item-${th.id}`}
+                          className={`dd-chat-history-item ${isActive ? "is-active" : ""}`}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => void handleSelectThread(th)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              void handleSelectThread(th);
+                            }
+                          }}
+                        >
+                          <div className="dd-chat-history-main">
+                            <span className="dd-chat-history-title">{th.title || "未命名对话"}</span>
+                            <span className="dd-chat-history-time">
+                              {formatThreadTime(th.updatedAt || th.createdAt)}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            data-testid={`ai-thread-delete-${th.id}`}
+                            className="dd-chat-history-del"
+                            aria-label="删除会话"
+                            title="删除会话"
+                            onClick={(e) => void handleDeleteThread(e, th.id)}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              ) : null}
+            </div>
+
             {!aiReady && !isMock ? (
               <div style={{ padding: "12px 13px 0" }}>
                 <div className="dd-section-card">
@@ -1469,45 +1791,61 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                   </button>
                   {connectionsOpen && (
                     <div style={{ borderTop: "1px solid var(--border)", maxHeight: 150, overflowY: "auto" }}>
-                      {connections.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => {
-                            if (c.lessonKind === "ebook") {
-                              navigate({ view: "ebookReader", enid: c.productEnid || c.lessonEnid });
-                              return;
-                            }
-                            navigate({
-                              view: "lesson",
-                              kind: c.lessonKind === "odob" ? "odob" : "course",
-                              enid: c.lessonEnid,
-                              productEnid: c.productEnid,
-                              blockIndex: typeof c.blockIndex === "number" ? c.blockIndex : undefined,
-                            });
-                          }}
-                          style={{
-                            width: "100%",
-                            textAlign: "left",
-                            padding: "7px 10px",
-                            borderTop: "1px solid var(--border)",
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: 2,
-                            background: "var(--paper)",
-                          }}
-                        >
-                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 11.5, color: "var(--muted)" }}>
-                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                              {c.productTitle} · {c.lessonTitle}
-                            </span>
-                            <ArrowUpRight size={11.5} style={{ flexShrink: 0, color: "var(--accent)" }} />
-                          </div>
-                          <div style={{ fontSize: 12, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {c.quote}
-                          </div>
-                        </button>
-                      ))}
+                      {connections.map((c) => {
+                        const isEbookConn =
+                          c.kind === "ebook" || c.kind === "ebook_note" || c.lessonKind === "ebook";
+                        const labelParts = [c.productTitle, c.lessonTitle].filter(Boolean);
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            data-testid={`companion-connection-${c.id}`}
+                            onClick={() => {
+                              if (isEbookConn) {
+                                const targetEnid = c.productEnid || c.lessonEnid;
+                                const chapterId =
+                                  c.lessonEnid && c.lessonEnid !== targetEnid ? c.lessonEnid : undefined;
+                                navigate(
+                                  chapterId
+                                    ? { view: "ebookReader", enid: targetEnid, chapterId }
+                                    : { view: "ebookReader", enid: targetEnid },
+                                );
+                                return;
+                              }
+                              navigate({
+                                view: "lesson",
+                                kind: c.lessonKind === "odob" ? "odob" : "course",
+                                enid: c.lessonEnid,
+                                productEnid: c.productEnid,
+                                blockIndex: typeof c.blockIndex === "number" ? c.blockIndex : undefined,
+                              });
+                            }}
+                            style={{
+                              width: "100%",
+                              textAlign: "left",
+                              padding: "7px 10px",
+                              borderTop: "1px solid var(--border)",
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 2,
+                              background: "var(--paper)",
+                            }}
+                          >
+                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 11.5, color: "var(--muted)" }}>
+                              <span style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0, overflow: "hidden" }}>
+                                {isEbookConn ? <BookOpen size={11} style={{ flexShrink: 0, color: "var(--muted)" }} /> : null}
+                                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  {labelParts.join(" · ")}
+                                </span>
+                              </span>
+                              <ArrowUpRight size={11.5} style={{ flexShrink: 0, color: "var(--accent)" }} />
+                            </div>
+                            <div style={{ fontSize: 12, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {c.quote}
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1652,10 +1990,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                         type="button"
                         className="sip-btn sip-btn--ghost sip-btn--sm"
                         title="清空当前对话"
-                        onClick={() => {
-                          setTurns([]);
-                          if (contextKey) chatCache.delete(contextKey);
-                        }}
+                        onClick={handleStartNewThread}
                       >
                         <RotateCcw size={11.5} />
                       </button>

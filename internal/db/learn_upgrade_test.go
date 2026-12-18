@@ -232,3 +232,31 @@ func TestEmbeddingsPendingAndRoundTrip(t *testing.T) {
 		t.Fatalf("changed text should be pending: %+v", again)
 	}
 }
+
+func TestSearchIncludesEbookChaptersThreadsAndModels(t *testing.T) {
+	d := openLearnTestDB(t)
+	_ = d.UpsertProduct(Product{Enid: "eb-s1", Category: "ebook", Kind: "ebook", Title: "原则", Author: "瑞·达利欧"})
+	_ = d.PutEntityCache("ebook_info", "eb-s1", `{"title":"原则","chapters":[{"chapterId":"ch-alpha","title":"极度透明","index":0}]}`, 0)
+	if err := d.PutEbookChunk("eb-s1", "ch-alpha", 0, "L1", chunkJSON(t, `<svg><text y="10">极度透明与可信度加权决策机制</text></svg>`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.AppendAIThreadTurn("", "brain", "library", "可信度加权如何落地？", "建立可信度加权评分矩阵。", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.CreateMentalModel(MentalModel{Name: "可信度加权", Category: "决策", Summary: "按过往记录给不同观点加权"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := d.Search("可信度加权")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.EbookChapters) != 1 || res.EbookChapters[0].Enid != "eb-s1" || res.EbookChapters[0].ChapterID != "ch-alpha" {
+		t.Fatalf("expected ebook chapter hit, got %+v", res.EbookChapters)
+	}
+	if len(res.AiThreads) != 1 || res.AiThreads[0].Kind != "brain" {
+		t.Fatalf("expected ai thread hit, got %+v", res.AiThreads)
+	}
+	if len(res.MentalModels) != 1 || res.MentalModels[0].Name != "可信度加权" {
+		t.Fatalf("expected mental model hit, got %+v", res.MentalModels)
+	}
+}

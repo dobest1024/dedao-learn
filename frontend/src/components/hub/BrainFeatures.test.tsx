@@ -286,9 +286,9 @@ describe("终身学习大脑前端组件集成单测", () => {
       ta!.dispatchEvent(new Event("input", { bubbles: true }));
     });
 
-    const submitBtn = document.querySelector<HTMLButtonElement>('[data-testid="feynman-submit-btn"]');
+    const gradeBtn = document.querySelector<HTMLButtonElement>('[data-testid="feynman-grade-btn"]');
     act(() => {
-      submitBtn!.click();
+      gradeBtn!.click();
     });
     await flush();
 

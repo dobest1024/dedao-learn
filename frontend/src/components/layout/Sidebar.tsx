@@ -2,7 +2,9 @@ import React from "react";
 import {
   BarChart3,
   BookOpen,
+  Brain,
   Compass,
+  FolderKanban,
   GraduationCap,
   Headphones,
   Highlighter,
@@ -147,6 +149,20 @@ export function Sidebar() {
       icon: <Sparkles size={15} />,
       active: isView("askLibrary"),
       onClick: () => navigate({ view: "askLibrary" }),
+    },
+    {
+      id: "topics",
+      label: "专题研究",
+      icon: <FolderKanban size={15} />,
+      active: isView("topics"),
+      onClick: () => navigate({ view: "topics" }),
+    },
+    {
+      id: "models",
+      label: "思维模型",
+      icon: <Brain size={15} />,
+      active: isView("models"),
+      onClick: () => navigate({ view: "models" }),
     },
     {
       id: "knowledge",

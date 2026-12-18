@@ -512,3 +512,11 @@ html[data-mode="dark"] .dd-ebook-surface:not([data-eb-theme="light"]) .dd-svg-pa
   gap: 3px;
   animation: sip-fade-in 100ms ease-out;
 }
+
+/* 确保电子书 SVG 文本节点可直接划选 */
+.dd-svg-page-inner svg text,
+.dd-svg-page-inner svg tspan {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}

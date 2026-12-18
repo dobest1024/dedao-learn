@@ -736,6 +736,10 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", "读取本地书房失败")
 		return
 	}
+	if r.URL.Query().Get("localOnly") == "1" {
+		writeOK(w, local)
+		return
+	}
 	if (len(local) == 0 || refresh) && s.backend != nil {
 		if !s.backend.LoggedIn() {
 			if len(local) > 0 && !refresh {
@@ -2648,9 +2652,34 @@ func (s *Server) handleEbookPages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if s.backend == nil {
-		s.writeBackendErr(w, ErrNotLoggedIn)
-		return
+	if s.backend == nil || !s.backend.LoggedIn() {
+		if !refresh {
+			if cachedJSON, ok, err := s.db.GetAnyEbookChunk(enid, chapterID, index); err == nil && ok && cachedJSON != "" {
+				var chunk EbookChunk
+				if json.Unmarshal([]byte(cachedJSON), &chunk) == nil {
+					if chunk.Pages == nil {
+						chunk.Pages = []EbookPage{}
+					}
+					clampEbookPagesMinWidth(chunk.Pages, minPageW)
+					isEnd := chunk.IsEnd || len(chunk.Pages) == 0
+					next := chunk.NextIndex
+					if next <= index {
+						next = index + len(chunk.Pages)
+					}
+					writeOK(w, ebookPagesResp{
+						Pages:     chunk.Pages,
+						IsEnd:     isEnd,
+						NextIndex: next,
+						Cached:    true,
+					})
+					return
+				}
+			}
+		}
+		if s.backend == nil {
+			s.writeBackendErr(w, ErrNotLoggedIn)
+			return
+		}
 	}
 
 	// 前台主动拉取未缓存书页：标记飞行中，后台静默预取立即礼让

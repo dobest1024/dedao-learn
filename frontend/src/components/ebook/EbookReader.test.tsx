@@ -499,4 +499,243 @@ describe("EbookReader helpers & full-width / 120-chapter TOC", () => {
     });
     expect(useAppStore.getState().route).toMatchObject({ view: "course", enid: "prod_econ" });
   });
+
+  it("jumps directly to chapterId prop on load (overriding route.tab) and when chapterId prop changes", async () => {
+    const chapters: EbookChapter[] = [
+      { chapterId: "ch_0", title: "序言", index: 0, level: 1 },
+      { chapterId: "ch_1", title: "第一章 起点", index: 1, level: 1 },
+      { chapterId: "ch_2", title: "第二章 深化", index: 2, level: 1 },
+      { chapterId: "ch_3", title: "第三章 飞跃", index: 3, level: 1 },
+    ];
+
+    useAppStore.setState({
+      loggedIn: true,
+      route: { view: "ebookReader", enid: "eb_jump", tab: "1" },
+    });
+
+    vi.spyOn(api, "ebookInfo").mockResolvedValue({
+      title: "结构化思考",
+      author: "张三",
+      cover: "",
+      chapters,
+    });
+    const pagesSpy = vi.spyOn(api, "ebookPages").mockImplementation(async (_enid, q) => ({
+      pages: [{ svg: `<svg viewBox="0 0 820 832"><text>${q.chapterId}</text></svg>`, width: q.w, height: q.h }],
+      isEnd: true,
+      nextIndex: 1,
+      cached: true,
+    }));
+
+    await act(async () => {
+      root.render(<EbookReader enid="eb_jump" chapterId="ch_2" />);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 加载目录后直达 ch_2（优先于 route.tab="1"）
+    expect(pagesSpy).toHaveBeenCalledTimes(1);
+    expect(pagesSpy.mock.calls[0][1].chapterId).toBe("ch_2");
+    expect(host.querySelector('[data-testid="ebook-toc-item-2"]')?.classList.contains("is-active")).toBe(true);
+
+    // chapterId prop 变化时自动跳转到 ch_3
+    await act(async () => {
+      root.render(<EbookReader enid="eb_jump" chapterId="ch_3" />);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(pagesSpy).toHaveBeenCalledTimes(2);
+    expect(pagesSpy.mock.calls[1][1].chapterId).toBe("ch_3");
+    expect(host.querySelector('[data-testid="ebook-toc-item-3"]')?.classList.contains("is-active")).toBe(true);
+  });
+
+  it("shows SelectionToolbar on SVG text selection (>=2 chars) and creates ebook highlight with exact fields", async () => {
+    const origIO = globalThis.IntersectionObserver;
+    (globalThis as unknown as Record<string, unknown>).IntersectionObserver = undefined;
+    try {
+      const chapters: EbookChapter[] = [
+        { chapterId: "ch_intro", title: "导论 · 认知框架", index: 0, level: 1 },
+        { chapterId: "ch_core", title: "核心章 · 复利学习", index: 1, level: 1 },
+      ];
+
+      vi.spyOn(api, "ebookInfo").mockResolvedValue({
+        title: "认知跃迁",
+        author: "李四",
+        cover: "",
+        chapters,
+      });
+      vi.spyOn(api, "ebookPages").mockResolvedValue({
+        pages: [
+          {
+            svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 832"><text x="40" y="100">真正的高手都在构建可复用的知识体系</text></svg>',
+            width: 820,
+            height: 832,
+          },
+        ],
+        isEnd: true,
+        nextIndex: 1,
+        cached: true,
+      });
+      const createHlSpy = vi.spyOn(api, "createHighlight").mockImplementation(async (body) => ({
+        ...body,
+        id: "hl_ebook_1",
+        createdAt: 1700000000,
+        updatedAt: 1700000000,
+      }));
+      const createActionSpy = vi.spyOn(api, "createAction").mockResolvedValue({
+        id: "act_1",
+        productEnid: "eb_sel",
+        productTitle: "认知跃迁",
+        lessonKind: "ebook",
+        lessonEnid: "ch_core",
+        lessonTitle: "核心章 · 复利学习",
+        text: "构建可复用的知识体系",
+        status: "open",
+        createdAt: 1700000000,
+      });
+
+      await act(async () => {
+        root.render(<EbookReader enid="eb_sel" chapterId="ch_core" />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const stage = host.querySelector('[data-testid="ebook-stage"]') as HTMLElement;
+      const svgTextEl = stage.querySelector("text") as SVGTextElement | null;
+      expect(svgTextEl).toBeTruthy();
+      const textNode = svgTextEl!.firstChild!;
+      expect(textNode).toBeTruthy();
+
+      // 模拟在 SVG 阅读区选中 ≥2 字文本
+      const mockSelection = (selectedText: string) => {
+        const range = document.createRange();
+        range.setStart(textNode, 0);
+        range.setEnd(textNode, Math.min(selectedText.length, (textNode.textContent || "").length));
+        range.getBoundingClientRect = () =>
+          ({
+            top: 240,
+            bottom: 264,
+            left: 300,
+            right: 480,
+            width: 180,
+            height: 24,
+            x: 300,
+            y: 240,
+            toJSON: () => ({}),
+          }) as DOMRect;
+        vi.spyOn(window, "getSelection").mockReturnValue({
+          rangeCount: 1,
+          isCollapsed: false,
+          toString: () => selectedText,
+          getRangeAt: () => range,
+          removeAllRanges: vi.fn(),
+        } as unknown as Selection);
+      };
+
+      mockSelection("构建可复用的知识体系");
+      await act(async () => {
+        stage.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+        await Promise.resolve();
+      });
+
+      // 弹出复用 SelectionToolbar 的轻纸浮条
+      const toolbar = document.body.querySelector('[data-testid="selection-toolbar"]');
+      expect(toolbar).toBeTruthy();
+
+      // 点击天青色划线按钮 -> 调用 api.createHighlight 且字段正确
+      const celadonBtn = document.body.querySelector('[data-testid="hl-color-celadon"]') as HTMLButtonElement;
+      expect(celadonBtn).toBeTruthy();
+      await act(async () => {
+        celadonBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(createHlSpy).toHaveBeenCalledTimes(1);
+      expect(createHlSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          lessonKind: "ebook",
+          productEnid: "eb_sel",
+          productTitle: "认知跃迁",
+          lessonEnid: "ch_core",
+          lessonTitle: "核心章 · 复利学习",
+          author: "李四",
+          text: "构建可复用的知识体系",
+          color: "celadon",
+          note: "",
+          isQuote: false,
+        }),
+      );
+      expect(useAppStore.getState().toasts.some((t) => t.message.includes("已保存划线"))).toBe(true);
+
+      // 通过 selectionchange 再次弹出浮条并测试「转行动」
+      mockSelection("构建可复用的知识体系");
+      await act(async () => {
+        document.dispatchEvent(new Event("selectionchange"));
+        await Promise.resolve();
+      });
+      const actionBtn = document.body.querySelector('[data-testid="sel-action-btn"]') as HTMLButtonElement;
+      expect(actionBtn).toBeTruthy();
+      await act(async () => {
+        actionBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(createActionSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          productEnid: "eb_sel",
+          productTitle: "认知跃迁",
+          lessonKind: "ebook",
+          lessonEnid: "ch_core",
+          lessonTitle: "核心章 · 复利学习",
+          text: "构建可复用的知识体系",
+        }),
+      );
+
+      // 再次弹出浮条并测试「问 AI」沿用 askAiWithSelection store 动作
+      const askAiSpy = vi.spyOn(useAppStore.getState(), "askAiWithSelection");
+      const openPosterSpy = vi.spyOn(useAppStore.getState(), "openPoster");
+      mockSelection("构建可复用的知识体系");
+      await act(async () => {
+        document.dispatchEvent(new Event("selectionchange"));
+        await Promise.resolve();
+      });
+      const askAiBtn = document.body.querySelector('[data-testid="sel-ai-btn"]') as HTMLButtonElement;
+      expect(askAiBtn).toBeTruthy();
+      await act(async () => {
+        askAiBtn.click();
+        await Promise.resolve();
+      });
+      expect(askAiSpy).toHaveBeenCalledWith("构建可复用的知识体系");
+      expect(useAppStore.getState().companionOpen).toBe(true);
+      expect(useAppStore.getState().companionTab).toBe("ai");
+
+      // 再次弹出浮条并测试「收金句 / 做海报」沿用 openPoster store 动作
+      mockSelection("构建可复用的知识体系");
+      await act(async () => {
+        document.dispatchEvent(new Event("selectionchange"));
+        await Promise.resolve();
+      });
+      const posterBtn = document.body.querySelector('[data-testid="sel-poster-btn"]') as HTMLButtonElement;
+      expect(posterBtn).toBeTruthy();
+      await act(async () => {
+        posterBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(openPosterSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: "构建可复用的知识体系",
+          productTitle: "认知跃迁",
+          lessonTitle: "核心章 · 复利学习",
+          author: "李四",
+        }),
+      );
+    } finally {
+      globalThis.IntersectionObserver = origIO;
+    }
+  });
 });

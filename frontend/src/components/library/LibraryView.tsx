@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   BookOpen,
+  Database,
   FolderTree,
   LayoutGrid,
   List,
@@ -14,6 +15,7 @@ import {
 import { api, imgUrl, type Category, type Product } from "../../api/client";
 import { buildContentRoute, useAppStore } from "../../stores/app";
 import { Button, Dialog, EmptyState, Popover, Spinner } from "../common";
+import { BatchPrefetchDrawer } from "./BatchPrefetchDrawer";
 
 const CATEGORY_META: Record<Category, { label: string; emptyHint: string }> = {
   bauhinia: { label: "已购课程", emptyHint: "点击右上角「同步」从得到拉取已购课程列表。" },
@@ -43,6 +45,7 @@ export function LibraryView({ category }: { category: Category }) {
   const toast = useAppStore((s) => s.toast);
 
   const [items, setItems] = useState<Product[]>([]);
+  const [batchOpen, setBatchOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
 
@@ -291,6 +294,19 @@ export function LibraryView({ category }: { category: Category }) {
               </div>
             )}
           </Popover>
+
+          {/* 核心书房批量建库（课程与听书分类） */}
+          {(category === "bauhinia" || category === "odob") && (
+            <Button
+              variant="secondary"
+              size="md"
+              data-testid="library-batch-prefetch-btn"
+              icon={<Database size={13.5} />}
+              onClick={() => setBatchOpen(true)}
+            >
+              批量建库
+            </Button>
+          )}
 
           {/* 电子书双栏书摘入口 */}
           {category === "ebook" && (
@@ -597,6 +613,12 @@ export function LibraryView({ category }: { category: Category }) {
           )}
         </div>
       </Dialog>
+
+      <BatchPrefetchDrawer
+        open={batchOpen}
+        onClose={() => setBatchOpen(false)}
+        category={category === "odob" ? "odob" : "bauhinia"}
+      />
     </div>
   );
 }

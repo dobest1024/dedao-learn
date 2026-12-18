@@ -1,0 +1,152 @@
+/* ───────── FeynmanDrawer 苏格拉底多轮追问与语音口述 ───────── */
+
+.dd-feynman-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dd-feynman-turn {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dd-feynman-turn.is-user {
+  background: var(--paper);
+}
+
+.dd-feynman-turn.is-assistant {
+  background: var(--list);
+}
+
+.dd-feynman-turn-meta {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.dd-feynman-followup-q {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1.55;
+}
+
+.dd-feynman-ready-hint {
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  font-size: 12px;
+  color: var(--accent);
+  line-height: 1.5;
+}
+
+.dd-feynman-input-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dd-feynman-textarea-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.dd-feynman-textarea {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+  outline: none;
+  font-family: inherit;
+}
+
+.dd-feynman-textarea:focus {
+  border-color: var(--accent);
+}
+
+.dd-feynman-mic-btn {
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.dd-feynman-mic-btn:hover {
+  background: var(--list);
+}
+
+.dd-feynman-mic-btn.is-listening {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--list);
+}
+
+.dd-feynman-speech-interim {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  line-height: 1.5;
+}
+
+.dd-feynman-speech-error {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.dd-feynman-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dd-feynman-action-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dd-feynman-eval-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}

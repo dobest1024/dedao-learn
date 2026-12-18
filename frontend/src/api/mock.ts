@@ -1268,6 +1268,9 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
   const needAuth = seg[0] === "library" || seg[0] === "recent";
   if (needAuth && !loggedIn) throw new ApiError("unauthorized", "请先登录得到账号以同步已购书房", 401);
 
+  const learned = mockLearnHandle(method, seg, q, body);
+  if (learned !== MOCK_UNHANDLED) return learned;
+
   switch (true) {
     case key === "GET /app/info":
       return {
@@ -1695,6 +1698,36 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
             snippet: l.summary.replace(kw, `<mark>${kw}</mark>`),
           })),
         highlights: highlights.filter((h) => h.text.includes(kw) || h.note.includes(kw)).slice(0, 6),
+        ebookChapters: products
+          .filter((p) => p.kind === "ebook" && (p.title.includes(kw) || kw.includes("电子书") || kw.includes("成本")))
+          .slice(0, 3)
+          .map((p) => ({
+            enid: p.enid,
+            chapterId: "ch1",
+            title: "第 1 章 · 核心框架",
+            productTitle: p.title,
+            snippet: `关于 <mark>${kw}</mark> 的电子书原文章节摘录。`,
+          })),
+        aiThreads: mockThreads
+          .filter((t) => `${t.title} ${(t.messages || []).map((m: any) => m.content).join(" ")}`.includes(kw))
+          .slice(0, 5)
+          .map((t) => ({
+            id: t.id,
+            kind: t.kind,
+            targetKey: t.targetKey,
+            title: t.title,
+            snippet: String(t.messages?.[0]?.content || t.title).slice(0, 60),
+            updatedAt: t.updatedAt,
+          })),
+        mentalModels: mockModels
+          .filter((m) => `${m.name} ${m.summary} ${m.category}`.includes(kw))
+          .slice(0, 5)
+          .map((m) => ({
+            id: m.id,
+            name: m.name,
+            category: m.category,
+            snippet: m.summary,
+          })),
       };
     }
     case key === "POST /study/pulse":
@@ -2408,6 +2441,7 @@ export async function mockBrainAsk(
     },
   ];
   handlers.onCitations(citations);
+  if (body?.productEnids?.length) citations.forEach((c) => (c.productEnid = String(body.productEnids[0])));
   const text = `### 跨课程综合对照\n\n围绕「${String(body?.question || "书房提问")}」，结合你书房中的讲稿与笔记 [1]：\n\n- **跨课共识**：长期决策应聚焦结构性趋势与机会成本，而非短期噪音。\n- **行动建议**：将关键判断落成可复盘的行动清单，每周回看一次。`;
   let full = "";
   for (const ch of text.match(/.{1,6}/gs) || []) {
@@ -2415,6 +2449,18 @@ export async function mockBrainAsk(
     await delay(15);
     full += ch;
     handlers.onDelta(ch);
+  }
+  if (body?.saveThread || body?.threadId) {
+    const msgs = [...((body?.history as any[]) || []), { role: "user", content: String(body?.question || "") }, { role: "assistant", content: full }];
+    const t = mockUpsertThread({
+      id: body?.threadId || "",
+      kind: "brain",
+      targetKey: "",
+      messages: msgs,
+      citations,
+      productEnids: body?.productEnids || [],
+    });
+    (handlers as any).onThreadId?.(t.id);
   }
   handlers.onDone();
   return full;
@@ -2440,5 +2486,311 @@ export async function mockStream(
     full += ch;
     onDelta(ch, full);
   }
+  return full;
+}
+
+
+// ───────────────────────── AI 时代深度学习升级 mock（CONTRACT §4） ─────────────────────────
+
+export const MOCK_UNHANDLED = Symbol("mock-unhandled");
+let learnSeq = 0;
+const learnId = (p: string) => `${p}-${Date.now().toString(36)}-${++learnSeq}`;
+
+const mockThreads: any[] = [];
+function mockUpsertThread(t: any): any {
+  const ts = now();
+  const msgs = Array.isArray(t.messages) ? t.messages : [];
+  const firstUser = msgs.find((m: any) => m.role === "user")?.content || "";
+  const existing = t.id ? mockThreads.find((x) => x.id === t.id) : null;
+  if (existing) {
+    Object.assign(existing, t, { updatedAt: ts });
+    if (!existing.title) existing.title = String(firstUser).slice(0, 40);
+    return existing;
+  }
+  const created = {
+    citations: [],
+    productEnids: [],
+    targetKey: "",
+    kind: "brain",
+    ...t,
+    id: t.id || learnId("th"),
+    title: t.title || String(firstUser).slice(0, 40) || "新对话",
+    messages: msgs,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  mockThreads.unshift(created);
+  return created;
+}
+
+const mockStudyTopics: any[] = [];
+const mockTopicSources = new Map<string, any[]>();
+const mockModels: any[] = [
+  {
+    id: "mm-1",
+    name: "机会成本",
+    category: "经济学",
+    summary: "选择的真实代价是被放弃的最佳备选方案的价值。",
+    boundaries: "适用于资源有限、存在互斥选项的决策。",
+    pitfalls: "把沉没成本误当机会成本。",
+    myCases: "",
+    sourceProductEnid: "p1",
+    sourceProductTitle: "薛兆丰的经济学课",
+    sourceLessonKind: "course",
+    sourceLessonEnid: "a1",
+    sourceLessonTitle: "第 1 讲 · 稀缺与选择",
+    author: "薛兆丰",
+    useCount: 2,
+    createdAt: now() - DAY,
+    updatedAt: now() - DAY,
+  },
+];
+let mockEmbedding: any = { enabled: false, providerId: "ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "nomic-embed-text", hasKey: false };
+const mockEmbeddingProviders = [
+  { id: "ollama", name: "Ollama 本地", defaultBaseUrl: "http://127.0.0.1:11434/v1", defaultModel: "nomic-embed-text", suggestedModels: ["nomic-embed-text", "bge-m3"], needsKey: false, isLocal: true },
+  { id: "siliconflow", name: "硅基流动", defaultBaseUrl: "https://api.siliconflow.cn/v1", defaultModel: "BAAI/bge-m3", suggestedModels: ["BAAI/bge-m3"], needsKey: true, isLocal: false },
+  { id: "openai", name: "OpenAI", defaultBaseUrl: "https://api.openai.com/v1", defaultModel: "text-embedding-3-small", suggestedModels: ["text-embedding-3-small"], needsKey: true, isLocal: false },
+  { id: "custom", name: "自定义兼容", defaultBaseUrl: "", defaultModel: "", suggestedModels: [], needsKey: true, isLocal: false },
+];
+let mockBatch: any = { status: "idle", currentEnid: "", doneProducts: 0, totalProducts: 0, cachedLessons: 0, totalLessons: 0, items: [] };
+
+function topicDetail(t: any) {
+  const sources = mockTopicSources.get(t.id) || [];
+  const threads = mockThreads.filter((x) => x.kind === "topic" && x.targetKey === t.id);
+  return { ...t, sourceCount: sources.length, threadCount: threads.length, sources, threads };
+}
+
+function mockLearnHandle(method: string, seg: string[], q: URLSearchParams, body: any): unknown {
+  const key = `${method} /${seg.join("/")}`;
+  // AI 对话持久化
+  if (seg[0] === "ai" && seg[1] === "threads") {
+    if (!seg[2]) {
+      if (method === "GET") {
+        const kind = q.get("kind") || "";
+        const tk = q.get("targetKey") || "";
+        return { threads: mockThreads.filter((t) => (!kind || t.kind === kind) && (!tk || t.targetKey === tk)) };
+      }
+      if (method === "POST") return mockUpsertThread(body || {});
+    }
+    const t = mockThreads.find((x) => x.id === seg[2]);
+    if (method === "DELETE") {
+      const i = mockThreads.findIndex((x) => x.id === seg[2]);
+      if (i >= 0) mockThreads.splice(i, 1);
+      return { deleted: true, id: seg[2] };
+    }
+    if (!t) throw new ApiError("not_found", "对话不存在", 404);
+    if (method === "PUT") return mockUpsertThread({ ...t, ...body, id: t.id });
+    return t;
+  }
+  // 专题研究本
+  if (seg[0] === "topics") {
+    if (key === "GET /topics") return { topics: mockStudyTopics.map((t) => ({ ...t, ...topicDetail(t), sources: undefined, threads: undefined })) };
+    if (key === "POST /topics") {
+      const t = { id: learnId("tp"), title: String(body?.title || "未命名专题"), description: String(body?.description || ""), livingDoc: "", createdAt: now(), updatedAt: now() };
+      mockStudyTopics.unshift(t);
+      mockTopicSources.set(t.id, []);
+      if (Array.isArray(body?.sources)) mockLearnHandle("POST", ["topics", t.id, "sources"], q, { sources: body.sources });
+      return topicDetail(t);
+    }
+    const t = mockStudyTopics.find((x) => x.id === seg[1]);
+    if (!t) throw new ApiError("not_found", "专题不存在", 404);
+    if (!seg[2]) {
+      if (method === "GET") return topicDetail(t);
+      if (method === "PATCH") {
+        Object.assign(t, body || {}, { updatedAt: now() });
+        return topicDetail(t);
+      }
+      if (method === "DELETE") {
+        mockStudyTopics.splice(mockStudyTopics.indexOf(t), 1);
+        return { deleted: true, id: t.id };
+      }
+    }
+    if (seg[2] === "sources") {
+      const list = mockTopicSources.get(t.id) || [];
+      if (method === "DELETE") {
+        const next = list.filter((x) => x.id !== seg[3]);
+        mockTopicSources.set(t.id, next);
+        return { deleted: true, sources: next };
+      }
+      const incoming: any[] = Array.isArray(body?.sources) ? body.sources : [body];
+      const added = incoming.map((s) => ({
+        id: learnId("src"),
+        topicId: t.id,
+        sourceKind: s.sourceKind || "note",
+        productEnid: s.productEnid || "",
+        lessonKind: s.lessonKind || "",
+        lessonEnid: s.lessonEnid || "",
+        title: s.title || products.find((p) => p.enid === s.productEnid)?.title || "资料",
+        author: s.author || "",
+        snippet: s.snippet || PARAS[0],
+        addedAt: now(),
+      }));
+      list.push(...added);
+      mockTopicSources.set(t.id, list);
+      return { added, sources: list };
+    }
+    if (seg[2] === "synthesize") {
+      const sources = mockTopicSources.get(t.id) || [];
+      t.livingDoc = `# ${t.title} · 专题认知活文档\n\n## 核心共识\n\n- 基于 ${sources.length} 份资料的综合：长期决策应聚焦机会成本与边际增量。\n\n## 分歧与张力\n\n- 不同作者对「何时止损」的判断标准不同。\n\n## 我的行动\n\n- 每周复盘一次关键判断。`;
+      t.updatedAt = now();
+      return { topic: t, livingDoc: t.livingDoc, isFallback: true, modelLabel: "本地兜底", citations: [] };
+    }
+  }
+  // 思维模型库
+  if (seg[0] === "models") {
+    if (key === "GET /models") {
+      const kw = (q.get("q") || "").toLowerCase();
+      const cat = q.get("category") || "";
+      const list = mockModels
+        .filter((m) => (!cat || m.category === cat) && (!kw || `${m.name}${m.summary}`.toLowerCase().includes(kw)))
+        .sort((a, b) => b.useCount - a.useCount);
+      return { models: list, categories: Array.from(new Set(mockModels.map((m) => m.category).filter(Boolean))) };
+    }
+    if (key === "POST /models/extract") {
+      return {
+        candidates: [
+          { name: "边际思维", category: "经济学", summary: "只看下一单位投入带来的新增收益与成本。", boundaries: "可量化增量的场景", pitfalls: "忽略整体结构性约束", myCases: "", sourceProductEnid: body?.productEnid || "", sourceProductTitle: body?.sourceTitle || "", sourceLessonKind: body?.lessonKind || "", sourceLessonEnid: body?.lessonEnid || "", sourceLessonTitle: body?.title || "", author: body?.author || "" },
+          { name: "沉没成本谬误", category: "决策", summary: "已发生且不可收回的投入不应影响未来决策。", boundaries: "投入不可回收时", pitfalls: "把承诺一致性误判为沉没成本", myCases: "", sourceProductEnid: body?.productEnid || "", sourceProductTitle: body?.sourceTitle || "", sourceLessonKind: body?.lessonKind || "", sourceLessonEnid: body?.lessonEnid || "", sourceLessonTitle: body?.title || "", author: body?.author || "" },
+        ],
+        isFallback: true,
+        modelLabel: "本地兜底",
+      };
+    }
+    if (key === "POST /models") {
+      const name = String(body?.name || "").trim();
+      const exist = mockModels.find((m) => m.name.toLowerCase() === name.toLowerCase());
+      if (exist) {
+        for (const [k, v] of Object.entries(body || {})) if (v && !exist[k]) exist[k] = v;
+        exist.updatedAt = now();
+        return exist;
+      }
+      const m = { category: "", summary: "", boundaries: "", pitfalls: "", myCases: "", sourceProductEnid: "", sourceProductTitle: "", sourceLessonKind: "", sourceLessonEnid: "", sourceLessonTitle: "", author: "", ...body, name, id: learnId("mm"), useCount: 0, createdAt: now(), updatedAt: now() };
+      mockModels.unshift(m);
+      return m;
+    }
+    const m = mockModels.find((x) => x.id === seg[1]);
+    if (method === "DELETE") {
+      if (m) mockModels.splice(mockModels.indexOf(m), 1);
+      return { deleted: true, id: seg[1] };
+    }
+    if (!m) throw new ApiError("not_found", "模型不存在", 404);
+    if (method === "PATCH") Object.assign(m, body || {}, { updatedAt: now() });
+    return m;
+  }
+  // 苏格拉底追问
+  if (key === "POST /ai/feynman/followup") {
+    const rounds = ((body?.history as any[]) || []).filter((h) => h.role === "user").length;
+    if (rounds >= 3) {
+      return {
+        reply: "讲得很透了！最后试着把它迁移到你工作中的一个真实决策里。",
+        followUpQuestion: "",
+        readyToGrade: true,
+        suggestedModel: { name: String(body?.question || "本讲核心模型").slice(0, 16), summary: (body?.keyPoints || []).join("；") || "本讲的核心判断", boundaries: "资源有限、存在互斥选项时", pitfalls: "混淆沉没成本与机会成本" },
+        isFallback: true,
+      };
+    }
+    return {
+      reply: rounds <= 1 ? "你抓住了结论，我们再往深处挖一层因果。" : "很好，现在来检验它的边界。",
+      followUpQuestion: rounds <= 1 ? "为什么会这样？背后起作用的因果机制是什么？" : "在什么情况下这个结论会失效？能举一个反例吗？",
+      readyToGrade: false,
+      isFallback: true,
+    };
+  }
+  // 今日学习台
+  if (key === "GET /today/focus") {
+    const p = products.find((x) => x.kind !== "ebook");
+    const lesson = p ? lessonsFor(p)[0]?.lessons?.[1] : undefined;
+    return {
+      dueReviewCount: (mockState.reviewCards || []).length,
+      dueCardsPreview: (mockState.reviewCards || []).slice(0, 3),
+      openActionsTop: (mockState.actions || []).filter((a: any) => a.status === "open").slice(0, 3),
+      resumeLesson: p && lesson
+        ? { productEnid: p.enid, productTitle: p.title, productKind: p.kind, cover: p.cover, lessonKind: lesson.kind, lessonEnid: lesson.enid, lessonTitle: lesson.title, reason: "next", listenPosition: 0, progress: 20 }
+        : null,
+      streakDays: user.studySerialDays,
+      todaySeconds: user.todayStudyTime,
+      mentalModelCount: mockModels.length,
+      topicCount: mockStudyTopics.length,
+    };
+  }
+  // 混合语义向量检索
+  if (seg[0] === "ai" && seg[1] === "embedding") {
+    if (seg[2] === "config") {
+      if (method === "PUT") {
+        const { apiKey, clearKey, ...rest } = body || {};
+        mockEmbedding = { ...mockEmbedding, ...rest, hasKey: clearKey ? false : apiKey ? true : mockEmbedding.hasKey };
+      }
+      return { ...mockEmbedding, providers: mockEmbeddingProviders };
+    }
+    const status = { enabled: mockEmbedding.enabled, running: false, indexedCount: mockEmbedding.enabled ? 42 : 0, totalDocs: 42, model: mockEmbedding.model, providerId: mockEmbedding.providerId, lastError: "" };
+    if (seg[2] === "index" && method === "DELETE") return { stopped: true };
+    if (seg[2] === "index" && !mockEmbedding.enabled) throw new ApiError("bad_request", "请先启用语义向量检索", 400);
+    return status;
+  }
+  // 书房批量低速建库
+  if (seg[0] === "library" && seg[1] === "batch-prefetch") {
+    if (method === "POST") {
+      const enids: string[] = Array.isArray(body?.productEnids) ? body.productEnids : [];
+      if (!enids.length) throw new ApiError("bad_request", "请选择要建库的课程", 400);
+      for (const enid of enids) {
+        if (mockBatch.items.some((i: any) => i.enid === enid)) continue;
+        const p = products.find((x) => x.enid === enid);
+        const total = p ? lessonsFor(p).reduce((n, c) => n + c.lessons.length, 0) : 0;
+        mockBatch.items.push({ enid, title: p?.title || enid, kind: p?.kind || "course", status: p?.kind === "ebook" ? "skipped" : "done", cachedLessons: total, totalLessons: total });
+      }
+      const done = mockBatch.items.filter((i: any) => i.status === "done");
+      mockBatch = { ...mockBatch, status: "done", currentEnid: "", doneProducts: done.length, totalProducts: mockBatch.items.length, cachedLessons: done.reduce((n: number, i: any) => n + i.cachedLessons, 0), totalLessons: done.reduce((n: number, i: any) => n + i.totalLessons, 0) };
+      return mockBatch;
+    }
+    if (method === "DELETE") {
+      const status = { ...mockBatch, status: "idle" };
+      mockBatch = { status: "idle", currentEnid: "", doneProducts: 0, totalProducts: 0, cachedLessons: 0, totalLessons: 0, items: [] };
+      return { stopped: true, status };
+    }
+    return mockBatch;
+  }
+  return MOCK_UNHANDLED;
+}
+
+/** 多事件 SSE（专题 ask / 决策诊断）mock */
+export async function mockLearnStream(
+  path: string,
+  body: any,
+  onEvent: (ev: any, full: string) => void,
+  signal?: AbortSignal,
+): Promise<string> {
+  const seg = path.split("?")[0].split("/").filter(Boolean).slice(1).map(decodeURIComponent);
+  let text = "";
+  let threadId = "";
+  if (seg[0] === "topics" && seg[2] === "ask") {
+    const sources = mockTopicSources.get(seg[1]) || [];
+    const citations = sources.slice(0, 6).map((s, i) => ({ index: i + 1, kind: s.sourceKind === "ebook_chapter" ? "ebook" : "article", id: s.id, productEnid: s.productEnid, productTitle: s.title, lessonKind: s.lessonKind || (s.sourceKind === "ebook_chapter" ? "ebook" : "course"), lessonEnid: s.lessonEnid, lessonTitle: s.title, snippet: s.snippet }));
+    onEvent({ citations, sourceCount: sources.length }, "");
+    text = `### 专题综合回答\n\n围绕「${String(body?.question || "")}」，综合 ${sources.length} 份资料 [1]：核心在于**机会成本与边际增量**。`;
+    const prev = body?.threadId ? mockThreads.find((t) => t.id === body.threadId) : body?.newThread ? null : mockThreads.find((t) => t.kind === "topic" && t.targetKey === seg[1]);
+    threadId = prev?.id || "";
+  } else {
+    const models = mockModels.slice(0, 8).map((m) => ({ id: m.id, name: m.name, category: m.category, summary: m.summary, boundaries: m.boundaries, pitfalls: m.pitfalls, myCases: m.myCases, source: m.sourceProductTitle }));
+    onEvent({ models }, "");
+    models.forEach((m) => {
+      const mm = mockModels.find((x) => x.id === m.id);
+      if (mm) mm.useCount++;
+    });
+    text = `## 问题重述\n\n${String(body?.dilemma || "")}\n\n## 多框架剖析\n\n- **${models[0]?.name || "机会成本"}**：先写下放弃的最佳备选。\n\n## 行动矩阵\n\n| 行动 | 优先级 |\n| --- | --- |\n| 列出备选方案 | 高 |\n\n## 一句话结论\n\n先算清机会成本再决定。`;
+  }
+  let full = "";
+  for (const ch of text.match(/.{1,6}/gs) || []) {
+    if (signal?.aborted) throw new DOMException("aborted", "AbortError");
+    await delay(12);
+    full += ch;
+    onEvent({ delta: ch }, full);
+  }
+  if (seg[0] === "topics") {
+    const t = mockUpsertThread({ id: threadId, kind: "topic", targetKey: seg[1], messages: [...(threadId ? mockThreads.find((x) => x.id === threadId)?.messages || [] : []), { role: "user", content: String(body?.question || "") }, { role: "assistant", content: full }] });
+    threadId = t.id;
+  } else if (body?.saveThread) {
+    threadId = mockUpsertThread({ kind: "diagnose", targetKey: "diagnose", messages: [{ role: "user", content: String(body?.dilemma || "") }, { role: "assistant", content: full }] }).id;
+  }
+  onEvent({ done: true, threadId }, full);
   return full;
 }
