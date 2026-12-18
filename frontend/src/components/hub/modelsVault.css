@@ -1,0 +1,511 @@
+/**
+ * 思维模型库 & 决策诊断台（出版级纸感双列卡片，纯 Sip 变量，禁用左竖线与杂色徽章）。
+ */
+.dd-mv-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.dd-mv-topbar {
+  height: 48px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px 0 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dd-mv-topbar-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.dd-mv-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--list);
+  margin-left: 6px;
+}
+
+.dd-mv-seg-tab {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dd-mv-seg-tab:hover {
+  color: var(--ink);
+}
+
+.dd-mv-seg-tab.is-active {
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent);
+}
+
+.dd-mv-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 24px 40px;
+}
+
+.dd-mv-inner {
+  max-width: 1080px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dd-mv-muted {
+  font-size: 12px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.dd-mv-center {
+  display: flex;
+  justify-content: center;
+  padding: 48px 0;
+  color: var(--muted);
+}
+
+.dd-mv-link {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+  margin-left: 8px;
+}
+
+/* 工具条与胶囊 */
+.dd-mv-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.dd-mv-search {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--muted);
+}
+
+.dd-mv-search--sm {
+  flex: none;
+  height: 28px;
+  max-width: 260px;
+}
+
+.dd-mv-search:focus-within {
+  border-color: var(--accent-dot);
+}
+
+.dd-mv-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.dd-mv-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dd-mv-chip {
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+
+.dd-mv-chip:hover {
+  color: var(--ink);
+  border-color: var(--accent-dot);
+}
+
+.dd-mv-chip.is-active {
+  color: var(--btn-fg);
+  background: var(--btn-bg);
+  border-color: var(--btn-bg);
+}
+
+.dd-mv-chip.is-static {
+  cursor: default;
+  background: var(--list);
+  color: var(--ink);
+}
+
+.dd-mv-cat {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--list);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+/* 卡片网格 */
+.dd-mv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 900px) {
+  .dd-mv-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.dd-mv-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 16px 18px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--list);
+}
+
+.dd-mv-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dd-mv-card-title {
+  margin: 0;
+  font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
+  font-size: 16.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dd-mv-icon-btn {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.dd-mv-card:hover .dd-mv-icon-btn,
+.dd-mv-icon-btn:focus-visible {
+  opacity: 1;
+}
+
+.dd-mv-icon-btn:hover {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.dd-mv-icon-btn.is-danger:hover {
+  color: var(--danger);
+}
+
+.dd-mv-summary {
+  margin: 0;
+  font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
+  font-size: 14px;
+  line-height: 1.75;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.dd-mv-dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 10px;
+  row-gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.dd-mv-dl dt {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.dd-mv-dl dd {
+  margin: 0;
+  color: var(--ink);
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.dd-mv-card-foot {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.dd-mv-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.dd-mv-source span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 编辑表单 */
+.dd-mv-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dd-mv-form-row {
+  display: flex;
+  gap: 12px;
+}
+
+.dd-mv-field {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+  min-width: 0;
+}
+
+.dd-mv-field input,
+.dd-mv-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  padding: 6px 10px;
+  outline: none;
+  resize: vertical;
+}
+
+.dd-mv-field input {
+  height: 32px;
+}
+
+.dd-mv-field input:focus,
+.dd-mv-field textarea:focus {
+  border-color: var(--accent-dot);
+}
+
+/* 抽取候选 */
+.dd-mv-cands {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dd-mv-cand {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.dd-mv-cand.is-checked {
+  border-color: var(--accent-dot);
+  background: var(--list);
+}
+
+.dd-mv-cand input {
+  flex-shrink: 0;
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
+.dd-mv-cand-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dd-mv-cand-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.dd-mv-cand-text {
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.dd-mv-cand-sub {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+/* 诊断台 */
+.dd-mv-diag {
+  max-width: 880px;
+}
+
+.dd-mv-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--list);
+}
+
+.dd-mv-composer-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.dd-mv-composer-label--sub {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.dd-mv-composer textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.7;
+  padding: 10px 12px;
+  outline: none;
+  resize: vertical;
+}
+
+.dd-mv-composer textarea:focus {
+  border-color: var(--accent-dot);
+}
+
+.dd-mv-pick {
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.dd-mv-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.dd-mv-report {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--paper);
+}
+
+.dd-mv-report-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dd-mv-report-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.dd-mv-report-body {
+  font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
+  font-size: 14.5px;
+  line-height: 1.85;
+  word-break: break-word;
+}
+
+.dd-mv-report-foot {
+  display: flex;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}

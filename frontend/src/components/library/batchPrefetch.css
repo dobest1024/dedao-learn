@@ -1,0 +1,252 @@
+/**
+ * 核心书房批量低速建库抽屉（纯 Sip 纸感变量）。
+ */
+.dd-bp-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  background: rgba(10, 12, 16, 0.28);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.dd-bp-drawer {
+  width: min(440px, 94vw);
+  height: 100%;
+  background: var(--paper);
+  color: var(--ink);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.12);
+  animation: sip-fade-in 140ms ease-out;
+}
+
+.dd-bp-head {
+  height: 48px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 10px 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dd-bp-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.dd-bp-tabs {
+  flex: 1;
+  display: inline-flex;
+  gap: 4px;
+}
+
+.dd-bp-tab {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.dd-bp-tab.is-active {
+  background: var(--list);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.dd-bp-tab:disabled {
+  cursor: default;
+}
+
+.dd-bp-note {
+  display: flex;
+  gap: 8px;
+  margin: 12px 16px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--list);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.dd-bp-note svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--accent);
+}
+
+.dd-bp-progress {
+  margin: 12px 16px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dd-bp-progress-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.dd-bp-progress-row > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dd-bp-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--list);
+  overflow: hidden;
+}
+
+.dd-bp-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 240ms ease;
+}
+
+.dd-bp-error {
+  font-size: 11.5px;
+  color: var(--danger);
+}
+
+.dd-bp-muted {
+  color: var(--muted);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.dd-bp-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px 8px;
+}
+
+.dd-bp-search {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+}
+
+.dd-bp-search:focus-within {
+  border-color: var(--accent-dot);
+}
+
+.dd-bp-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.dd-bp-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.dd-bp-all:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.dd-bp-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 8px;
+}
+
+.dd-bp-center {
+  display: flex;
+  justify-content: center;
+  padding: 40px 0;
+  color: var(--muted);
+}
+
+.dd-bp-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.dd-bp-row:hover {
+  background: var(--list);
+}
+
+.dd-bp-row input {
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+.dd-bp-row-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.dd-bp-row-title {
+  font-size: 13px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dd-bp-row-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 2px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dd-bp-row-status {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.dd-bp-foot {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--list);
+}
+
+.dd-bp-foot-actions {
+  display: flex;
+  gap: 8px;
+}

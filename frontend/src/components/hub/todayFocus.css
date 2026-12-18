@@ -1,0 +1,217 @@
+/**
+ * 今日 5 分钟学习台（纯 Sip 纸感变量，克制不喧宾夺主，禁用左竖线与杂色徽章）。
+ */
+.dd-tf {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--list);
+  color: var(--ink);
+  overflow: hidden;
+}
+
+.dd-tf-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dd-tf-head:hover {
+  color: var(--ink);
+}
+
+.dd-tf-title {
+  font-weight: 600;
+  color: var(--ink);
+  flex-shrink: 0;
+}
+
+.dd-tf-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dd-tf-streak {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--accent);
+}
+
+.dd-tf-body {
+  padding: 0 12px 12px;
+}
+
+.dd-tf-loading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 60px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.dd-tf-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 860px) {
+  .dd-tf-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.dd-tf-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  min-height: 96px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  text-align: left;
+  font: inherit;
+}
+
+.dd-tf-cell--click {
+  cursor: pointer;
+  transition: border-color 120ms ease;
+}
+
+.dd-tf-cell--click:hover {
+  border-color: var(--accent);
+}
+
+.dd-tf-cell-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dd-tf-cell-head > span {
+  flex: 1;
+}
+
+.dd-tf-big {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.dd-tf-big b {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--accent);
+  margin-right: 2px;
+}
+
+.dd-tf-sub {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-all;
+}
+
+.dd-tf-link {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.dd-tf-actions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dd-tf-actions li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.dd-tf-actions li.is-done .dd-tf-action-text {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.dd-tf-check {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+}
+
+.dd-tf-check:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.dd-tf-action-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dd-tf-lesson {
+  font-size: 13.5px;
+  font-weight: 500;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dd-tf-resume {
+  align-self: flex-start;
+  margin-top: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 0;
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  font-size: 12px;
+  cursor: pointer;
+}

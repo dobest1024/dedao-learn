@@ -1,0 +1,234 @@
+/**
+ * 混合语义向量检索配置卡（纯 Sip 纸感变量）。
+ */
+.dd-emb-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.dd-emb-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.dd-emb-switch-track {
+  position: relative;
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: var(--border);
+  transition: background-color 140ms ease;
+}
+
+.dd-emb-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--paper);
+  transition: transform 140ms ease;
+}
+
+.dd-emb-switch input:checked + .dd-emb-switch-track {
+  background: var(--accent);
+}
+
+.dd-emb-switch input:checked + .dd-emb-switch-track::after {
+  transform: translateX(13px);
+}
+
+.dd-emb-switch input:focus-visible + .dd-emb-switch-track {
+  outline: 2px solid var(--accent-dot);
+  outline-offset: 2px;
+}
+
+.dd-emb-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  transition: opacity 140ms ease;
+}
+
+.dd-emb-body.is-dim {
+  opacity: 0.62;
+}
+
+.dd-emb-providers {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 760px) {
+  .dd-emb-providers {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.dd-emb-provider {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--list);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.dd-emb-provider:hover {
+  border-color: var(--accent-dot);
+}
+
+.dd-emb-provider.is-active {
+  border-color: var(--accent);
+  background: var(--paper);
+}
+
+.dd-emb-provider-name {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.dd-emb-provider-hint {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.dd-emb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.dd-emb-input {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12.5px;
+  outline: none;
+  min-width: 0;
+}
+
+.dd-emb-input:focus {
+  border-color: var(--accent-dot);
+}
+
+.dd-emb-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dd-emb-chip {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.dd-emb-chip:hover,
+.dd-emb-chip.is-active {
+  color: var(--ink);
+  border-color: var(--accent-dot);
+}
+
+.dd-emb-secret {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dd-emb-link {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.dd-emb-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.dd-emb-status {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dd-emb-status-text {
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.dd-emb-status-text b {
+  font-weight: 600;
+}
+
+.dd-emb-muted {
+  color: var(--muted);
+}
+
+.dd-emb-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--list);
+  overflow: hidden;
+}
+
+.dd-emb-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 240ms ease;
+}
+
+.dd-emb-error {
+  font-size: 11.5px;
+  color: var(--danger);
+}
+
+.dd-emb-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
