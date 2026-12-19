@@ -106,9 +106,10 @@ type qrEntry struct {
 }
 
 type cachedCourseDetail struct {
-	Intro    string        `json:"intro"`
-	Lecturer Lecturer      `json:"lecturer"`
-	Chapters []ChapterMeta `json:"chapters"`
+	Incomplete bool          `json:"incomplete,omitempty"`
+	Intro      string        `json:"intro"`
+	Lecturer   Lecturer      `json:"lecturer"`
+	Chapters   []ChapterMeta `json:"chapters"`
 }
 
 type cachedLessonDetail struct {
@@ -1294,7 +1295,7 @@ func isCacheTimestampStale(now time.Time, updatedAt int64, ttl time.Duration) bo
 	return age >= ttl
 }
 
-func isCourseCatalogStale(now time.Time, prod *db.Product, articleCount int, syncedAt int64) bool {
+func isCourseCatalogStale(now time.Time, prod *db.Product, articleCount int, syncedAt int64, incomplete bool) bool {
 	if prod == nil || syncedAt <= 0 {
 		return true
 	}
@@ -1302,7 +1303,7 @@ func isCourseCatalogStale(now time.Time, prod *db.Product, articleCount int, syn
 	if age < 0 {
 		return false
 	}
-	if prod.PublishCount > articleCount && age >= courseMismatchCooldown {
+	if (incomplete || prod.PublishCount > articleCount) && age >= courseMismatchCooldown {
 		return true
 	}
 	ttl := courseOngoingCatalogTTL
@@ -1341,16 +1342,18 @@ func (s *Server) fetchAndSaveCourse(enid, kindHint string, cachedProd *db.Produc
 		return nil, cachedCourseDetail{}, nil, errors.New("保存课程信息失败")
 	}
 	saveArticles := s.db.SyncCourseArticles
-	if bundle.Product.PublishCount > len(bundle.Articles) || (len(bundle.Articles) > 0 && allTrialLessons(bundle.Articles)) {
+	incomplete := bundle.Product.PublishCount > len(bundle.Articles) || (len(bundle.Articles) > 0 && allTrialLessons(bundle.Articles))
+	if incomplete {
 		saveArticles = s.db.MergeCourseArticles
 	}
 	if err := saveArticles(enid, bundle.Articles); err != nil {
 		return nil, cachedCourseDetail{}, nil, errors.New("保存课程章节目录失败")
 	}
 	meta := cachedCourseDetail{
-		Intro:    bundle.Intro,
-		Lecturer: bundle.Lecturer,
-		Chapters: bundle.Chapters,
+		Incomplete: incomplete,
+		Intro:      bundle.Intro,
+		Lecturer:   bundle.Lecturer,
+		Chapters:   bundle.Chapters,
 	}
 	b, err := json.Marshal(meta)
 	if err != nil || s.db.SetCourseJSON(enid, string(b)) != nil {
@@ -1410,7 +1413,7 @@ func (s *Server) handleCourse(w http.ResponseWriter, r *http.Request) {
 			s.writeBackendErr(w, err)
 			return
 		}
-	} else if s.backend != nil && (!cachedProd.InLibrary || s.backend.LoggedIn()) && isCourseCatalogStale(s.db.Now(), cachedProd, len(articles), syncedAt) {
+	} else if s.backend != nil && (!cachedProd.InLibrary || s.backend.LoggedIn()) && isCourseCatalogStale(s.db.Now(), cachedProd, len(articles), syncedAt, meta.Incomplete) {
 		prevCount := len(articles)
 		if nextProd, nextMeta, nextArticles, err := s.fetchAndSaveCourse(enid, kindHint, cachedProd); err == nil && nextProd != nil {
 			cachedProd = nextProd

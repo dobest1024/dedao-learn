@@ -1174,12 +1174,13 @@ export async function streamSSE(
       buf = buf.slice(idx + 1);
       if (!line.startsWith("data:")) continue;
       const payload = line.slice(5).trim();
-      if (!payload || payload === "[DONE]") continue;
+      if (!payload) continue;
+      if (payload === "[DONE]") return full;
       let ev: any;
       try {
         ev = JSON.parse(payload);
       } catch {
-        continue;
+        throw new ApiError("upstream", "AI 响应格式异常，请重试");
       }
       if (ev.error) throw new ApiError("upstream", String(ev.error));
       if (typeof ev.delta === "string" && ev.delta) {
@@ -1189,7 +1190,8 @@ export async function streamSSE(
       if (ev.done) return full;
     }
   }
-  return full;
+  signal?.throwIfAborted();
+  throw new ApiError("network", "AI 响应提前中断，请重试");
 }
 
 /**

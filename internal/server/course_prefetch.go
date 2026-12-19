@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
@@ -165,13 +166,22 @@ func (s *Server) pickNextUncachedCourseLesson(enid string, skipped map[string]bo
 }
 
 // 课程页、单课缓存与批量建库使用相同的目录新鲜度规则。
-func (s *Server) prefetchCatalogStale(enid string, p *db.Product, count int) bool {
-	if count == 0 || p == nil {
-		return true
+// 冷却期只限制上游请求，不代表已核实完整目录。
+func (s *Server) catalogState(enid string, p *db.Product, count int) (retry, incomplete bool) {
+	if p == nil {
+		return true, true
 	}
 	raw, syncedAt, err := s.db.CourseJSONWithSyncTime(enid)
-	return err != nil || raw == "" || isCourseCatalogStale(s.db.Now(), p, count, syncedAt)
+	var meta cachedCourseDetail
+	if err != nil || json.Unmarshal([]byte(raw), &meta) != nil {
+		return true, true
+	}
+	incomplete = meta.Incomplete || p.PublishCount > count
+	retry = isCourseCatalogStale(s.db.Now(), p, count, syncedAt, meta.Incomplete)
+	return retry || (count == 0 && !incomplete), incomplete
 }
+
+const incompleteCatalogMessage = "课程目录不完整，已保留本地文稿，请稍后重试"
 
 func (s *Server) buildCoursePrefetchStatus(enid string) CoursePrefetchStatus {
 	var (
@@ -196,7 +206,9 @@ func (s *Server) buildCoursePrefetchStatus(enid string) CoursePrefetchStatus {
 	}
 	total := len(articles)
 	p, err := s.db.GetProduct(enid)
-	stale := err != nil || s.prefetchCatalogStale(enid, &p, total)
+	retry, incomplete := s.catalogState(enid, &p, total)
+	stale := err != nil || retry || incomplete
+	total = max(total, p.PublishCount)
 	if total == 0 {
 		total = nzInt(p.PublishCount, p.TotalCount)
 	}
@@ -387,9 +399,11 @@ func (s *Server) handleStartCoursePrefetch(w http.ResponseWriter, r *http.Reques
 	if p, err := s.db.GetProduct(enid); err == nil {
 		cachedProd = &p
 	}
-	if s.prefetchCatalogStale(enid, cachedProd, len(articles)) {
+	retry, incomplete := s.catalogState(enid, cachedProd, len(articles))
+	if retry {
 		var fresh []db.ArticleRow
-		_, _, fresh, err = s.fetchAndSaveCourse(enid, "", cachedProd)
+		var meta cachedCourseDetail
+		cachedProd, meta, fresh, err = s.fetchAndSaveCourse(enid, "", cachedProd)
 		if err != nil {
 			if len(articles) > 0 {
 				writeErr(w, http.StatusBadGateway, "upstream", "未能核对最新目录，已保留本地文稿。"+friendlyPrefetchPauseReason(err))
@@ -399,6 +413,11 @@ func (s *Server) handleStartCoursePrefetch(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		articles = fresh
+		incomplete = meta.Incomplete || cachedProd.PublishCount > len(fresh)
+	}
+	if incomplete {
+		writeErr(w, http.StatusBadGateway, "upstream", incompleteCatalogMessage)
+		return
 	}
 	if len(articles) == 0 {
 		writeOK(w, CoursePrefetchStatus{
@@ -420,9 +439,7 @@ func (s *Server) handleStartCoursePrefetch(w http.ResponseWriter, r *http.Reques
 		if oldCancel != nil {
 			oldCancel()
 		}
-		st := s.buildCoursePrefetchStatus(enid)
-		st.Status = "done"
-		writeOK(w, st)
+		writeOK(w, s.buildCoursePrefetchStatus(enid))
 		return
 	}
 

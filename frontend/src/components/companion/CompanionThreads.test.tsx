@@ -78,6 +78,25 @@ afterEach(() => {
 });
 
 describe("CompanionPanel AI threads persistence & ebook connections", () => {
+  it("rejects a truncated guide and accepts a complete retry", async () => {
+    useAppStore.setState({ companionTab: "guide" });
+    useReaderBridge.setState({ detail: makeLessonDetail("guide-cut"), highlights: [] });
+    vi.spyOn(api, "aiThreads").mockResolvedValue({ threads: [] });
+    const response = (body: string) => new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(response('data: {"delta":"半截导读"}\n\n'))
+      .mockResolvedValueOnce(response('data: {"delta":"完整导读"}\n\ndata: {"done":true}\n\n'));
+    await act(async () => root.render(<CompanionPanel />));
+    const generate = () => container.querySelector<HTMLButtonElement>('[data-testid="generate-ai-guide"]')!;
+    await act(async () => generate().click());
+    await flush();
+    expect(container.textContent).not.toContain("半截导读");
+    expect(container.textContent).toContain("提前中断");
+    await act(async () => generate().click());
+    await flush();
+    expect(container.textContent).toContain("完整导读");
+  });
+
   it("discards late media history and restores the original lesson's images and video", async () => {
     vi.spyOn(api, "aiThreads").mockResolvedValue({ threads: [] });
     const images = [{ id: "old", title: "原讲图解", prompt: "test", aspectRatio: "1:1" as const, url: "/api/ai/media/images/img-old.svg" }];
@@ -101,8 +120,16 @@ describe("CompanionPanel AI threads persistence & ebook connections", () => {
     expect(container.textContent).not.toContain("原讲图解");
     expect(container.querySelector('[data-testid="ai-video-card-old"]')).toBeNull();
     await switchTo("media-a");
+    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="ai-media-history"]')!;
+    await act(async () => toggle.click());
     expect(container.textContent).toContain("原讲图解");
     expect(container.querySelector('[data-testid="ai-video-card-old"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="ai-chat-list"]')?.textContent).not.toContain("原讲图解");
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="ai-new-thread-btn"]')!.click());
+    expect(container.textContent).not.toContain("原讲图解");
+    expect(container.querySelector('[data-testid="ai-video-card-old"]')).toBeNull();
+    await act(async () => toggle.click());
+    expect(container.textContent).toContain("原讲图解");
   });
 
   it("loads the most recent persisted thread on open and supports switching/deleting in history popover", async () => {

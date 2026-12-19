@@ -680,3 +680,86 @@ func TestLibraryAndRecentAutoRefreshTTLAndFallback(t *testing.T) {
 		t.Fatalf("expected cached p_rec_2 preserved on recent fallback, got %+v", recFallback["data"])
 	}
 }
+
+func TestIncompleteCatalogProgressAndPrefetch(t *testing.T) {
+	b := newAutoRefreshMockBackend()
+	s, err := New(Config{DataDir: t.TempDir(), Backend: b, DisableMCP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const id = "partial"
+	seedLibraryCourse(t, s.db, id, "course")
+	bundle := mkOngoingBundle(id, 1, false)
+	bundle.Product.PublishCount = 3
+	b.setCourse(id, bundle)
+	if _, _, _, err := s.fetchAndSaveCourse(id, "course", nil); err != nil {
+		t.Fatal(err)
+	}
+	a := bundle.Articles[0]
+	a.PlainText = "缓存正文"
+	if err := s.db.SaveLessonContent(a, []db.Block{{Type: "paragraph", Text: a.PlainText}}); err != nil {
+		t.Fatal(err)
+	}
+	read := true
+	if err := s.db.SaveLessonProgress("course", a.Enid, 10, 600, &read); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) db.Product {
+		t.Helper()
+		p, err := s.db.GetProduct(id)
+		if err != nil || p.Progress != want {
+			t.Fatalf("progress=%d want=%d err=%v", p.Progress, want, err)
+		}
+		return p
+	}
+	check(33)
+	st := s.buildCoursePrefetchStatus(id)
+	if st.Status == "done" || !st.CatalogStale || st.TotalLessons != 3 || st.CachedLessons != 1 {
+		t.Fatalf("partial: %+v", st)
+	}
+	ts := httptest.NewServer(s)
+	defer ts.Close()
+	code, _, _ := apiCall(t, ts.URL, "POST", "/api/course/partial/prefetch", nil)
+	if code != 502 {
+		t.Fatalf("single status %d", code)
+	}
+	code, _, _ = apiCall(t, ts.URL, "POST", "/api/library/batch-prefetch", map[string]any{"productEnids": []string{id}})
+	if code != 200 {
+		t.Fatal(code)
+	}
+	result := waitBatchStatus(t, ts.URL, "paused", 3*time.Second)
+	if result["totalLessons"] != float64(3) || result["cachedLessons"] != float64(1) || b.getCourseHits(id) != 1 {
+		t.Fatal(result)
+	}
+	b.setCourse(id, mkOngoingBundle(id, 3, false))
+	if err := s.db.SetCourseSyncedAt(id, s.db.Now().Add(-6*time.Minute).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	code, _, _ = apiCall(t, ts.URL, "GET", "/api/course/partial", nil)
+	if code != 200 || s.buildCoursePrefetchStatus(id).CatalogStale {
+		t.Fatal("catalog did not recover")
+	}
+	p := check(33)
+	p.Progress = 100
+	if err := s.db.SyncAccountProducts("uid", "bauhinia", []db.Product{p}); err != nil {
+		t.Fatal(err)
+	}
+	check(100)
+	if err := s.db.SaveLessonProgress("course", a.Enid, 30, 600, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(100)
+	if _, _, _, err := s.fetchAndSaveCourse(id, "course", &p); err != nil {
+		t.Fatal(err)
+	}
+	check(100)
+	// 连载增长时，多次同步同一个旧百分比也不能把进度重新抬回 100%。
+	p.PublishCount = 4
+	for i := 0; i < 2; i++ {
+		if err := s.db.SyncAccountProducts("uid", "bauhinia", []db.Product{p}); err != nil {
+			t.Fatal(err)
+		}
+		check(25)
+	}
+}

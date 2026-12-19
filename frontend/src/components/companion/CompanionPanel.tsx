@@ -490,6 +490,8 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   const chatAbortRef = useRef<AbortController | null>(null);
   // 新对话、切历史和切讲都会使旧的流与保存响应失效，即使仍是同一讲。
   const leaveConversation = useCallback(() => {
+    conversationEpoch.current++;
+    setShowMedia(false);
     chatAbortRef.current?.abort();
     chatAbortRef.current = null;
   }, []);
@@ -516,6 +518,8 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   const [videoOptsHydrated, setVideoOptsHydrated] = useState(false);
   const [runningVideoJob, setRunningVideoJob] = useState<AiVideoJob | null>(null);
   const [mediaHistory, setMediaHistory] = useState<ChatTurn[]>([]);
+  const [showMedia, setShowMedia] = useState(false);
+  const conversationEpoch = useRef(0);
   const mediaEpoch = useRef(0);
   const videoPollTimerRef = useRef<number | null>(null);
   const lastVideoPromptRef = useRef<string>("");
@@ -593,6 +597,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     return () => {
       alive = false;
       guideAbortRef.current?.abort();
+      guideAbortRef.current = null;
       leaveConversation();
     };
   }, [contextKey, threadKind, isEbook, stopVideoPoll]);
@@ -783,18 +788,25 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
           refresh,
         },
         (_delta, acc) => {
-          setGuideText(acc);
+          if (!ctrl.signal.aborted) setGuideText(acc);
         },
         ctrl.signal,
       );
+      if (ctrl.signal.aborted) return;
       setGuideText(full);
       if (contextKey) guideCache.set(contextKey, full);
     } catch (e) {
+      if (guideAbortRef.current !== ctrl) return;
+      setGuideText("");
       if ((e as Error).name !== "AbortError") {
         setGuideError((e as Error).message || "导读生成失败，请检查 AI 模型设置");
       }
     } finally {
-      setGuideBusy(false);
+      if (guideAbortRef.current === ctrl) {
+        guideAbortRef.current = null;
+        if (ctrl.signal.aborted) setGuideText("");
+        setGuideBusy(false);
+      }
     }
   };
 
@@ -1183,6 +1195,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     lastImageReqRef.current = { prompt: rawPrompt, ratio: ratioToUse };
     setImageGenError(null);
     const epoch = mediaEpoch.current;
+    const conversation = conversationEpoch.current;
     setImageGenBusy(true);
     setImageGenRatio(ratioToUse);
     if (!overridePrompt && question.trim()) setQuestion("");
@@ -1223,6 +1236,8 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
         modelLabel: [resolvedArt.provider, resolvedArt.model].filter(Boolean).join(" · "),
         imageArtifact: resolvedArt,
       };
+      setMediaHistory(prev => [botTurn, ...prev.filter(t => t.imageArtifact?.id !== res.id)]);
+      if (conversation !== conversationEpoch.current) return;
       setTurns((cur) => {
         const next = [...cur, botTurn];
         if (contextKey) chatCache.set(contextKey, next);
@@ -1269,7 +1284,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     }
   };
 
-  const watchVideo = (jobId: string, pollContextKey: string) => {
+  const watchVideo = (jobId: string, pollContextKey: string, conversation?: number) => {
     stopVideoPoll();
     let pending = false;
     const current = () => videoPollTimerRef.current === timer && contextKeyRef.current === pollContextKey;
@@ -1289,6 +1304,8 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
             content: `已生成讲解视频：《${job.title}》`,
             videoArtifact: job,
           };
+          setMediaHistory(prev => [turn, ...prev.filter(t => t.videoArtifact?.id !== job.id)]);
+          if (conversation !== conversationEpoch.current) return;
           setTurns(cur => {
             const next = [...cur, turn];
             chatCache.set(pollContextKey, next);
@@ -1324,14 +1341,14 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     let alive = true;
     void api.aiImageList?.(contextKey).then(({ images }) => {
       if (!alive) return;
-      setMediaHistory(prev => [...prev, ...images.map((img): ChatTurn => ({
+      setMediaHistory(prev => [...prev, ...images.filter(img => !prev.some(t => t.imageArtifact?.id === img.id)).map((img): ChatTurn => ({
         id: "img-" + img.id, role: "assistant", content: img.title || "视觉图解",
         imageArtifact: { ...img, url: apiUrl(img.url) },
       }))]);
     }).catch(() => {});
     void api.aiVideoList?.(contextKey).then(({ videos }) => {
       if (!alive) return;
-      setMediaHistory(prev => [...prev, ...videos.filter(v => v.status === "done").map((v): ChatTurn => ({
+      setMediaHistory(prev => [...prev, ...videos.filter(v => v.status === "done" && !prev.some(t => t.videoArtifact?.id === v.id)).map((v): ChatTurn => ({
         id: "vid-" + v.id, role: "assistant", content: v.title, videoArtifact: normalizeVideoJobUrls(v),
       }))]);
       const pending = videos.find(v => !["done","error","cancelled"].includes(v.status));
@@ -1343,13 +1360,35 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     return () => { alive = false; mediaEpoch.current++; stopVideoPoll(); };
   }, [contextKey, stopVideoPoll]);
 
-  const displayedTurns = [...mediaHistory.filter(m => !turns.some(t =>
-    (m.imageArtifact && m.imageArtifact.id === t.imageArtifact?.id) ||
-    (m.videoArtifact && m.videoArtifact.id === t.videoArtifact?.id)
-  )), ...turns];
+  const renderMedia = (t: ChatTurn) =>
+    t.imageArtifact ? (
+      <AiImageArtifactCard
+        image={t.imageArtifact}
+        onSaveAsNote={handleSaveImageAsNote}
+        onRedrawWithRatio={(img, nextRatio) =>
+          void handleGenerateVisualDiagram(img.prompt, nextRatio)
+        }
+        onTurnIntoVideo={(img) => {
+          setVideoQuickOpts((prev) => ({
+            ...prev,
+            promptHint: img.prompt || img.title || "",
+          }));
+          openVideoPopover();
+        }}
+      />
+    ) : t.videoArtifact ? (
+      <AiVideoArtifactCard
+        job={t.videoArtifact}
+        onReveal={async (p) => {
+          await api.reveal(p);
+        }}
+        onRegenerate={() => void handleStartVideoGen()}
+      />
+    ) : null;
 
   const handleStartVideoGen = async (overridePrompt?: string) => {
     const epoch = mediaEpoch.current;
+    const conversation = conversationEpoch.current;
     if (!hasContext) return;
     if (runningVideoJob && runningVideoJob.status !== "done" && runningVideoJob.status !== "error") {
       toast("当前内容正在制作讲解视频，请稍候", "info");
@@ -1412,7 +1451,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
       setRunningVideoJob(initialJob);
       scrollChatBottom();
 
-      watchVideo(jobId, contextKey);
+      watchVideo(jobId, contextKey, conversation);
     } catch (e) {
       if (epoch !== mediaEpoch.current) return;
       const msg = (e as Error).message || "视频生成启动失败";
@@ -1614,8 +1653,17 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
               </div>
             ) : null}
 
+            {mediaHistory.length > 0 && (
+              <div style={{ maxHeight: "45%", overflowY: "auto", padding: "4px 12px" }}>
+                <button type="button" className="dd-chat-thread-btn" data-testid="ai-media-history"
+                  aria-expanded={showMedia} onClick={() => setShowMedia(open => !open)}>
+                  <ImageIcon size={13} /> {showMedia ? "收起" : "查看"}图解与视频（{mediaHistory.length}）
+                </button>
+                {showMedia && mediaHistory.map(t => <div key={t.id}>{renderMedia(t)}</div>)}
+              </div>
+            )}
             <div ref={chatListRef} className="dd-chat-list" data-testid="ai-chat-list">
-              {displayedTurns.length === 0 ? (
+              {turns.length === 0 ? (
                 <div className="dd-chat-empty">
                   <div
                     style={{
@@ -1649,7 +1697,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                   </div>
                 </div>
               ) : (
-                displayedTurns.map((t) => (
+                turns.map((t) => (
                   <div
                     key={t.id}
                     data-testid={`ai-chat-turn-${t.role}`}
@@ -1670,30 +1718,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                     ) : null}
 
                     {t.role === "assistant" ? (
-                      t.imageArtifact ? (
-                        <AiImageArtifactCard
-                          image={t.imageArtifact}
-                          onSaveAsNote={handleSaveImageAsNote}
-                          onRedrawWithRatio={(img, nextRatio) =>
-                            void handleGenerateVisualDiagram(img.prompt, nextRatio)
-                          }
-                          onTurnIntoVideo={(img) => {
-                            setVideoQuickOpts((prev) => ({
-                              ...prev,
-                              promptHint: img.prompt || img.title || "",
-                            }));
-                            openVideoPopover();
-                          }}
-                        />
-                      ) : t.videoArtifact ? (
-                        <AiVideoArtifactCard
-                          job={t.videoArtifact}
-                          onReveal={async (p) => {
-                            await api.reveal(p);
-                          }}
-                          onRegenerate={() => void handleStartVideoGen()}
-                        />
-                      ) : (
+                      t.imageArtifact || t.videoArtifact ? renderMedia(t) : (
                       <>
                         <MarkdownBody content={t.content} streaming={t.streaming} />
                         {!t.streaming && t.content.trim() ? (

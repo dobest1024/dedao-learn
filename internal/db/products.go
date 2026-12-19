@@ -104,7 +104,10 @@ ON CONFLICT(enid) DO UPDATE SET category=excluded.category, kind=excluded.kind,
  title=excluded.title, author=excluded.author, intro=excluded.intro,
  cover_url=CASE WHEN excluded.cover_url<>'' THEN excluded.cover_url ELSE products.cover_url END,
  total_count=excluded.total_count, publish_count=excluded.publish_count,
- progress=CASE WHEN products.kind='course' AND products.course_json<>'' THEN products.progress ELSE MAX(products.progress, excluded.progress) END, is_finished=excluded.is_finished, remote_group=excluded.remote_group,
+ progress=CASE WHEN products.kind='course' AND products.course_json<>'' AND excluded.publish_count>0
+ AND excluded.publish_count>(SELECT COUNT(*) FROM articles WHERE product_enid=excluded.enid AND seq>=0)
+ THEN (SELECT COALESCE(SUM(is_read),0)*100/excluded.publish_count FROM articles WHERE product_enid=excluded.enid AND seq>=0)
+ ELSE MAX(products.progress, excluded.progress) END, is_finished=excluded.is_finished, remote_group=excluded.remote_group,
  in_library=1, sort_order=excluded.sort_order, last_studied_at=MAX(products.last_studied_at, excluded.last_studied_at), updated_at=excluded.updated_at`,
 			p.Enid, category, nz(p.Kind, defaultKindForCategory(category)), p.AliasID, p.ClassID, p.Title, p.Author, p.Intro, p.Cover, p.TotalCount, p.PublishCount, p.Progress, b2i(p.IsFinished), p.RemoteGroup, i, p.LastStudiedAt, now)
 		if err != nil {

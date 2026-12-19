@@ -232,10 +232,10 @@ func (s *Server) handleStartBatchPrefetch(w http.ResponseWriter, r *http.Request
 		it := &BatchPrefetchItem{Enid: e, Status: "queued"}
 		if p, err := s.db.GetProduct(e); err == nil {
 			it.Title, it.Kind = p.Title, p.Kind
-			it.TotalLessons = nzInt(p.PublishCount, p.TotalCount)
+			it.TotalLessons = p.PublishCount
 		}
 		if arts, err := s.db.ListProductArticles(e); err == nil && len(arts) > 0 {
-			it.TotalLessons = len(arts)
+			it.TotalLessons = max(len(arts), it.TotalLessons)
 			it.CachedLessons = countCachedArticles(arts)
 		}
 		newItems[e] = it
@@ -386,11 +386,14 @@ func (s *Server) batchPrefetchProduct(run *batchPrefetchRun, item *BatchPrefetch
 		pauseAll("读取本地课程目录失败")
 		return false
 	}
-	if s.prefetchCatalogStale(enid, &p, len(articles)) {
+	retry, incomplete := s.catalogState(enid, &p, len(articles))
+	if retry {
 		if err := s.waitBatchPrefetchTurn(run.ctx); err != nil {
 			return false
 		}
-		_, _, articles, err = s.fetchAndSaveCourse(enid, "", &p)
+		var fresh *db.Product
+		var meta cachedCourseDetail
+		fresh, meta, articles, err = s.fetchAndSaveCourse(enid, "", &p)
 		m.markFetchDone()
 		if err != nil {
 			if run.ctx.Err() != nil {
@@ -403,13 +406,19 @@ func (s *Server) batchPrefetchProduct(run *batchPrefetchRun, item *BatchPrefetch
 			}
 			return finish("skipped", reason)
 		}
+		p = *fresh
+		incomplete = meta.Incomplete || p.PublishCount > len(articles)
 	}
 	cached := countCachedArticles(articles)
 	m.update(run, func() {
-		item.TotalLessons = len(articles)
+		item.TotalLessons = max(len(articles), p.PublishCount)
 		item.CachedLessons = cached
 	})
 
+	if incomplete {
+		pauseAll(incompleteCatalogMessage)
+		return false
+	}
 	consecutiveForbidden := 0
 	skippedLessons := 0
 	var lastForbidden string

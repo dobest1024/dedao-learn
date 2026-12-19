@@ -143,8 +143,14 @@ func (d *DB) saveCourseArticles(productEnid string, rows []ArticleRow, complete 
 	if len(rows) == 0 {
 		return nil
 	}
+	var previousCount int64
 	if complete {
-		if _, err := tx.Exec(`UPDATE articles SET seq=-1 WHERE product_enid=? AND seq>=0`, productEnid); err != nil {
+		result, err := tx.Exec(`UPDATE articles SET seq=-1 WHERE product_enid=? AND seq>=0`, productEnid)
+		if err != nil {
+			return err
+		}
+		previousCount, err = result.RowsAffected()
+		if err != nil {
 			return err
 		}
 	}
@@ -174,18 +180,24 @@ ON CONFLICT(kind,enid) DO UPDATE SET
 			return err
 		}
 	}
-	if complete && nz(rows[0].Kind, "course") == "course" {
-		if err := updateCourseProgress(tx, productEnid); err != nil {
+	if nz(rows[0].Kind, "course") == "course" {
+		if err := updateCourseProgress(tx, productEnid, complete && (previousCount == 0 || previousCount == int64(len(rows)))); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-func updateCourseProgress(tx *sql.Tx, id string) error {
-	_, err := tx.Exec(`UPDATE products SET progress=COALESCE(
-        (SELECT SUM(is_read)*100/COUNT(*) FROM articles WHERE product_enid=? AND seq>=0),progress)
-        WHERE enid=?`, id, id)
+// 缺页时按已发布讲数计算。目录规模未变时保留其他端同步来的较高进度。
+func updateCourseProgress(tx *sql.Tx, id string, keepRemote bool) error {
+	_, err := tx.Exec(`WITH stats AS (
+        SELECT COUNT(*) AS n, COALESCE(SUM(is_read),0) AS learned
+        FROM articles WHERE product_enid=? AND seq>=0
+    )
+    UPDATE products SET progress=MAX(
+        CASE WHEN ? AND publish_count<=(SELECT n FROM stats) THEN progress ELSE 0 END,
+        (SELECT learned*100/MAX(n,publish_count,1) FROM stats)
+    ) WHERE enid=?`, id, keepRemote, id)
 	return err
 }
 
@@ -394,7 +406,7 @@ func (d *DB) SaveLessonProgress(kind, enid string, position float64, duration in
 	if prodEnid != "" {
 		_, _ = tx.Exec(`UPDATE products SET last_studied_at=MAX(last_studied_at,?) WHERE enid=?`, now, prodEnid)
 		if kind == "course" {
-			if err := updateCourseProgress(tx, prodEnid); err != nil {
+			if err := updateCourseProgress(tx, prodEnid, read == nil || *read); err != nil {
 				return err
 			}
 		} else {
