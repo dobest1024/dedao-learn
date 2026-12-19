@@ -177,7 +177,9 @@ func (s *Server) handleSyncObsidian(w http.ResponseWriter, r *http.Request) {
 		targetDir = evalTarget
 	}
 
-	hls, _, err := s.db.ListHighlights(db.HighlightFilter{Limit: 1000})
+	s.obsidianMu.Lock()
+	defer s.obsidianMu.Unlock()
+	hls, err := s.db.ExportHighlights("")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "读取划线数据失败")
 		return
@@ -232,17 +234,18 @@ func (s *Server) handleSyncObsidian(w http.ResponseWriter, r *http.Request) {
 		b.actions = append(b.actions, a)
 	}
 	if cfg.IncludeElites {
-		if allElites, err := s.db.ListAllElites(1000); err == nil {
-			for _, e := range allElites {
-				if e.ProductEnid == "" {
-					continue
-				}
+		allElites, err := s.db.ExportElites()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "internal", "读取官方划重点失败")
+			return
+		}
+		for _, e := range allElites {
+			if e.ProductEnid != "" {
 				b := getBundle(e.ProductEnid, e.ProductTitle, e.Author)
 				b.elites = append(b.elites, e)
 			}
 		}
 	}
-
 	keys := make([]string, 0, len(bundles))
 	for k := range bundles {
 		keys = append(keys, k)
@@ -251,7 +254,11 @@ func (s *Server) handleSyncObsidian(w http.ResponseWriter, r *http.Request) {
 
 	writtenFiles := 0
 	totalHighlights := 0
-	usedNames := map[string]int{}
+	existing, err := obsidianFiles(targetDir)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", "读取 Obsidian 目录失败")
+		return
+	}
 	nowStr := time.Now().Format("2006-01-02 15:04:05")
 
 	for _, k := range keys {
@@ -259,13 +266,6 @@ func (s *Server) handleSyncObsidian(w http.ResponseWriter, r *http.Request) {
 		if len(b.highlights) == 0 && len(b.actions) == 0 && len(b.elites) == 0 {
 			continue
 		}
-		baseName := safeMarkdownName(b.title)
-		usedNames[baseName]++
-		if usedNames[baseName] > 1 {
-			baseName = fmt.Sprintf("%s-%d", baseName, usedNames[baseName])
-		}
-		filePath := filepath.Join(targetDir, baseName+".md")
-
 		var md strings.Builder
 		md.WriteString("---\n")
 		md.WriteString(fmt.Sprintf("title: %q\n", b.title))
@@ -279,6 +279,8 @@ func (s *Server) handleSyncObsidian(w http.ResponseWriter, r *http.Request) {
 		md.WriteString("source: \"DedaoSip\"\n")
 		md.WriteString("tags:\n  - dedao\n  - dedaosip\n")
 		md.WriteString("---\n\n")
+		header := md.String()
+		md.Reset()
 		md.WriteString("# " + b.title + "\n\n")
 		md.WriteString(fmt.Sprintf("关联索引：[[%s]]", b.title))
 		if b.author != "" {
@@ -340,7 +342,7 @@ func (s *Server) handleSyncObsidian(w http.ResponseWriter, r *http.Request) {
 			md.WriteString("\n")
 		}
 
-		if err := os.WriteFile(filePath, []byte(md.String()), 0o644); err != nil {
+		if err := syncObsidianFile(targetDir, existing, k, safeMarkdownName(b.title), header, md.String()); err != nil {
 			writeErr(w, http.StatusInternalServerError, "internal", "写入 Obsidian 文件失败："+err.Error())
 			return
 		}

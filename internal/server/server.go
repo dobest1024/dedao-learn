@@ -96,6 +96,7 @@ type Server struct {
 	commentLimitMu sync.Mutex
 	commentLimits  map[string]time.Time
 
+	obsidianMu   sync.Mutex
 	aiMediaIdxMu sync.Mutex
 }
 

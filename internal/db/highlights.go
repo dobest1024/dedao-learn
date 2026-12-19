@@ -264,30 +264,39 @@ func (d *DB) ListHighlights(f HighlightFilter) ([]Highlight, int, error) {
 	return list, total, rows.Err()
 }
 
-// ExportMarkdown 生成 Obsidian 友好的 Markdown（含 YAML frontmatter）。
-func (d *DB) ExportMarkdown(productEnid string) (filename, content string, err error) {
+// ExportHighlights 用一次有序查询读取完整快照，避免分页期间有写入造成漏项。
+func (d *DB) ExportHighlights(productEnid string) ([]Highlight, error) {
 	rows, err := func() (*sql.Rows, error) {
 		if productEnid != "" {
 			return d.sql.Query(`SELECT `+highlightCols+` FROM highlights WHERE product_enid=? ORDER BY lesson_enid, block_index, start_offset, created_at`, productEnid)
 		}
-		return d.sql.Query(`SELECT `+highlightCols+` FROM highlights ORDER BY product_enid, lesson_enid, block_index, start_offset, created_at`)
+		return d.sql.Query(`SELECT ` + highlightCols + ` FROM highlights ORDER BY product_enid, lesson_enid, block_index, start_offset, created_at`)
 	}()
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	defer rows.Close()
 	var list []Highlight
 	for rows.Next() {
 		h, err := scanHighlight(rows)
 		if err != nil {
-			return "", "", err
+			return nil, err
 		}
 		list = append(list, h)
 	}
 	if err := rows.Err(); err != nil {
-		return "", "", err
+		return nil, err
 	}
 
+	return list, nil
+}
+
+// ExportMarkdown 生成 Obsidian 友好的 Markdown（含 YAML frontmatter）。
+func (d *DB) ExportMarkdown(productEnid string) (filename, content string, err error) {
+	list, err := d.ExportHighlights(productEnid)
+	if err != nil {
+		return "", "", err
+	}
 	nowStr := d.now().Format("2006-01-02 15:04:05")
 	title := "细品得到 · 全部划线与笔记"
 	author := ""

@@ -59,6 +59,13 @@ func (d *DB) ListAllElites(limit int) ([]CachedEliteDoc, error) {
 	if limit <= 0 || limit > 2000 {
 		limit = 600
 	}
+	return d.listElites(limit)
+}
+
+// ExportElites 复用与全库检索相同的字段，导出时不截断。
+func (d *DB) ExportElites() ([]CachedEliteDoc, error) { return d.listElites(-1) }
+
+func (d *DB) listElites(limit int) ([]CachedEliteDoc, error) {
 	rows, err := d.sql.Query(`SELECT e.kind, e.enid, e.idx,
  COALESCE(a.product_enid, ''), COALESCE(p.title, ''), COALESCE(a.title, ''), COALESCE(p.author, ''), e.text
 FROM elites e
