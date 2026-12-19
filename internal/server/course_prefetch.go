@@ -20,6 +20,7 @@ type CoursePrefetchStatus struct {
 	TotalLessons    int      `json:"totalLessons"`
 	DoneLessonEnids []string `json:"doneLessonEnids"`
 	Error           string   `json:"error,omitempty"`
+	CatalogStale    bool     `json:"catalogStale,omitempty"`
 }
 
 type coursePrefetchJob struct {
@@ -163,6 +164,15 @@ func (s *Server) pickNextUncachedCourseLesson(enid string, skipped map[string]bo
 	return db.ArticleRow{}, false
 }
 
+// 课程页、单课缓存与批量建库使用相同的目录新鲜度规则。
+func (s *Server) prefetchCatalogStale(enid string, p *db.Product, count int) bool {
+	if count == 0 || p == nil {
+		return true
+	}
+	raw, syncedAt, err := s.db.CourseJSONWithSyncTime(enid)
+	return err != nil || raw == "" || isCourseCatalogStale(s.db.Now(), p, count, syncedAt)
+}
+
 func (s *Server) buildCoursePrefetchStatus(enid string) CoursePrefetchStatus {
 	var (
 		hasMatchJob bool
@@ -185,20 +195,21 @@ func (s *Server) buildCoursePrefetchStatus(enid string) CoursePrefetchStatus {
 		}
 	}
 	total := len(articles)
+	p, err := s.db.GetProduct(enid)
+	stale := err != nil || s.prefetchCatalogStale(enid, &p, total)
 	if total == 0 {
-		if p, err := s.db.GetProduct(enid); err == nil {
-			total = nzInt(p.PublishCount, p.TotalCount)
-		}
+		total = nzInt(p.PublishCount, p.TotalCount)
 	}
 
 	st := CoursePrefetchStatus{
+		CatalogStale:    stale,
 		Enid:            enid,
 		Status:          "idle",
 		CachedLessons:   len(done),
 		TotalLessons:    total,
 		DoneLessonEnids: done,
 	}
-	if st.TotalLessons > 0 && st.CachedLessons >= st.TotalLessons {
+	if !stale && st.TotalLessons > 0 && st.CachedLessons >= st.TotalLessons {
 		st.Status = "done"
 		return st
 	}
@@ -367,21 +378,27 @@ func (s *Server) handleStartCoursePrefetch(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	articles, _ := s.db.ListProductArticles(enid)
-	if len(articles) == 0 {
-		if s.backend == nil {
-			s.writeBackendErr(w, ErrNotLoggedIn)
+	articles, err := s.db.ListProductArticles(enid)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", "读取本地课程目录失败")
+		return
+	}
+	var cachedProd *db.Product
+	if p, err := s.db.GetProduct(enid); err == nil {
+		cachedProd = &p
+	}
+	if s.prefetchCatalogStale(enid, cachedProd, len(articles)) {
+		var fresh []db.ArticleRow
+		_, _, fresh, err = s.fetchAndSaveCourse(enid, "", cachedProd)
+		if err != nil {
+			if len(articles) > 0 {
+				writeErr(w, http.StatusBadGateway, "upstream", "未能核对最新目录，已保留本地文稿。"+friendlyPrefetchPauseReason(err))
+			} else {
+				s.writeBackendErr(w, err)
+			}
 			return
 		}
-		var cachedProd *db.Product
-		if p, err := s.db.GetProduct(enid); err == nil {
-			cachedProd = &p
-		}
-		if _, _, _, err := s.fetchAndSaveCourse(enid, "", cachedProd); err != nil {
-			s.writeBackendErr(w, err)
-			return
-		}
-		articles, _ = s.db.ListProductArticles(enid)
+		articles = fresh
 	}
 	if len(articles) == 0 {
 		writeOK(w, CoursePrefetchStatus{

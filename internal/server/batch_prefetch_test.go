@@ -1,8 +1,10 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -267,5 +269,78 @@ func TestBatchPrefetchRequiresLogin(t *testing.T) {
 	code, out, _ := apiCall(t, ts.URL, http.MethodGet, "/api/library/batch-prefetch", nil)
 	if code != http.StatusOK || out["data"].(map[string]any)["status"] != "idle" {
 		t.Fatalf("GET idle status: %d %+v", code, out)
+	}
+}
+
+func TestPrefetchRefreshesStaleCatalogBeforeCounting(t *testing.T) {
+	for _, mode := range []string{"single", "batch"} {
+		t.Run(mode, func(t *testing.T) {
+			srv, b, ts := newBatchTestServer(t, time.Millisecond)
+			const id = "serial"
+			d := srv.DB()
+			seedLibraryCourse(t, d, id, "course")
+			if err := d.SaveLessonContent(db.ArticleRow{Kind: "course", ProductEnid: id, Enid: "serial_les_1", PlainText: "保留文稿"}, []db.Block{{Type: "paragraph", Text: "保留文稿"}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.SetCourseJSON(id, "{}"); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.SetCourseSyncedAt(id, d.Now().Add(-10*time.Minute).Unix()); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "batch" {
+				code, _, _ := apiCall(t, ts.URL, "POST", "/api/library/batch-prefetch", map[string]any{"productEnids": []string{id}})
+				if code != 200 {
+					t.Fatal(code)
+				}
+				data := waitBatchStatus(t, ts.URL, "done", 3*time.Second)
+				if data["cachedLessons"] != float64(3) {
+					t.Fatal(data)
+				}
+			} else {
+				code, _, _ := apiCall(t, ts.URL, "POST", "/api/course/serial/prefetch", nil)
+				if code != 200 {
+					t.Fatal(code)
+				}
+				deadline := time.Now().Add(3 * time.Second)
+				for srv.buildCoursePrefetchStatus(id).Status != "done" && time.Now().Before(deadline) {
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+			if b.hits("course:serial") != 1 || len(b.lessonTimes()) != 2 {
+				t.Fatalf("catalog calls=%d lesson calls=%d", b.hits("course:serial"), len(b.lessonTimes()))
+			}
+			if a, err := d.GetArticle("course", "serial_les_1"); err != nil || a.PlainText != "保留文稿" {
+				t.Fatal("cached manuscript lost")
+			}
+		})
+	}
+}
+
+func TestPrefetchOfflineCatalogDoesNotReportDone(t *testing.T) {
+	b := newAutoRefreshMockBackend()
+	s, err := New(Config{DataDir: t.TempDir(), Backend: b, DisableMCP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ts := httptest.NewServer(s)
+	defer ts.Close()
+	seedLibraryCourse(t, s.db, "serial", "course")
+	if err := s.db.SaveLessonContent(db.ArticleRow{Kind: "course", ProductEnid: "serial", Enid: "old"}, []db.Block{{Type: "paragraph", Text: "old"}}); err != nil {
+		t.Fatal(err)
+	}
+	b.setCourseErr("serial", &UpstreamError{Kind: "upstream", Code: 502, Msg: "offline"})
+	code, _, _ := apiCall(t, ts.URL, "POST", "/api/course/serial/prefetch", nil)
+	if code == 200 {
+		t.Error("single course silently reported success")
+	}
+	_, _, _ = apiCall(t, ts.URL, "POST", "/api/library/batch-prefetch", map[string]any{"productEnids": []string{"serial"}})
+	data := waitBatchStatus(t, ts.URL, "paused", time.Second)
+	if !strings.Contains(fmt.Sprint(data["error"]), "目录") {
+		t.Fatalf("missing catalog warning: %v", data)
+	}
+	if a, err := s.db.GetArticle("course", "old"); err != nil || !a.IsContentCached() {
+		t.Error("cached article lost")
 	}
 }

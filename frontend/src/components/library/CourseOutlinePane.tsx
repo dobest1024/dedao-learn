@@ -125,6 +125,7 @@ export function CourseOutlinePane({
     setQuery("");
     setCollapsedIds({});
     setPrefetchStatus(null);
+    setPrefetchBusy(false);
     void load(false);
     return () => { requestSeq.current++; };
   }, [courseEnid, load, account]);
@@ -207,12 +208,13 @@ export function CourseOutlinePane({
     return s;
   }, [detail, prefetchStatus, courseEnid, bridgeDetail]);
 
-  const effectiveTotalLessons = totalLessons || prefetchStatus?.totalLessons || 0;
+  const effectiveTotalLessons = Math.max(totalLessons, prefetchStatus?.totalLessons ?? 0);
   const cachedLessonCount =
     effectiveTotalLessons > 0
       ? Math.min(effectiveTotalLessons, Math.max(prefetchStatus?.cachedLessons ?? 0, doneLessonEnidSet.size))
       : 0;
   const isAllCourseCached =
+    !prefetchStatus?.catalogStale &&
     effectiveTotalLessons > 0 &&
     (prefetchStatus?.status === "done" || cachedLessonCount >= effectiveTotalLessons);
   const isCoursePrefetchRunning = !isAllCourseCached && prefetchStatus?.status === "running";
@@ -238,10 +240,12 @@ export function CourseOutlinePane({
 
   const handleToggleCoursePrefetch = async () => {
     if (!courseEnid || prefetchBusy || isAllCourseCached) return;
+    const seq = requestSeq.current;
     setPrefetchBusy(true);
     try {
       if (isCoursePrefetchRunning) {
         await api.stopCoursePrefetch(courseEnid);
+        if (seq !== requestSeq.current) return;
         setPrefetchStatus((prev) =>
           prev
             ? { ...prev, status: "paused" }
@@ -255,10 +259,12 @@ export function CourseOutlinePane({
         );
       } else {
         const st = await api.startCoursePrefetch(courseEnid);
+        if (seq !== requestSeq.current) return;
         setPrefetchStatus(st);
+        if (st.totalLessons !== totalLessons || prefetchStatus?.catalogStale) void load(false);
       }
     } catch (e) {
-      toast((e as Error).message || "课程文稿缓存失败", "error");
+      if (seq === requestSeq.current) toast((e as Error).message || "课程文稿缓存失败", "error");
     } finally {
       setPrefetchBusy(false);
     }
@@ -445,7 +451,7 @@ export function CourseOutlinePane({
           }}
         >
           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            已存 {cachedLessonCount}/{effectiveTotalLessons} 讲文稿
+            已存 {cachedLessonCount}/{effectiveTotalLessons} 讲文稿{prefetchStatus?.catalogStale ? " · 目录待核对" : ""}
           </span>
           <button
             type="button"

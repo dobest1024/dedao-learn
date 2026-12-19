@@ -1359,8 +1359,9 @@ func (s *Server) fetchAndSaveCourse(enid, kindHint string, cachedProd *db.Produc
 		Lecturer: bundle.Lecturer,
 		Chapters: bundle.Chapters,
 	}
-	if b, err := json.Marshal(meta); err == nil {
-		_ = s.db.SetCourseJSON(enid, string(b))
+	b, err := json.Marshal(meta)
+	if err != nil || s.db.SetCourseJSON(enid, string(b)) != nil {
+		return nil, cachedCourseDetail{}, nil, errors.New("保存课程目录同步时间失败")
 	}
 	var outProd *db.Product
 	if p, err := s.db.GetProduct(enid); err == nil {
@@ -1369,8 +1370,8 @@ func (s *Server) fetchAndSaveCourse(enid, kindHint string, cachedProd *db.Produc
 		cp := bundle.Product
 		outProd = &cp
 	}
-	articles, _ := s.db.ListProductArticles(enid)
-	return outProd, meta, articles, nil
+	articles, err := s.db.ListProductArticles(enid)
+	return outProd, meta, articles, err
 }
 
 func (s *Server) handleCourse(w http.ResponseWriter, r *http.Request) {

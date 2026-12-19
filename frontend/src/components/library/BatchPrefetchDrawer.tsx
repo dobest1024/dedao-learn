@@ -40,7 +40,7 @@ function itemStatusLabel(it?: BatchPrefetchItem): string {
     case "done":
       return "已完成";
     case "skipped":
-      return "已跳过";
+      return it.error || "已跳过";
     case "paused":
       return "已暂停";
     case "error":

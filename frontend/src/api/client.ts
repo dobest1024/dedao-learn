@@ -354,6 +354,7 @@ export interface CoursePrefetchStatus {
   cachedLessons: number;
   totalLessons: number;
   doneLessonEnids: string[];
+  catalogStale?: boolean;
   error?: string;
 }
 

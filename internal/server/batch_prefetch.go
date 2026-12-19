@@ -356,8 +356,7 @@ func (s *Server) batchPrefetchProduct(run *batchPrefetchRun, item *BatchPrefetch
 			m.currentEnid = ""
 		})
 	}
-	pauseAll := func(err error) {
-		reason := friendlyPrefetchPauseReason(err)
+	pauseAll := func(reason string) {
 		m.update(run, func() {
 			item.Status = "paused"
 			item.Error = reason
@@ -382,25 +381,28 @@ func (s *Server) batchPrefetchProduct(run *batchPrefetchRun, item *BatchPrefetch
 		return finish("skipped", "未购课程不参与批量建库")
 	}
 
-	articles, _ := s.db.ListProductArticles(enid)
-	if len(articles) == 0 {
+	articles, err := s.db.ListProductArticles(enid)
+	if err != nil {
+		pauseAll("读取本地课程目录失败")
+		return false
+	}
+	if s.prefetchCatalogStale(enid, &p, len(articles)) {
 		if err := s.waitBatchPrefetchTurn(run.ctx); err != nil {
 			return false
 		}
-		cachedProd := p
-		_, _, _, err := s.fetchAndSaveCourse(enid, "", &cachedProd)
+		_, _, articles, err = s.fetchAndSaveCourse(enid, "", &p)
 		m.markFetchDone()
 		if err != nil {
 			if run.ctx.Err() != nil {
 				return false
 			}
+			reason := "未能核对最新目录，已保留本地文稿。" + friendlyPrefetchPauseReason(err)
 			if isCoursePrefetchImmediateCircuitBreak(err) {
-				pauseAll(err)
+				pauseAll(reason)
 				return false
 			}
-			return finish("skipped", friendlyPrefetchPauseReason(err))
+			return finish("skipped", reason)
 		}
-		articles, _ = s.db.ListProductArticles(enid)
 	}
 	cached := countCachedArticles(articles)
 	m.update(run, func() {
@@ -436,7 +438,7 @@ func (s *Server) batchPrefetchProduct(run *batchPrefetchRun, item *BatchPrefetch
 				return false
 			}
 			if isCoursePrefetchImmediateCircuitBreak(err) {
-				pauseAll(err)
+				pauseAll(friendlyPrefetchPauseReason(err))
 				return false
 			}
 			consecutiveForbidden++
