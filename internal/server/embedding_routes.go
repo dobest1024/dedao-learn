@@ -31,6 +31,9 @@ type learnBackground struct {
 	backfillRunning bool
 	backfillBuilt   int
 
+	// 串行化配置变更与启动，避免旧配置在保存之后才启动任务。
+	embControl   sync.Mutex
+	embDone      chan struct{}
 	embRunning   bool
 	embCancel    context.CancelFunc
 	embLastError string
@@ -164,7 +167,11 @@ func (s *Server) handlePutEmbeddingConfig(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, "bad_request", "无效的向量检索配置")
 		return
 	}
+	b := s.learnBG
+	b.embControl.Lock()
+	defer b.embControl.Unlock()
 	cur := s.loadEmbeddingConfig()
+	prev := cur
 	if req.ProviderID != nil && strings.TrimSpace(*req.ProviderID) != cur.ProviderID {
 		// 切换服务商时若未显式给出 baseUrl / model，则使用新服务商默认值
 		cur.ProviderID = strings.TrimSpace(*req.ProviderID)
@@ -186,6 +193,9 @@ func (s *Server) handlePutEmbeddingConfig(w http.ResponseWriter, r *http.Request
 			writeErr(w, http.StatusBadRequest, "bad_request", "Base URL 必须以 http:// 或 https:// 开头")
 			return
 		}
+	}
+	if prev != cur || req.ClearKey || (req.APIKey != nil && strings.TrimSpace(*req.APIKey) != "") {
+		b.stopEmbedding()
 	}
 	raw, _ := json.Marshal(cur)
 	if err := s.db.SetSetting(embeddingConfigKey, string(raw)); err != nil {
@@ -251,6 +261,8 @@ func (s *Server) handleEmbeddingStatus(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleStartEmbeddingIndex(w http.ResponseWriter, _ *http.Request) {
+	s.learnBG.embControl.Lock()
+	defer s.learnBG.embControl.Unlock()
 	c := s.loadEmbeddingConfig()
 	if !c.Enabled {
 		writeErr(w, http.StatusBadRequest, "bad_request", "请先在设置中启用混合语义向量检索")
@@ -269,6 +281,7 @@ func (s *Server) handleStartEmbeddingIndex(w http.ResponseWriter, _ *http.Reques
 	}
 	if !b.embRunning {
 		ctx, cancel := context.WithCancel(b.ctx)
+		b.embDone = make(chan struct{})
 		b.embRunning = true
 		b.embCancel = cancel
 		b.embLastError = ""
@@ -280,15 +293,22 @@ func (s *Server) handleStartEmbeddingIndex(w http.ResponseWriter, _ *http.Reques
 }
 
 func (s *Server) handleStopEmbeddingIndex(w http.ResponseWriter, _ *http.Request) {
-	b := s.learnBG
+	s.learnBG.embControl.Lock()
+	defer s.learnBG.embControl.Unlock()
+	writeOK(w, map[string]any{"stopped": s.learnBG.stopEmbedding()})
+}
+
+// 等待当前批次退出，避免停用后仍向旧服务发送下一批。
+func (b *learnBackground) stopEmbedding() bool {
 	b.mu.Lock()
-	cancel := b.embCancel
-	running := b.embRunning
+	cancel, done := b.embCancel, b.embDone
 	b.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if cancel == nil {
+		return false
 	}
-	writeOK(w, map[string]any{"stopped": running})
+	cancel()
+	<-done
+	return true
 }
 
 func (s *Server) runEmbeddingIndex(ctx context.Context, cfg ai.EmbeddingConfig) {
@@ -303,6 +323,8 @@ func (s *Server) runEmbeddingIndex(ctx context.Context, cfg ai.EmbeddingConfig) 
 		b.mu.Lock()
 		b.embRunning = false
 		b.embCancel = nil
+		close(b.embDone)
+		b.embDone = nil
 		b.mu.Unlock()
 	}()
 	apiKey := s.embeddingAPIKey(cfg.ProviderID)

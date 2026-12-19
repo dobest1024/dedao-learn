@@ -537,3 +537,51 @@ func TestEbookChapterBackfillRoute(t *testing.T) {
 		t.Fatalf("ebook chapter should be cited: %+v", cits)
 	}
 }
+
+func TestDisableEmbeddingStopsIndexBeforeSaveReturns(t *testing.T) {
+	mock, calls := newLearnMockLLM(t)
+	srv, ts := newLearnServer(t, mock)
+	srv.SetEmbeddingIndexTuningForTest(1, time.Second)
+	for _, id := range []string{"a", "b", "c", "d"} {
+		if err := srv.db.SaveLessonContent(db.ArticleRow{Kind: "course", Enid: id, PlainText: "content " + id}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configure := func(body map[string]any) {
+		if code, _, _ := learnCall(t, ts.URL, "PUT", "/api/ai/embedding/config", body); code != 200 {
+			t.Fatal(code)
+		}
+	}
+	configure(map[string]any{"enabled": true, "providerId": "custom", "baseUrl": mock.URL + "/v1", "model": "mock-emb", "apiKey": learnTestSecret})
+	start := func() {
+		if code, _, _ := learnCall(t, ts.URL, "POST", "/api/ai/embedding/index", nil); code != 200 {
+			t.Fatal(code)
+		}
+	}
+	waitCount := func(want int) {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if st := srv.embeddingStatus(); st.IndexedCount == want && (want != 4 || !st.Running) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("did not reach %d indexed documents", want)
+	}
+	start()
+	waitCount(1)
+	configure(map[string]any{"enabled": false})
+	if st := srv.embeddingStatus(); st.Running || st.Enabled {
+		t.Fatal("index still running after disabling")
+	}
+	if *calls != 1 {
+		t.Fatal("unexpected extra requests")
+	}
+	configure(map[string]any{"enabled": true})
+	srv.SetEmbeddingIndexTuningForTest(1, 0)
+	start()
+	waitCount(4)
+	if *calls != 4 {
+		t.Fatal("resume did not process only the missing documents")
+	}
+}
