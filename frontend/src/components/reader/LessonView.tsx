@@ -233,6 +233,7 @@ export function LessonView(props: LessonViewProps) {
       if (hasExisting) {
         setRefreshing(true);
       } else {
+        loadedKeyRef.current = "";
         setLoading(true);
         setBridgeDetail(null, true);
         setBridgeHighlights([]);
@@ -418,7 +419,7 @@ export function LessonView(props: LessonViewProps) {
       const key = loadedKeyRef.current;
       const pos =
         playerLesson?.enid === detail.lesson.enid
-          ? Math.floor(playerCurrentTime)
+          ? Math.floor(usePlayerStore.getState().currentTime)
           : detail.lesson.listenPosition || 0;
       try {
         await api.saveProgress(detail.lesson.kind, detail.lesson.enid, {
@@ -433,10 +434,10 @@ export function LessonView(props: LessonViewProps) {
       } catch {
         if (key !== loadedKeyRef.current) return;
         readMarkedRef.current = false;
-        toast("学完状态保存失败，请重试", "error");
+        if (!silent) toast("学完状态保存失败，请重试", "error");
       }
     },
-    [detail, playerLesson?.enid, playerCurrentTime, bumpLibrary, toast],
+    [detail, playerLesson?.enid, bumpLibrary, toast],
   );
 
   // 读到底自动标记已读

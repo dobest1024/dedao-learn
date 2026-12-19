@@ -763,3 +763,86 @@ func TestIncompleteCatalogProgressAndPrefetch(t *testing.T) {
 		check(25)
 	}
 }
+
+func TestUnownedOdobAndFreeCourseNotMarkedIncomplete(t *testing.T) {
+	b := newAutoRefreshMockBackend()
+	s, err := New(Config{DataDir: t.TempDir(), Backend: b, DisableMCP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// 1. 未购单本听书（1/1，试读标记）不应标为 incomplete
+	b.setCourse("odob_unowned", &CourseBundle{
+		Product: db.Product{
+			Enid:         "odob_unowned",
+			Category:     "odob",
+			Kind:         "odob",
+			Title:        "单本听书",
+			TotalCount:   1,
+			PublishCount: 1,
+		},
+		Articles: []db.ArticleRow{{
+			Kind:        "odob",
+			Enid:        "odob_unowned_a1",
+			ProductEnid: "odob_unowned",
+			OrderNum:    1,
+			Title:       "单本听书正文",
+			IsFreeTry:   true,
+		}},
+	})
+	_, metaOdob, _, err := s.fetchAndSaveCourse("odob_unowned", "odob", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metaOdob.Incomplete {
+		t.Fatalf("unowned single odob must not be marked incomplete: %+v", metaOdob)
+	}
+
+	// 2. 未购全免费公开课（len(Articles) >= PublishCount 且 !InLibrary）不应标为 incomplete
+	b.setCourse("free_public", &CourseBundle{
+		Product: db.Product{
+			Enid:         "free_public",
+			Category:     "bauhinia",
+			Kind:         "course",
+			Title:        "全免费公开课",
+			TotalCount:   2,
+			PublishCount: 2,
+		},
+		Articles: []db.ArticleRow{
+			{Kind: "course", Enid: "fp_1", ProductEnid: "free_public", OrderNum: 1, Title: "第1讲", IsFreeTry: true},
+			{Kind: "course", Enid: "fp_2", ProductEnid: "free_public", OrderNum: 2, Title: "第2讲", IsFreeTry: true},
+		},
+	})
+	_, metaFree, _, err := s.fetchAndSaveCourse("free_public", "course", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metaFree.Incomplete {
+		t.Fatalf("unowned free public course must not be marked incomplete: %+v", metaFree)
+	}
+
+	// 3. 已购多讲课程如果上游退化只返回全试读讲，仍应标为 incomplete
+	seedLibraryCourse(t, s.db, "owned_degraded", "course")
+	b.setCourse("owned_degraded", &CourseBundle{
+		Product: db.Product{
+			Enid:         "owned_degraded",
+			Category:     "bauhinia",
+			Kind:         "course",
+			Title:        "已购多讲课",
+			TotalCount:   2,
+			PublishCount: 2,
+		},
+		Articles: []db.ArticleRow{
+			{Kind: "course", Enid: "od_1", ProductEnid: "owned_degraded", OrderNum: 1, Title: "第1讲", IsFreeTry: true},
+			{Kind: "course", Enid: "od_2", ProductEnid: "owned_degraded", OrderNum: 2, Title: "第2讲", IsFreeTry: true},
+		},
+	})
+	_, metaOwned, _, err := s.fetchAndSaveCourse("owned_degraded", "course", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !metaOwned.Incomplete {
+		t.Fatalf("owned multi-lesson course with all-trial articles should be marked incomplete")
+	}
+}

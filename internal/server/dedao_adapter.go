@@ -140,24 +140,16 @@ func (b *DedaoBackend) Accounts() []AccountInfo {
 
 type dedaoQRFlow struct {
 	qr *dedao.QRSession
-	b  *DedaoBackend
 }
 
 func (f *dedaoQRFlow) Image() string    { return f.qr.QRImage }
 func (f *dedaoQRFlow) ExpiresAt() int64 { return f.qr.ExpiresAt }
-func (f *dedaoQRFlow) Check() (int, *UserInfo, error) {
+func (f *dedaoQRFlow) Check() (int, string, error) {
 	st, cookieStr, err := f.qr.Check()
 	if err != nil {
-		return 0, nil, mapDedaoErr(err)
+		return 0, "", mapDedaoErr(err)
 	}
-	if st != 1 {
-		return st, nil, nil
-	}
-	u, err := f.b.LoginWithCookie(cookieStr)
-	if err != nil {
-		return 0, nil, err
-	}
-	return 1, u, nil
+	return st, cookieStr, nil
 }
 
 // StartQRLogin 开启得到扫码登录会话。
@@ -166,7 +158,7 @@ func (b *DedaoBackend) StartQRLogin() (QRFlow, error) {
 	if err != nil {
 		return nil, mapDedaoErr(err)
 	}
-	return &dedaoQRFlow{qr: qr, b: b}, nil
+	return &dedaoQRFlow{qr: qr}, nil
 }
 
 // LoginWithCookie 解析并验证 Cookie，成功后以 0600 保存到 session.json。
@@ -211,7 +203,11 @@ func (b *DedaoBackend) SwitchAccount(uidHazy string) (*UserInfo, error) {
 	}
 	u, err := b.CurrentUser()
 	if err != nil {
-		// 切换已经持久化，离线时仍返回本地身份，避免前端保留旧账号。
+		// 登录态已失效时直接透传 unauthorized，避免伪装成在线切换成功。
+		if ue, ok := asUpstreamError(err); ok && ue.Kind == "unauthorized" {
+			return nil, err
+		}
+		// 切换已经持久化，离线/网络或 5xx 异常时仍返回本地身份，避免前端保留旧账号。
 		if acc := b.sessions.Active(); acc != nil && acc.UIDHazy == uidHazy {
 			return &UserInfo{UIDHazy: acc.UIDHazy, Nickname: acc.Name, Avatar: acc.Avatar}, nil
 		}

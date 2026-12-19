@@ -357,8 +357,17 @@ func (s *Server) handleSyncObsidian(w http.ResponseWriter, r *http.Request) {
 }
 
 func safeMarkdownName(s string) string {
-	r := strings.NewReplacer("/", "-", "\\", "-", ":", "：", "*", "_", "?", "", "\"", "", "<", "", ">", "", "|", "-", "\n", " ", "\r", "", "..", "")
-	out := strings.TrimRight(strings.TrimSpace(r.Replace(s)), ". ")
+	stripped := strings.Map(func(ch rune) rune {
+		if ch == '\n' {
+			return ' '
+		}
+		if ch >= 0 && ch <= 0x1F {
+			return -1
+		}
+		return ch
+	}, s)
+	r := strings.NewReplacer("/", "-", "\\", "-", ":", "：", "*", "_", "?", "", "\"", "", "<", "", ">", "", "|", "-", "..", "")
+	out := strings.TrimRight(strings.TrimSpace(r.Replace(stripped)), ". ")
 	if runes := []rune(out); len(runes) > 120 {
 		out = strings.TrimRight(string(runes[:120]), ". ")
 	}

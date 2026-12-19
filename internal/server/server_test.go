@@ -31,16 +31,14 @@ type fakeQR struct {
 
 func (q *fakeQR) Image() string    { return "data:image/png;base64,iVBORw0KGgo=" }
 func (q *fakeQR) ExpiresAt() int64 { return time.Now().Add(5 * time.Minute).Unix() }
-func (q *fakeQR) Check() (int, *UserInfo, error) {
+func (q *fakeQR) Check() (int, string, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.polls++
 	if q.polls == 1 {
-		return 0, nil, nil
+		return 0, "", nil
 	}
-	u := &UserInfo{UIDHazy: "u_qr", Nickname: "扫码同学", Avatar: "https://pic.example.com/a.jpg"}
-	q.fb.setActive(*u)
-	return 1, u, nil
+	return 1, "GAT=fake_qr_gat", nil
 }
 
 type fakeBackend struct {

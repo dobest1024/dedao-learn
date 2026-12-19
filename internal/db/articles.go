@@ -144,6 +144,7 @@ func (d *DB) saveCourseArticles(productEnid string, rows []ArticleRow, complete 
 		return nil
 	}
 	var previousCount int64
+	nextSeq := 0
 	if complete {
 		result, err := tx.Exec(`UPDATE articles SET seq=-1 WHERE product_enid=? AND seq>=0`, productEnid)
 		if err != nil {
@@ -153,19 +154,33 @@ func (d *DB) saveCourseArticles(productEnid string, rows []ArticleRow, complete 
 		if err != nil {
 			return err
 		}
+	} else {
+		var maxSeq int
+		if err := tx.QueryRow(`SELECT COALESCE(MAX(seq), -1) FROM articles WHERE product_enid=? AND seq>=0`, productEnid).Scan(&maxSeq); err != nil {
+			return err
+		}
+		nextSeq = maxSeq + 1
+	}
+	seqUpdate := `seq=excluded.seq`
+	if !complete {
+		seqUpdate = `seq=CASE WHEN articles.seq>=0 THEN articles.seq ELSE excluded.seq END`
 	}
 	for i, a := range rows {
 		if a.Enid == "" {
 			return errors.New("课程目录缺少讲次 ID")
 		}
 		kind := nz(a.Kind, "course")
+		seqVal := i
+		if !complete {
+			seqVal = nextSeq + i
+		}
 		_, err := tx.Exec(`INSERT INTO articles(kind,enid,product_enid,chapter_id,order_num,seq,title,summary,publish_time,duration,has_video,is_read,is_free_try,audio_alias_id,updated_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(kind,enid) DO UPDATE SET
  product_enid=excluded.product_enid,
  chapter_id=excluded.chapter_id,
  order_num=excluded.order_num,
- seq=excluded.seq,
+ `+seqUpdate+`,
  title=excluded.title,
  summary=CASE WHEN excluded.summary<>'' THEN excluded.summary ELSE articles.summary END,
  publish_time=CASE WHEN excluded.publish_time<>0 THEN excluded.publish_time ELSE articles.publish_time END,
@@ -175,7 +190,7 @@ ON CONFLICT(kind,enid) DO UPDATE SET
  is_free_try=excluded.is_free_try,
  audio_alias_id=CASE WHEN excluded.audio_alias_id<>'' THEN excluded.audio_alias_id ELSE articles.audio_alias_id END,
  updated_at=excluded.updated_at`,
-			kind, a.Enid, productEnid, a.ChapterID, a.OrderNum, i, a.Title, a.Summary, a.PublishTime, a.Duration, b2i(a.HasVideo), b2i(a.IsRead), b2i(a.IsFreeTry), a.AudioAliasID, now)
+			kind, a.Enid, productEnid, a.ChapterID, a.OrderNum, seqVal, a.Title, a.Summary, a.PublishTime, a.Duration, b2i(a.HasVideo), b2i(a.IsRead), b2i(a.IsFreeTry), a.AudioAliasID, now)
 		if err != nil {
 			return err
 		}
@@ -406,8 +421,22 @@ func (d *DB) SaveLessonProgress(kind, enid string, position float64, duration in
 	if prodEnid != "" {
 		_, _ = tx.Exec(`UPDATE products SET last_studied_at=MAX(last_studied_at,?) WHERE enid=?`, now, prodEnid)
 		if kind == "course" {
-			if err := updateCourseProgress(tx, prodEnid, read == nil || *read); err != nil {
-				return err
+			if read != nil {
+				if err := updateCourseProgress(tx, prodEnid, *read); err != nil {
+					return err
+				}
+			} else {
+				// 仅听课进度心跳（未改变 is_read）时不降低已有云端/本地完课进度。
+				if _, err := tx.Exec(`WITH stats AS (
+        SELECT COUNT(*) AS n, COALESCE(SUM(is_read),0) AS learned
+        FROM articles WHERE product_enid=? AND seq>=0
+    )
+    UPDATE products SET progress=MAX(
+        progress,
+        (SELECT learned*100/MAX(n,publish_count,1) FROM stats)
+    ) WHERE enid=?`, prodEnid, prodEnid); err != nil {
+					return err
+				}
 			}
 		} else {
 			var total, readCnt int

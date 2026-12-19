@@ -416,8 +416,24 @@ func (s *Server) batchPrefetchProduct(run *batchPrefetchRun, item *BatchPrefetch
 	})
 
 	if incomplete {
-		pauseAll(incompleteCatalogMessage)
-		return false
+		shouldContinue := false
+		m.update(run, func() {
+			// 多课队列中单门课目录不完整仅跳过该课，不连坐卡死其余正常课程；单课队列保留暂停提示。
+			if len(m.items) > 1 {
+				item.Status = "skipped"
+				item.Error = incompleteCatalogMessage
+				m.currentEnid = ""
+				shouldContinue = true
+				return
+			}
+			item.Status = "paused"
+			item.Error = incompleteCatalogMessage
+			m.status = "paused"
+			m.errMsg = incompleteCatalogMessage
+			m.currentEnid = ""
+			m.run = nil
+		})
+		return shouldContinue
 	}
 	consecutiveForbidden := 0
 	skippedLessons := 0

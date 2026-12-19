@@ -283,14 +283,18 @@ func (s *Server) accountHandler(next http.HandlerFunc, changesAccount bool) http
 	}
 }
 
+func (s *Server) stopAllPrefetches() {
+	s.stopBatchPrefetch()
+	s.stopCoursePrefetch("*")
+	s.stopEbookPrefetch("*")
+}
+
 func (s *Server) updateLibraryAccount(w http.ResponseWriter) bool {
 	uid := s.activeUID()
 	if s.libraryUID == uid {
 		return true
 	}
-	s.stopBatchPrefetch()
-	s.stopCoursePrefetch("*")
-	s.stopEbookPrefetch("*")
+	s.stopAllPrefetches()
 	if err := s.db.ActivateLibrary(uid); err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "恢复当前账号书房失败")
 		return false
@@ -307,7 +311,7 @@ func (s *Server) buildMux() http.Handler {
 	mux.HandleFunc("GET /api/auth/me", s.accountHandler(s.handleAuthMe, false))
 	mux.HandleFunc("GET /api/auth/accounts", s.accountHandler(s.handleAuthAccounts, false))
 	mux.HandleFunc("POST /api/auth/qrcode", s.handleCreateQR)
-	mux.HandleFunc("GET /api/auth/qrcode/{id}", s.accountHandler(s.handlePollQR, true))
+	mux.HandleFunc("GET /api/auth/qrcode/{id}", s.handlePollQR)
 	mux.HandleFunc("POST /api/auth/cookie", s.accountHandler(s.handleLoginCookie, true))
 	mux.HandleFunc("POST /api/auth/switch", s.accountHandler(s.handleSwitchAccount, true))
 	mux.HandleFunc("POST /api/auth/logout", s.accountHandler(s.handleLogout, true))
@@ -618,10 +622,7 @@ func (s *Server) handlePollQR(w http.ResponseWriter, r *http.Request) {
 		writeOK(w, map[string]any{"status": "expired"})
 		return
 	}
-	st, user, err := entry.flow.Check()
-	if !s.updateLibraryAccount(w) {
-		return
-	}
+	st, rawCookie, err := entry.flow.Check()
 	if err != nil {
 		s.writeBackendErr(w, err)
 		return
@@ -631,6 +632,21 @@ func (s *Server) handlePollQR(w http.ResponseWriter, r *http.Request) {
 		s.qrMu.Lock()
 		delete(s.qrSessions, id)
 		s.qrMu.Unlock()
+		if s.backend == nil {
+			writeErr(w, http.StatusInternalServerError, "internal", "得到服务未就绪")
+			return
+		}
+		s.accountMu.Lock()
+		defer s.accountMu.Unlock()
+		s.stopAllPrefetches()
+		user, err := s.backend.LoginWithCookie(rawCookie)
+		if !s.updateLibraryAccount(w) {
+			return
+		}
+		if err != nil {
+			s.writeBackendErr(w, err)
+			return
+		}
 		resp := map[string]any{"status": "success"}
 		if user != nil {
 			resp["user"] = user
@@ -658,6 +674,7 @@ func (s *Server) handleLoginCookie(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "请提供有效的 Cookie 字符串")
 		return
 	}
+	s.stopAllPrefetches()
 	u, err := s.backend.LoginWithCookie(req.Cookie)
 	if !s.updateLibraryAccount(w) {
 		return
@@ -681,6 +698,7 @@ func (s *Server) handleSwitchAccount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "请指定要切换的账号 uidHazy")
 		return
 	}
+	s.stopAllPrefetches()
 	u, err := s.backend.SwitchAccount(strings.TrimSpace(req.UIDHazy))
 	if !s.updateLibraryAccount(w) {
 		return
@@ -701,6 +719,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		UIDHazy string `json:"uidHazy"`
 	}
 	_ = decodeJSON(r, &req)
+	s.stopAllPrefetches()
 	err := s.backend.Logout(strings.TrimSpace(req.UIDHazy))
 	if !s.updateLibraryAccount(w) {
 		return
@@ -1341,9 +1360,17 @@ func (s *Server) fetchAndSaveCourse(enid, kindHint string, cachedProd *db.Produc
 	if err := s.db.UpsertCourseProduct(bundle.Product); err != nil {
 		return nil, cachedCourseDetail{}, nil, errors.New("保存课程信息失败")
 	}
+	inLibrary := cachedProd != nil && cachedProd.InLibrary
+	if !inLibrary {
+		if existing, err := s.db.GetProduct(enid); err == nil {
+			inLibrary = existing.InLibrary
+		}
+	}
+	allTrial := len(bundle.Articles) > 0 && allTrialLessons(bundle.Articles)
+	isSingleLesson := len(bundle.Articles) == 1 && bundle.Product.PublishCount <= 1
+	incomplete := bundle.Product.PublishCount > len(bundle.Articles) || (inLibrary && allTrial && !isSingleLesson)
 	saveArticles := s.db.SyncCourseArticles
-	incomplete := bundle.Product.PublishCount > len(bundle.Articles) || (len(bundle.Articles) > 0 && allTrialLessons(bundle.Articles))
-	if incomplete {
+	if incomplete || allTrial {
 		saveArticles = s.db.MergeCourseArticles
 	}
 	if err := saveArticles(enid, bundle.Articles); err != nil {
@@ -2153,7 +2180,7 @@ func (s *Server) healTopProductStat(tp *db.TopProductStat) {
 				det.Comments = []EbookReview{}
 			}
 			if rawDet, mErr := json.Marshal(det); mErr == nil {
-				_ = s.db.PutEntityCache("ebook_detail", tp.Enid, string(rawDet), s.authStateInt())
+				_ = s.db.PutEntityCache("ebook_detail_v2", s.activeUID()+":"+tp.Enid, string(rawDet), s.authStateInt())
 			}
 			s.upsertEbookProductMeta(tp.Enid, det.Title, det.Author, det.Intro, det.Cover, len(det.Chapters))
 			if det.CanRead && len(det.Chapters) > 0 {

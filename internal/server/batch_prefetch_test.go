@@ -344,3 +344,42 @@ func TestPrefetchOfflineCatalogDoesNotReportDone(t *testing.T) {
 		t.Error("cached article lost")
 	}
 }
+
+func TestBatchPrefetchIncompleteDoesNotBlockNextCourse(t *testing.T) {
+	b := newAutoRefreshMockBackend()
+	s, err := New(Config{DataDir: t.TempDir(), Backend: b, DisableMCP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.SetBatchPrefetchIntervalForTest(time.Millisecond)
+	s.SetCoursePrefetchIntervalForTest(time.Millisecond)
+
+	seedLibraryCourse(t, s.db, "crs_partial", "course")
+	seedLibraryCourse(t, s.db, "crs_good", "course")
+
+	partialBundle := mkOngoingBundle("crs_partial", 1, false)
+	partialBundle.Product.PublishCount = 3
+	b.setCourse("crs_partial", partialBundle)
+
+	goodBundle := mkOngoingBundle("crs_good", 2, true)
+	b.setCourse("crs_good", goodBundle)
+
+	ts := httptest.NewServer(s)
+	defer ts.Close()
+
+	code, _, _ := apiCall(t, ts.URL, http.MethodPost, "/api/library/batch-prefetch", map[string]any{
+		"productEnids": []string{"crs_partial", "crs_good"},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("start batch prefetch: %d", code)
+	}
+	data := waitBatchStatus(t, ts.URL, "done", 3*time.Second)
+	items := batchItems(data)
+	if items["crs_partial"]["status"] != "skipped" || !strings.Contains(fmt.Sprint(items["crs_partial"]["error"]), "目录") {
+		t.Fatalf("crs_partial expected skipped with catalog message, got %+v", items["crs_partial"])
+	}
+	if items["crs_good"]["status"] != "done" || int(items["crs_good"]["cachedLessons"].(float64)) != 2 {
+		t.Fatalf("crs_good must finish caching without being blocked by crs_partial, got %+v", items["crs_good"])
+	}
+}

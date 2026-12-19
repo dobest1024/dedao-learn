@@ -1160,34 +1160,51 @@ export async function streamSSE(
     } catch {}
     throw new ApiError(code, msg, res.status);
   }
-  const reader = res.body!.getReader();
+  if (!res.body) {
+    signal?.throwIfAborted();
+    throw new ApiError("network", "AI 响应提前中断，请重试");
+  }
+  const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
   let full = "";
+  const processLine = (rawLine: string): boolean => {
+    const line = rawLine.replace(/\r$/, "");
+    if (!line.startsWith("data:")) return false;
+    const payload = line.slice(5).trim();
+    if (!payload) return false;
+    if (payload === "[DONE]") return true;
+    let ev: any;
+    try {
+      ev = JSON.parse(payload);
+    } catch {
+      throw new ApiError("upstream", "AI 响应格式异常，请重试");
+    }
+    if (ev.error) throw new ApiError("upstream", String(ev.error));
+    if (typeof ev.delta === "string" && ev.delta) {
+      full += ev.delta;
+      onDelta(ev.delta, full);
+    }
+    return Boolean(ev.done);
+  };
   for (;;) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) {
+      signal?.throwIfAborted();
+      buf += decoder.decode();
+      if (buf) {
+        for (const rawLine of buf.split("\n")) {
+          if (processLine(rawLine)) return full;
+        }
+      }
+      break;
+    }
     buf += decoder.decode(value, { stream: true });
     let idx: number;
     while ((idx = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, idx).replace(/\r$/, "");
+      const line = buf.slice(0, idx);
       buf = buf.slice(idx + 1);
-      if (!line.startsWith("data:")) continue;
-      const payload = line.slice(5).trim();
-      if (!payload) continue;
-      if (payload === "[DONE]") return full;
-      let ev: any;
-      try {
-        ev = JSON.parse(payload);
-      } catch {
-        throw new ApiError("upstream", "AI 响应格式异常，请重试");
-      }
-      if (ev.error) throw new ApiError("upstream", String(ev.error));
-      if (typeof ev.delta === "string" && ev.delta) {
-        full += ev.delta;
-        onDelta(ev.delta, full);
-      }
-      if (ev.done) return full;
+      if (processLine(line)) return full;
     }
   }
   signal?.throwIfAborted();
@@ -1233,47 +1250,73 @@ export async function streamBrainAsk(
     handlers.onError(msg);
     throw new ApiError(code, msg, res.status);
   }
-  const reader = res.body!.getReader();
+  if (!res.body) {
+    signal?.throwIfAborted();
+    const msg = "AI 响应提前中断，请重试";
+    handlers.onError(msg);
+    throw new ApiError("network", msg);
+  }
+  const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
   let full = "";
+  const processLine = (rawLine: string): boolean => {
+    const line = rawLine.replace(/\r$/, "");
+    if (!line.startsWith("data:")) return false;
+    const payload = line.slice(5).trim();
+    if (!payload) return false;
+    if (payload === "[DONE]") {
+      handlers.onDone();
+      return true;
+    }
+    let ev: any;
+    try {
+      ev = JSON.parse(payload);
+    } catch {
+      return false;
+    }
+    if (ev.error) {
+      handlers.onError(String(ev.error));
+      throw new ApiError("upstream", String(ev.error));
+    }
+    if (Array.isArray(ev.citations)) {
+      handlers.onCitations(ev.citations as AskLibraryCitation[]);
+    }
+    if (typeof ev.delta === "string" && ev.delta) {
+      full += ev.delta;
+      handlers.onDelta(ev.delta);
+    }
+    if (typeof ev.threadId === "string" && ev.threadId) handlers.onThreadId?.(ev.threadId);
+    if (ev.done) {
+      handlers.onDone();
+      return true;
+    }
+    return false;
+  };
   for (;;) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) {
+      signal?.throwIfAborted();
+      buf += decoder.decode();
+      if (buf) {
+        for (const rawLine of buf.split("\n")) {
+          if (processLine(rawLine)) return full;
+        }
+      }
+      break;
+    }
     buf += decoder.decode(value, { stream: true });
     let idx: number;
     while ((idx = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, idx).replace(/\r$/, "");
+      const line = buf.slice(0, idx);
       buf = buf.slice(idx + 1);
-      if (!line.startsWith("data:")) continue;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === "[DONE]") continue;
-      let ev: any;
-      try {
-        ev = JSON.parse(payload);
-      } catch {
-        continue;
-      }
-      if (ev.error) {
-        handlers.onError(String(ev.error));
-        throw new ApiError("upstream", String(ev.error));
-      }
-      if (Array.isArray(ev.citations)) {
-        handlers.onCitations(ev.citations as AskLibraryCitation[]);
-      }
-      if (typeof ev.delta === "string" && ev.delta) {
-        full += ev.delta;
-        handlers.onDelta(ev.delta);
-      }
-      if (typeof ev.threadId === "string" && ev.threadId) handlers.onThreadId?.(ev.threadId);
-      if (ev.done) {
-        handlers.onDone();
-        return full;
-      }
+      if (processLine(line)) return full;
     }
   }
-  handlers.onDone();
-  return full;
+  signal?.throwIfAborted();
+  const msg = "AI 响应提前中断，请重试";
+  handlers.onError(msg);
+  throw new ApiError("network", msg);
 }
 
 /** 解析一段 SSE 文本流（导出以便单测）：返回完整事件与剩余缓冲 */
@@ -1286,7 +1329,11 @@ export function parseSSEChunk(buffer: string): { events: LearnSSEEvent[]; rest: 
     buf = buf.slice(idx + 1);
     if (!line.startsWith("data:")) continue;
     const payload = line.slice(5).trim();
-    if (!payload || payload === "[DONE]") continue;
+    if (!payload) continue;
+    if (payload === "[DONE]") {
+      events.push({ done: true } as LearnSSEEvent);
+      continue;
+    }
     try {
       const ev = JSON.parse(payload);
       if (ev && typeof ev === "object") events.push(ev as LearnSSEEvent);
@@ -1335,25 +1382,41 @@ export async function streamLearnSSE(
     } catch {}
     throw new ApiError(code, msg, res.status);
   }
-  if (!res.body) return "";
+  if (!res.body) {
+    signal?.throwIfAborted();
+    throw new ApiError("network", "AI 响应提前中断，请重试");
+  }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
   let full = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    const parsed = parseSSEChunk(buf);
-    buf = parsed.rest;
-    for (const ev of parsed.events) {
+  const emitEvents = (events: LearnSSEEvent[]): boolean => {
+    for (const ev of events) {
       if (ev.error) throw new ApiError("upstream", String(ev.error));
       if (typeof ev.delta === "string" && ev.delta) full += ev.delta;
       onEvent(ev, full);
-      if (ev.done) return full;
+      if (ev.done) return true;
     }
+    return false;
+  };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      signal?.throwIfAborted();
+      buf += decoder.decode();
+      if (buf) {
+        const parsed = parseSSEChunk(`${buf}\n`);
+        if (emitEvents(parsed.events)) return full;
+      }
+      break;
+    }
+    buf += decoder.decode(value, { stream: true });
+    const parsed = parseSSEChunk(buf);
+    buf = parsed.rest;
+    if (emitEvents(parsed.events)) return full;
   }
-  return full;
+  signal?.throwIfAborted();
+  throw new ApiError("network", "AI 响应提前中断，请重试");
 }
 
 // ───────────────────────── API ─────────────────────────

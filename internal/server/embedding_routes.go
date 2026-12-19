@@ -64,6 +64,7 @@ func (b *learnBackground) Close() {
 // startLearnBackground 启动后台轻量任务：延迟 1.5s 后幂等回填电子书章节纯文本索引（不阻塞启动）。
 func (s *Server) startLearnBackground() {
 	brain.RegisterEmbedder(s.db, &serverEmbedder{s: s})
+	brain.RegisterActiveUIDProvider(s.db, s.activeUID)
 	b := s.learnBG
 	b.wg.Add(1)
 	go func() {
@@ -84,6 +85,7 @@ func (s *Server) stopLearnBackground() {
 		s.learnBG.Close()
 	}
 	brain.RegisterEmbedder(s.db, nil)
+	brain.RegisterActiveUIDProvider(s.db, nil)
 }
 
 // runEbookBackfill 同步执行一次电子书章节纯文本回填（幂等，已入脑章节跳过）。

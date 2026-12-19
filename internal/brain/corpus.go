@@ -380,7 +380,7 @@ func loadCorpus(d *db.DB, opts corpusOptions) []corpusDoc {
 			})
 		}
 	}
-	if notes, err := d.ListCachedEbookNotes(800); err == nil {
+	if notes, err := d.ListCachedEbookNotes(getActiveUID(d), 800); err == nil {
 		for i, n := range notes {
 			b.add(corpusDoc{
 				id:           fmt.Sprintf("ebook_note:%s:%d", n.Enid, i),
@@ -427,9 +427,33 @@ var (
 	embedderMu sync.RWMutex
 	embedders  = map[*db.DB]Embedder{}
 
+	activeUIDMu sync.RWMutex
+	activeUIDs  = map[*db.DB]func() string{}
+
 	vecCacheMu sync.Mutex
 	vecCaches  = map[*db.DB]*vecCache{}
 )
+
+// RegisterActiveUIDProvider 为某个数据库实例注册当前账号 UID 读取器（nil 表示注销；未注册或返回空字符串时不可见账号云端书摘）。
+func RegisterActiveUIDProvider(d *db.DB, fn func() string) {
+	activeUIDMu.Lock()
+	defer activeUIDMu.Unlock()
+	if fn == nil {
+		delete(activeUIDs, d)
+	} else {
+		activeUIDs[d] = fn
+	}
+}
+
+func getActiveUID(d *db.DB) string {
+	activeUIDMu.RLock()
+	fn := activeUIDs[d]
+	activeUIDMu.RUnlock()
+	if fn == nil {
+		return ""
+	}
+	return strings.TrimSpace(fn())
+}
 
 type vecCache struct {
 	model      string

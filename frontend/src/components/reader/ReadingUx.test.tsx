@@ -339,4 +339,102 @@ describe("阅读页可读性：版心自适应 / 专注模式 / 返回目标 / �
     expect(usePlayerStore.getState().lesson?.enid).toBe("l3");
     expect(host.querySelector('[data-testid="mini-player-other-tag"]')).toBeNull();
   });
+
+  it("silences auto-read failure toasts, ignores playerCurrentTime ticks, and surfaces manual mark-read errors with rollback", async () => {
+    const origIO = globalThis.IntersectionObserver;
+    let observerCount = 0;
+    let triggerIntersect: ((isIntersecting: boolean) => void) | null = null;
+
+    class MockIntersectionObserver {
+      cb: IntersectionObserverCallback;
+      constructor(cb: IntersectionObserverCallback) {
+        observerCount += 1;
+        this.cb = cb;
+        triggerIntersect = (isIntersecting: boolean) => {
+          this.cb(
+            [{ isIntersecting } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver,
+          );
+        };
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+
+    (globalThis as Record<string, unknown>).IntersectionObserver = MockIntersectionObserver;
+    try {
+      useAppStore.setState({
+        route: { view: "lesson", kind: "course", enid: "l3", productEnid: "c_econ", fromCatalog: false },
+        toasts: [],
+      });
+      usePlayerStore.getState().loadLesson(mkTrack("l3", 0), { autoPlay: false });
+      vi.spyOn(api, "lesson").mockResolvedValue(mkLessonDetail("l3", 0));
+      vi.spyOn(api, "highlights").mockResolvedValue({ list: [], total: 0 });
+      const saveSpy = vi
+        .spyOn(api, "saveProgress")
+        .mockRejectedValueOnce(new Error("silent-fail"))
+        .mockRejectedValueOnce(new Error("manual-fail"))
+        .mockResolvedValueOnce({ ok: true } as unknown as Awaited<ReturnType<typeof api.saveProgress>>);
+
+      await act(async () => {
+        root.render(<LessonView kind="course" enid="l3" hasOutlinePane courseInLibrary courseCategory="bauhinia" />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const scrollEl = host.querySelector(".dd-lesson-scroll") as HTMLElement;
+      expect(scrollEl).toBeTruthy();
+      Object.defineProperty(scrollEl, "scrollTop", { value: 120, configurable: true });
+      expect(observerCount).toBe(1);
+
+      // 1) Silent auto-read fails -> no error toast
+      await act(async () => {
+        triggerIntersect?.(true);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      expect(useAppStore.getState().toasts).toHaveLength(0);
+
+      // 2) Advancing player currentTime must NOT recreate IntersectionObserver or re-fire saveProgress
+      await act(async () => {
+        usePlayerStore.setState({ currentTime: 10 });
+      });
+      await act(async () => {
+        usePlayerStore.setState({ currentTime: 25 });
+      });
+      await act(async () => {
+        usePlayerStore.setState({ currentTime: 42.8 });
+      });
+      expect(observerCount).toBe(1);
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+
+      // 3) Manual click fails -> emits error toast and keeps button unmarked (rollback)
+      const readBtn = host.querySelector<HTMLButtonElement>(".dd-read-pill")!;
+      expect(readBtn.textContent).toContain("标记为已读");
+      await act(async () => {
+        readBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(saveSpy).toHaveBeenCalledTimes(2);
+      expect(
+        useAppStore.getState().toasts.some((t) => t.kind === "error" && t.message === "学完状态保存失败，请重试"),
+      ).toBe(true);
+      expect(readBtn.textContent).toContain("标记为已读");
+
+      // 4) Manual retry succeeds with live currentTime (42) from player store
+      await act(async () => {
+        readBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(saveSpy).toHaveBeenCalledTimes(3);
+      expect(saveSpy.mock.calls[2][2]).toMatchObject({ position: 42, read: true });
+      expect(readBtn.textContent).toContain("已读");
+    } finally {
+      (globalThis as Record<string, unknown>).IntersectionObserver = origIO;
+    }
+  });
 });

@@ -46,8 +46,8 @@ type AccountInfo struct {
 type QRFlow interface {
 	Image() string
 	ExpiresAt() int64
-	// Check 返回 status: 0=waiting, 1=success, 2=expired；status==1 时自动完成落盘并返回 UserInfo。
-	Check() (status int, user *UserInfo, err error)
+	// Check 返回 status: 0=waiting, 1=success, 2=expired；status==1 时返回扫码换取到的 Cookie，由服务端在账号写锁下完成登录落盘。
+	Check() (status int, cookie string, err error)
 }
 
 // CategoryCount 书房分类计数。

@@ -2,7 +2,13 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Product } from "../../api/client";
+import {
+  ApiError,
+  streamBrainAsk,
+  streamLearnSSE,
+  streamSSE,
+  type Product,
+} from "../../api/client";
 import {
   parseSSEChunk,
   type MentalModel,
@@ -85,6 +91,63 @@ describe("learnApi.parseSSEChunk", () => {
     expect(events[0].citations?.[0].lessonEnid).toBe("l");
     expect(events[1].delta).toBe("你好");
     expect(rest).toBe('data: {"thr');
+  });
+
+  it("flushes trailing done/[DONE] frames without final newline and rejects premature EOF across all SSE streams", async () => {
+    const sseResp = (body: string) =>
+      new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      // 1) streamSSE: trailing {"done":true} without newline succeeds; premature EOF throws network ApiError
+      fetchSpy
+        .mockResolvedValueOnce(sseResp('data: {"delta":"第一段"}\ndata: {"done":true}'))
+        .mockResolvedValueOnce(sseResp('data: {"delta":"半截"}'));
+      const sseRes = await streamSSE("/api/ai/chat", {}, () => {});
+      expect(sseRes).toBe("第一段");
+      await expect(streamSSE("/api/ai/chat", {}, () => {})).rejects.toMatchObject({
+        code: "network",
+        message: "AI 响应提前中断，请重试",
+      });
+
+      // 2) streamBrainAsk: trailing [DONE] without newline succeeds & calls onDone; premature EOF calls onError & throws
+      fetchSpy
+        .mockResolvedValueOnce(sseResp('data: {"delta":"书房答案"}\ndata: [DONE]'))
+        .mockResolvedValueOnce(sseResp('data: {"delta":"断流答案"}\n\n'));
+      const onDoneOk = vi.fn();
+      const onErrorOk = vi.fn();
+      const brainRes = await streamBrainAsk(
+        { question: "q" },
+        { onCitations: vi.fn(), onDelta: vi.fn(), onDone: onDoneOk, onError: onErrorOk },
+      );
+      expect(brainRes).toBe("书房答案");
+      expect(onDoneOk).toHaveBeenCalledTimes(1);
+      expect(onErrorOk).not.toHaveBeenCalled();
+
+      const onDoneFail = vi.fn();
+      const onErrorFail = vi.fn();
+      await expect(
+        streamBrainAsk(
+          { question: "q" },
+          { onCitations: vi.fn(), onDelta: vi.fn(), onDone: onDoneFail, onError: onErrorFail },
+        ),
+      ).rejects.toMatchObject({
+        code: "network",
+        message: "AI 响应提前中断，请重试",
+      });
+      expect(onDoneFail).not.toHaveBeenCalled();
+      expect(onErrorFail).toHaveBeenCalledWith("AI 响应提前中断，请重试");
+
+      // 3) streamLearnSSE: trailing {"done":true} without newline succeeds; premature EOF throws network ApiError
+      fetchSpy
+        .mockResolvedValueOnce(sseResp('data: {"delta":"专题结论"}\ndata: {"done":true}'))
+        .mockResolvedValueOnce(sseResp('data: {"delta":"半截结论"}\n\n'));
+      const learnRes = await streamLearnSSE("/api/topics/t1/ask", {}, () => {});
+      expect(learnRes).toBe("专题结论");
+      await expect(streamLearnSSE("/api/topics/t1/ask", {}, () => {})).rejects.toBeInstanceOf(ApiError);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
 

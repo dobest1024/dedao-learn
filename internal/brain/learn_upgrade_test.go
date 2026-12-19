@@ -42,12 +42,14 @@ func TestTwoStageRetrievalBeyondLegacyCap(t *testing.T) {
 
 func TestEbookChaptersAreFirstClass(t *testing.T) {
 	d := seedBrainTestDB(t)
+	RegisterActiveUIDProvider(d, func() string { return "u1" })
+	defer RegisterActiveUIDProvider(d, nil)
 	_ = d.UpsertProduct(db.Product{Enid: "eb1", Category: "ebook", Kind: "ebook", Title: "复利的秘密", Author: "作者丙"})
 	chunk, _ := json.Marshal(map[string]any{"pages": []map[string]any{{"svg": `<svg><text y="10">长期主义与复利效应：每天进步一点点，正反馈循环终将带来指数级回报。</text></svg>`}}})
 	if err := d.PutEbookChunk("eb1", "c1", 0, "L", string(chunk)); err != nil {
 		t.Fatal(err)
 	}
-	_ = d.PutEntityCache("ebook_notes", "eb1", `[{"text":"复利需要时间的朋友","note":"想到定投","chapterTitle":"第一章","createTime":1}]`, 1)
+	_ = d.PutEntityCache("ebook_notes_v2", "u1:eb1", `[{"text":"复利需要时间的朋友","note":"想到定投","chapterTitle":"第一章","createTime":1}]`, 1)
 
 	hits, _ := SearchLibrary(d, "复利效应 指数级回报 时间的朋友", 20)
 	var sawChapter, sawNote bool
@@ -149,5 +151,51 @@ func TestHybridEmbeddingRRFFusionAndFallback(t *testing.T) {
 	fb, err := SearchLibrary(d, query, 20)
 	if err != nil || len(fb) == 0 {
 		t.Fatalf("embedder failure must fall back silently: err=%v len=%d", err, len(fb))
+	}
+}
+
+func TestEbookNotesAccountIsolationInBrain(t *testing.T) {
+	d := seedBrainTestDB(t)
+	activeUID := "uid_a"
+	RegisterActiveUIDProvider(d, func() string { return activeUID })
+	defer RegisterActiveUIDProvider(d, nil)
+
+	_ = d.UpsertProduct(db.Product{Enid: "eb_a", Category: "ebook", Kind: "ebook", Title: "账号A的书", Author: "作者A"})
+	_ = d.PutEntityCache("ebook_notes_v2", "uid_a:eb_a", `[{"text":"火星殖民与星际迁徙计划","note":"账号A私密书摘","chapterTitle":"第三章","createTime":10}]`, 1)
+	_ = d.PutEntityCache("ebook_notes", "eb_legacy", `[{"text":"火星殖民遗留旧缓存","note":"旧命名空间不得泄漏","chapterTitle":"旧章","createTime":10}]`, 1)
+
+	hitsA, err := SearchLibrary(d, "火星殖民 星际迁徙", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawA, sawLegacy := false, false
+	for _, h := range hitsA {
+		if h.Kind == "ebook_note" && h.ProductEnid == "eb_a" {
+			sawA = true
+		}
+		if h.Kind == "ebook_note" && h.ProductEnid == "eb_legacy" {
+			sawLegacy = true
+		}
+	}
+	if !sawA || sawLegacy {
+		t.Fatalf("expected only uid_a note, sawA=%v sawLegacy=%v hits=%+v", sawA, sawLegacy, hitsA)
+	}
+
+	// 切换到账号 B：不可见账号 A 云笔记
+	activeUID = "uid_b"
+	hitsB, _ := SearchLibrary(d, "火星殖民 星际迁徙", 20)
+	for _, h := range hitsB {
+		if h.Kind == "ebook_note" {
+			t.Fatalf("uid_b must not see uid_a ebook notes: %+v", h)
+		}
+	}
+
+	// 退出登录（uid=""）：不可见任何账号云笔记
+	activeUID = ""
+	hitsAnon, _ := SearchLibrary(d, "火星殖民 星际迁徙", 20)
+	for _, h := range hitsAnon {
+		if h.Kind == "ebook_note" {
+			t.Fatalf("logged-out state must not see any ebook notes: %+v", h)
+		}
 	}
 }

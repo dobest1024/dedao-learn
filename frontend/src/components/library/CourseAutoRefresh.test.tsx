@@ -202,4 +202,81 @@ describe("CourseOutlinePane auto-refresh toast and lesson display", () => {
 
     expect(useAppStore.getState().toasts).toHaveLength(0);
   });
+
+  it("does not clear the new course's prefetchBusy when a stale course prefetch finishes", async () => {
+    const a = mkAutoRefreshedCourseDetail(0, false);
+    const b = mkAutoRefreshedCourseDetail(0, false);
+    b.product.enid = "crs_next";
+
+    vi.spyOn(api, "course").mockImplementation(async (enid) => (enid === "crs_next" ? b : a));
+    vi.spyOn(api, "coursePrefetchStatus").mockImplementation(async (enid) => ({
+      enid,
+      status: "idle",
+      cachedLessons: 1,
+      totalLessons: 2,
+      doneLessonEnids: ["l1"],
+    }));
+
+    let resolveA!: (v: Awaited<ReturnType<typeof api.startCoursePrefetch>>) => void;
+    let resolveB!: (v: Awaited<ReturnType<typeof api.startCoursePrefetch>>) => void;
+    vi.spyOn(api, "startCoursePrefetch")
+      .mockImplementationOnce(() => new Promise((r) => { resolveA = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveB = r; }));
+
+    await act(async () => {
+      root.render(<CourseOutlinePane courseEnid="crs_serial" width={280} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Trigger prefetch on course A (in-flight)
+    const btnA = host.querySelector<HTMLButtonElement>('[data-testid="course-prefetch-btn"]')!;
+    await act(async () => {
+      btnA.click();
+    });
+    expect(btnA.disabled).toBe(true);
+
+    // Switch to course B and start prefetch on course B (in-flight)
+    await act(async () => {
+      root.render(<CourseOutlinePane courseEnid="crs_next" width={280} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const btnB = host.querySelector<HTMLButtonElement>('[data-testid="course-prefetch-btn"]')!;
+    expect(btnB.disabled).toBe(false);
+    await act(async () => {
+      btnB.click();
+    });
+    expect(btnB.disabled).toBe(true);
+
+    // Course A's stale prefetch resolves -> must NOT unlock course B's prefetchBusy
+    await act(async () => {
+      resolveA({
+        enid: "crs_serial",
+        status: "running",
+        cachedLessons: 1,
+        totalLessons: 2,
+        doneLessonEnids: ["l1"],
+      });
+      await Promise.resolve();
+    });
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="course-prefetch-btn"]')!.disabled).toBe(true);
+
+    // Course B's own prefetch resolves -> now unlocks properly
+    await act(async () => {
+      resolveB({
+        enid: "crs_next",
+        status: "running",
+        cachedLessons: 1,
+        totalLessons: 2,
+        doneLessonEnids: ["l1"],
+      });
+      await Promise.resolve();
+    });
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="course-prefetch-btn"]')!.disabled).toBe(false);
+  });
 });

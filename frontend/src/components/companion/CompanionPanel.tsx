@@ -1177,8 +1177,6 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     }
   };
 
-  if (!companionOpen) return null;
-
   // ── 1. 生成视觉图解 ──
   const handleGenerateVisualDiagram = async (
     overridePrompt?: string,
@@ -1237,13 +1235,17 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
         imageArtifact: resolvedArt,
       };
       setMediaHistory(prev => [botTurn, ...prev.filter(t => t.imageArtifact?.id !== res.id)]);
-      if (conversation !== conversationEpoch.current) return;
+      const sameConversation = conversation === conversationEpoch.current;
+      toast(
+        sameConversation ? "视觉图解已生成" : "视觉图解已生成，可在「图解与视频」查看",
+        "success",
+      );
+      if (!sameConversation) return;
       setTurns((cur) => {
         const next = [...cur, botTurn];
         if (contextKey) chatCache.set(contextKey, next);
         return next;
       });
-      toast("视觉图解已生成", "success");
       scrollChatBottom();
     } catch (e) {
       const msg = (e as Error).message || "生图失败，请检查生图配置";
@@ -1305,14 +1307,18 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
             videoArtifact: job,
           };
           setMediaHistory(prev => [turn, ...prev.filter(t => t.videoArtifact?.id !== job.id)]);
-          if (conversation !== conversationEpoch.current) return;
+          const sameConversation = conversation === conversationEpoch.current;
+          toast(
+            sameConversation ? turn.content : "视频讲解已生成，可在「图解与视频」查看",
+            "success",
+          );
+          if (!sameConversation) return;
           setTurns(cur => {
             const next = [...cur, turn];
             chatCache.set(pollContextKey, next);
             return next;
           });
           scrollChatBottom();
-          toast(turn.content, "success");
         } else if (job.status === "cancelled") {
           stopVideoPoll();
           setRunningVideoJob(null);
@@ -1472,6 +1478,8 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     if (onClose) onClose();
     else setCompanionOpen(false);
   };
+
+  if (!companionOpen) return null;
 
   return (
     <>

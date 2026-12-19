@@ -201,13 +201,9 @@ ON CONFLICT(enid,chapter_id) DO UPDATE SET chapter_title=excluded.chapter_title,
 	return tx.Commit()
 }
 
-// lookupEbookChapterTitle 从 entity_cache 的 ebook_info / ebook_detail 目录中查章节标题。
+// lookupEbookChapterTitle 从 entity_cache 的 ebook_info / ebook_detail / ebook_detail_v2 目录中查章节标题。
 func (d *DB) lookupEbookChapterTitle(enid, chapterID string) string {
-	for _, ns := range []string{"ebook_info", "ebook_detail"} {
-		var payload string
-		if err := d.sql.QueryRow(`SELECT payload FROM entity_cache WHERE namespace=? AND cache_key=?`, ns, enid).Scan(&payload); err != nil {
-			continue
-		}
+	extract := func(payload string) string {
 		var parsed struct {
 			Chapters []struct {
 				ChapterID string `json:"chapterId"`
@@ -215,11 +211,34 @@ func (d *DB) lookupEbookChapterTitle(enid, chapterID string) string {
 			} `json:"chapters"`
 		}
 		if json.Unmarshal([]byte(payload), &parsed) != nil {
-			continue
+			return ""
 		}
 		for _, c := range parsed.Chapters {
 			if c.ChapterID == chapterID && strings.TrimSpace(c.Title) != "" {
 				return strings.TrimSpace(c.Title)
+			}
+		}
+		return ""
+	}
+	for _, ns := range []string{"ebook_info", "ebook_detail"} {
+		var payload string
+		if err := d.sql.QueryRow(`SELECT payload FROM entity_cache WHERE namespace=? AND cache_key=?`, ns, enid).Scan(&payload); err != nil {
+			continue
+		}
+		if title := extract(payload); title != "" {
+			return title
+		}
+	}
+	suffix := ":" + enid
+	rows, err := d.sql.Query(`SELECT payload FROM entity_cache WHERE namespace='ebook_detail_v2' AND length(cache_key)>=length(?) AND substr(cache_key, -length(?))=? ORDER BY updated_at DESC LIMIT 5`, suffix, suffix, suffix)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var payload string
+			if rows.Scan(&payload) == nil {
+				if title := extract(payload); title != "" {
+					return title
+				}
 			}
 		}
 	}
@@ -320,7 +339,7 @@ ORDER BY k.enid, k.chapter_id, n DESC`)
 	return built, nil
 }
 
-// EbookNoteDoc 已缓存的电子书云端书摘（entity_cache "ebook_notes"）。
+// EbookNoteDoc 已缓存的电子书云端书摘（entity_cache "ebook_notes_v2"）。
 type EbookNoteDoc struct {
 	Enid         string
 	BookTitle    string
@@ -331,14 +350,20 @@ type EbookNoteDoc struct {
 	CreateTime   int64
 }
 
-// ListCachedEbookNotes 读取全部已缓存的电子书书摘（只读，不触网）。
-func (d *DB) ListCachedEbookNotes(limit int) ([]EbookNoteDoc, error) {
+// ListCachedEbookNotes 读取指定账号已缓存的电子书书摘（只读，不触网；uid 为空时不可见任何账号云笔记）。
+func (d *DB) ListCachedEbookNotes(uid string, limit int) ([]EbookNoteDoc, error) {
+	uid = strings.TrimSpace(uid)
+	if uid == "" {
+		return nil, nil
+	}
 	if limit <= 0 || limit > 5000 {
 		limit = 800
 	}
-	rows, err := d.sql.Query(`SELECT e.cache_key, e.payload, COALESCE(p.title,''), COALESCE(p.author,'')
-FROM entity_cache e LEFT JOIN products p ON p.enid=e.cache_key
-WHERE e.namespace='ebook_notes' ORDER BY e.updated_at DESC LIMIT 400`)
+	prefix := uid + ":"
+	upper := uid + ";"
+	rows, err := d.sql.Query(`SELECT substr(e.cache_key, length(?)+1), e.payload, COALESCE(p.title,''), COALESCE(p.author,'')
+FROM entity_cache e LEFT JOIN products p ON p.enid=substr(e.cache_key, length(?)+1)
+WHERE e.namespace='ebook_notes_v2' AND e.cache_key>=? AND e.cache_key<? ORDER BY e.updated_at DESC LIMIT 400`, prefix, prefix, prefix, upper)
 	if err != nil {
 		return nil, err
 	}
@@ -348,6 +373,9 @@ WHERE e.namespace='ebook_notes' ORDER BY e.updated_at DESC LIMIT 400`)
 		var enid, payload, title, author string
 		if err := rows.Scan(&enid, &payload, &title, &author); err != nil {
 			return nil, err
+		}
+		if strings.TrimSpace(enid) == "" {
+			continue
 		}
 		var notes []struct {
 			Text         string `json:"text"`

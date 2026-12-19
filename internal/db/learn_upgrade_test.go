@@ -2,6 +2,7 @@ package db
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -302,5 +303,150 @@ func TestScopeBeforeSearchLimit(t *testing.T) {
 		if err != nil || len(hits) != 1 || hits[0].ProductEnid != "inside" {
 			t.Fatalf("hits=%v err=%v", hits, err)
 		}
+	}
+}
+
+func TestEbookDetailV2LookupAndNotesV2AccountScope(t *testing.T) {
+	d := openLearnTestDB(t)
+	_ = d.UpsertProduct(Product{Enid: "eb_v2", Category: "ebook", Kind: "ebook", Title: "原则", Author: "达利欧"})
+	_ = d.PutEntityCache("ebook_detail_v2", "u_a:eb_v2", `{"title":"原则","chapters":[{"chapterId":"ch_v2","title":"V2 章节标题","index":0}]}`, 1)
+	if err := d.PutEbookChunk("eb_v2", "ch_v2", 0, "L1", chunkJSON(t, `<svg><text y="10">正文测试</text></svg>`)); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := d.GetEbookChapterText("eb_v2", "ch_v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.ChapterTitle != "V2 章节标题" {
+		t.Fatalf("lookupEbookChapterTitle should hit ebook_detail_v2, got %q", ch.ChapterTitle)
+	}
+
+	// 验证 ebook_notes_v2 账号隔离（含下划线 UID 不误匹配 LIKE 通配符）且旧 ebook_notes 不泄漏
+	_ = d.PutEntityCache("ebook_notes_v2", "u_a:eb_v2", `[{"text":"A 的书摘","note":"A 批注","chapterTitle":"第一章","createTime":1}]`, 1)
+	_ = d.PutEntityCache("ebook_notes_v2", "uXa:eb_v2", `[{"text":"uXa 的书摘","note":"不得被 u_a 匹配","chapterTitle":"第二章","createTime":2}]`, 1)
+	_ = d.PutEntityCache("ebook_notes", "eb_v2", `[{"text":"旧命名空间书摘","note":"不得泄漏","chapterTitle":"旧章","createTime":3}]`, 1)
+
+	if anon, err := d.ListCachedEbookNotes("", 50); err != nil || len(anon) != 0 {
+		t.Fatalf("empty uid must return no notes, got %+v err=%v", anon, err)
+	}
+	notesA, err := d.ListCachedEbookNotes("u_a", 50)
+	if err != nil || len(notesA) != 1 || notesA[0].Enid != "eb_v2" || notesA[0].BookTitle != "原则" || notesA[0].Text != "A 的书摘" {
+		t.Fatalf("unexpected u_a notes: %+v err=%v", notesA, err)
+	}
+	if notesB, err := d.ListCachedEbookNotes("u_b", 50); err != nil || len(notesB) != 0 {
+		t.Fatalf("u_b must see 0 notes, got %+v err=%v", notesB, err)
+	}
+}
+
+func TestCourseProgressHeartbeatAndSerializedSyncPreserveRemote(t *testing.T) {
+	d := openLearnTestDB(t)
+	// 场景 1：云端 80% 进度课程在本地仅加载 1 讲，听课进度心跳（read=nil）不能把 80% 清零
+	if err := d.SyncAccountProducts("u1", "bauhinia", []Product{{
+		Enid:         "crs_cloud80",
+		Category:     "bauhinia",
+		Kind:         "course",
+		Title:        "云端已学80%的课",
+		TotalCount:   10,
+		PublishCount: 10,
+		Progress:     80,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SaveLessonContent(ArticleRow{Kind: "course", Enid: "crs_cloud80_l1", ProductEnid: "crs_cloud80", Title: "第1讲"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SaveLessonProgress("course", "crs_cloud80_l1", 120.0, 600, nil); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := d.GetProduct("crs_cloud80"); err != nil || p.Progress != 80 {
+		t.Fatalf("heartbeat read=nil must preserve 80%% progress, got %d err=%v", p.Progress, err)
+	}
+
+	// 场景 2：手机端学到 80% 的连载课新增 1 讲（10 -> 11），桌面本地 is_read=0，同步后保留 80% 不归零
+	if err := d.SyncAccountProducts("u1", "bauhinia", []Product{{
+		Enid:         "crs_serial80",
+		Category:     "bauhinia",
+		Kind:         "course",
+		Title:        "手机端80%连载课",
+		TotalCount:   20,
+		PublishCount: 10,
+		Progress:     80,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	rows := make([]ArticleRow, 10)
+	for i := range rows {
+		rows[i] = ArticleRow{Kind: "course", Enid: fmt.Sprintf("crs_serial80_l%d", i+1), ProductEnid: "crs_serial80", OrderNum: i + 1, Title: fmt.Sprintf("第%d讲", i+1)}
+	}
+	if err := d.SyncCourseArticles("crs_serial80", rows); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetCourseJSON("crs_serial80", `{"intro":"cached"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SyncAccountProducts("u1", "bauhinia", []Product{{
+		Enid:         "crs_serial80",
+		Category:     "bauhinia",
+		Kind:         "course",
+		Title:        "手机端80%连载课",
+		TotalCount:   20,
+		PublishCount: 11,
+		Progress:     80,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := d.GetProduct("crs_serial80"); err != nil || p.Progress != 80 {
+		t.Fatalf("serialized sync with remote 80%% must preserve 80%%, got %d err=%v", p.Progress, err)
+	}
+}
+
+func TestMergeCourseArticlesPreservesExistingSeqOrder(t *testing.T) {
+	d := openLearnTestDB(t)
+	_ = d.UpsertCourseProduct(Product{Enid: "crs10", Kind: "course", PublishCount: 10})
+	full := make([]ArticleRow, 10)
+	for i := 0; i < 10; i++ {
+		full[i] = ArticleRow{
+			Kind:        "course",
+			Enid:        fmt.Sprintf("l%d", i+1),
+			ProductEnid: "crs10",
+			OrderNum:    i + 1,
+			Title:       fmt.Sprintf("第 %d 讲", i+1),
+		}
+	}
+	if err := d.SyncCourseArticles("crs10", full); err != nil {
+		t.Fatal(err)
+	}
+
+	// 合并部分试读讲（l5, l8）及一讲新增（l11）：不得打乱原有 10 讲的 seq 顺序与上下讲导航
+	partial := []ArticleRow{
+		{Kind: "course", Enid: "l5", ProductEnid: "crs10", OrderNum: 5, Title: "第 5 讲（试读）", IsFreeTry: true},
+		{Kind: "course", Enid: "l8", ProductEnid: "crs10", OrderNum: 8, Title: "第 8 讲（试读）", IsFreeTry: true},
+		{Kind: "course", Enid: "l11", ProductEnid: "crs10", OrderNum: 11, Title: "第 11 讲（新试读）", IsFreeTry: true},
+	}
+	if err := d.MergeCourseArticles("crs10", partial); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := d.ListProductArticles("crs10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 11 {
+		t.Fatalf("expected 11 articles, got %d", len(got))
+	}
+	for i := 0; i < 10; i++ {
+		wantID := fmt.Sprintf("l%d", i+1)
+		if got[i].Enid != wantID || got[i].Seq != i {
+			t.Fatalf("pos %d: got enid=%s seq=%d, want enid=%s seq=%d", i, got[i].Enid, got[i].Seq, wantID, i)
+		}
+	}
+	if got[10].Enid != "l11" || got[10].Seq < 10 {
+		t.Fatalf("new article l11 should append after existing max seq, got %+v", got[10])
+	}
+	if prev, next := d.Neighbors("course", "l5"); prev != "l4" || next != "l6" {
+		t.Fatalf("l5 neighbors broken: prev=%q next=%q", prev, next)
+	}
+	if prev, next := d.Neighbors("course", "l1"); prev != "" || next != "l2" {
+		t.Fatalf("l1 neighbors broken: prev=%q next=%q", prev, next)
 	}
 }

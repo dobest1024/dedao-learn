@@ -241,6 +241,7 @@ export function CourseOutlinePane({
   const handleToggleCoursePrefetch = async () => {
     if (!courseEnid || prefetchBusy || isAllCourseCached) return;
     const seq = requestSeq.current;
+    let shouldReload = false;
     setPrefetchBusy(true);
     try {
       if (isCoursePrefetchRunning) {
@@ -261,13 +262,14 @@ export function CourseOutlinePane({
         const st = await api.startCoursePrefetch(courseEnid);
         if (seq !== requestSeq.current) return;
         setPrefetchStatus(st);
-        if (st.totalLessons !== totalLessons || prefetchStatus?.catalogStale) void load(false);
+        if (st.totalLessons !== totalLessons || prefetchStatus?.catalogStale) shouldReload = true;
       }
     } catch (e) {
       if (seq === requestSeq.current) toast((e as Error).message || "课程文稿缓存失败", "error");
     } finally {
-      setPrefetchBusy(false);
+      if (seq === requestSeq.current) setPrefetchBusy(false);
     }
+    if (shouldReload) void load(false);
   };
 
   const backTarget = resolveContentBackTarget({

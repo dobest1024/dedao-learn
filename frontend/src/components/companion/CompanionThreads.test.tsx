@@ -469,4 +469,119 @@ describe("CompanionPanel AI threads persistence & ebook connections", () => {
       limit: 20,
     });
   });
+
+  it("toggles companionOpen repeatedly without violating Rules of Hooks", async () => {
+    useAppStore.setState({ companionOpen: false, toasts: [] });
+    useReaderBridge.setState({ detail: makeLessonDetail("hooks-toggle-1"), highlights: [] });
+    vi.spyOn(api, "aiThreads").mockResolvedValue({ threads: [] });
+
+    await act(async () => {
+      root.render(<CompanionPanel />);
+    });
+    expect(container.querySelector('[data-testid="companion-panel"]')).toBeNull();
+
+    await act(async () => {
+      useAppStore.getState().setCompanionOpen(true);
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="companion-panel"]')).toBeTruthy();
+
+    await act(async () => {
+      useAppStore.getState().setCompanionOpen(false);
+    });
+    expect(container.querySelector('[data-testid="companion-panel"]')).toBeNull();
+
+    await act(async () => {
+      useAppStore.getState().setCompanionOpen(true);
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="companion-panel"]')).toBeTruthy();
+  });
+
+  it("toasts completion for resumed background video jobs and cross-conversation diagrams", async () => {
+    vi.useFakeTimers();
+    try {
+      useAppStore.setState({ companionOpen: true, companionTab: "ai", toasts: [] });
+      useReaderBridge.setState({ detail: makeLessonDetail("bg-media-1"), highlights: [] });
+      vi.spyOn(api, "aiThreads").mockResolvedValue({ threads: [] });
+      vi.mocked(api.aiVideoList).mockResolvedValue({
+        videos: [
+          {
+            id: "vid-resume-1",
+            status: "rendering",
+            progress: 70,
+            stageLabel: "渲染中",
+            title: "复利后台视频",
+            aspectRatio: "16:9",
+            durationSec: 30,
+          },
+        ],
+      });
+      vi.spyOn(api, "aiVideoJob").mockResolvedValue({
+        id: "vid-resume-1",
+        status: "done",
+        progress: 100,
+        stageLabel: "已完成",
+        title: "复利后台视频",
+        aspectRatio: "16:9",
+        durationSec: 30,
+        videoUrl: "/api/ai/media/videos/vid-resume-1.mp4",
+      });
+
+      let resolveImg!: (v: Awaited<ReturnType<typeof api.generateAiImage>>) => void;
+      vi.spyOn(api, "generateAiImage").mockImplementation(
+        () => new Promise((resolve) => { resolveImg = resolve; }),
+      );
+
+      await act(async () => {
+        root.render(<CompanionPanel />);
+      });
+      await flush();
+
+      // 1) Resumed background video completes -> success toast even though conversation is undefined
+      await act(async () => {
+        vi.advanceTimersByTime(850);
+      });
+      await flush();
+      expect(
+        useAppStore
+          .getState()
+          .toasts.some((t) => t.kind === "success" && t.message === "视频讲解已生成，可在「图解与视频」查看"),
+      ).toBe(true);
+      expect(container.querySelector('[data-testid="ai-media-history"]')?.textContent).toContain("（1）");
+
+      // 2) Start diagram generation, click 新对话 before it resolves -> success toast & media history updated, turns untouched
+      useAppStore.setState({ toasts: [] });
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[data-testid="ai-gen-image-btn"]')!.click();
+      });
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[data-testid="ai-new-thread-btn"]')!.click();
+      });
+      await act(async () => {
+        resolveImg({
+          id: "img-cross-1",
+          url: "/api/ai/media/images/img-cross-1.svg",
+          mimeType: "image/svg+xml",
+          title: "跨会话图解",
+          prompt: "test",
+          provider: "auto",
+          model: "svg-fallback",
+          aspectRatio: "1:1",
+          isSvgFallback: true,
+        });
+      });
+      await flush();
+
+      expect(
+        useAppStore
+          .getState()
+          .toasts.some((t) => t.kind === "success" && t.message === "视觉图解已生成，可在「图解与视频」查看"),
+      ).toBe(true);
+      expect(container.querySelector('[data-testid="ai-media-history"]')?.textContent).toContain("（2）");
+      expect(container.querySelectorAll('[data-testid^="ai-chat-turn-"]').length).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
