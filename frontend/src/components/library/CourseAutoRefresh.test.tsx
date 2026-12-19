@@ -137,6 +137,22 @@ describe("CourseOutlinePane auto-refresh toast and lesson display", () => {
     vi.restoreAllMocks();
   });
 
+  it("does not publish a late course after switching outlines", async () => {
+    const a = mkAutoRefreshedCourseDetail(2);
+    const b = mkAutoRefreshedCourseDetail(0);
+    b.product.enid = "b";
+    let finish!: (v: CourseDetail) => void;
+    vi.spyOn(api, "course").mockImplementationOnce(() => new Promise<CourseDetail>((resolve) => { finish = resolve; })).mockResolvedValue(b);
+    vi.spyOn(api, "coursePrefetchStatus").mockResolvedValue({ enid: "b", status: "idle", cachedLessons: 0, totalLessons: 4, doneLessonEnids: [] });
+    const loaded = vi.fn();
+    await act(async () => root.render(<CourseOutlinePane courseEnid="crs_serial" onLoaded={loaded} width={280} />));
+    await act(async () => root.render(<CourseOutlinePane courseEnid="b" onLoaded={loaded} width={280} />));
+    await act(async () => finish(a));
+    expect(loaded).toHaveBeenCalledTimes(1);
+    expect(loaded).toHaveBeenCalledWith(b);
+    expect(useAppStore.getState().toasts).toHaveLength(0);
+  });
+
   it("shows toast with new lesson count and renders newly added lessons when catalogAutoRefreshed=true", async () => {
     const detail = mkAutoRefreshedCourseDetail(2, true);
     vi.spyOn(api, "course").mockResolvedValue(detail);

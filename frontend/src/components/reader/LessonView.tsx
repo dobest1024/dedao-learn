@@ -17,7 +17,7 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   api,
@@ -204,6 +204,9 @@ export function LessonView(props: LessonViewProps) {
   const aaAnchorRef = useRef<HTMLDivElement | null>(null);
   const lastReadActivityRef = useRef<number>(Date.now());
   const readMarkedRef = useRef<boolean>(false);
+  const lessonRequest = useRef(0);
+  const highlightRequest = useRef(0);
+  const account = useAppStore((s) => s.user?.uidHazy);
   const loadedKeyRef = useRef<string>("");
   const prevReaderWidthRef = useRef<number>(
     settings.readerWidth > 0 ? settings.readerWidth : DEFAULT_SETTINGS.readerWidth,
@@ -219,6 +222,8 @@ export function LessonView(props: LessonViewProps) {
   const fetchLesson = useCallback(
     async (refresh = false) => {
       if (!enid) return;
+      const request = ++lessonRequest.current;
+      const highlightSeq = ++highlightRequest.current;
       const targetKey = `${kind}:${enid}`;
       const hasExisting =
         refresh &&
@@ -230,6 +235,7 @@ export function LessonView(props: LessonViewProps) {
       } else {
         setLoading(true);
         setBridgeDetail(null, true);
+        setBridgeHighlights([]);
       }
       setError(null);
       setErrorCode(null);
@@ -240,6 +246,7 @@ export function LessonView(props: LessonViewProps) {
           api.lesson(kind, enid, refresh),
           api.highlights({ lesson: enid, limit: 500 }).catch(() => ({ list: [] as Highlight[], total: 0 })),
         ]);
+        if (request !== lessonRequest.current) return;
         let mergedHighlights: Highlight[] = hlPage.list || [];
         if (d.lesson?.enid && d.lesson.enid !== enid) {
           const resolvedHlPage = await api
@@ -251,9 +258,10 @@ export function LessonView(props: LessonViewProps) {
           }
           mergedHighlights = [...byId.values()];
         }
+        if (request !== lessonRequest.current) return;
         loadedKeyRef.current = targetKey;
         setBridgeDetail(d, false);
-        setBridgeHighlights(mergedHighlights);
+        if (highlightSeq === highlightRequest.current) setBridgeHighlights(mergedHighlights);
         setIsRead(Boolean(d.lesson.isRead));
         readMarkedRef.current = Boolean(d.lesson.isRead);
         setDownloadState(d.lesson.audioCached ? "cached" : "idle");
@@ -265,6 +273,7 @@ export function LessonView(props: LessonViewProps) {
           toast("已刷新文稿内容", "success");
         }
       } catch (e) {
+        if (request !== lessonRequest.current) return;
         if (hasExisting) {
           toast((e as Error).message || "刷新文稿失败", "error");
         } else {
@@ -273,20 +282,27 @@ export function LessonView(props: LessonViewProps) {
           setBridgeDetail(null, false);
         }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (request === lessonRequest.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [enid, kind, setBridgeDetail, setBridgeHighlights, toast],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     void fetchLesson(false);
-  }, [fetchLesson, loggedIn]);
+    return () => {
+      lessonRequest.current++;
+      highlightRequest.current++;
+    };
+  }, [fetchLesson, loggedIn, account]);
 
   // 外部（如知识本或伴读栏）触发 highlightVersion 更新时重拉本讲划线（兼容 topic_encode_id -> alias_id 解析后的真实单讲 ID）
   useEffect(() => {
-    if (!enid || highlightVersion === 0) return;
+    if (!enid || highlightVersion === 0 || !detail || detail !== useReaderBridge.getState().detail) return;
+    const request = ++highlightRequest.current;
     const resolvedLessonEnid = useReaderBridge.getState().detail?.lesson.enid || enid;
     const req =
       resolvedLessonEnid !== enid
@@ -305,8 +321,10 @@ export function LessonView(props: LessonViewProps) {
             return [...byId.values()];
           })
         : api.highlights({ lesson: resolvedLessonEnid, limit: 500 }).then((res) => res.list || []);
-    req.then((list) => setBridgeHighlights(list)).catch(() => {});
-  }, [enid, highlightVersion, setBridgeHighlights]);
+    req.then((list) => {
+      if (request === highlightRequest.current) setBridgeHighlights(list);
+    }).catch(() => {});
+  }, [enid, kind, highlightVersion, setBridgeHighlights]);
 
   // 点击外部关闭 Aa 排版浮层
   useEffect(() => {
@@ -522,7 +540,7 @@ export function LessonView(props: LessonViewProps) {
             note: opts.note || dup.note,
             isQuote: opts.isQuote || dup.isQuote,
           });
-          upsertBridgeHighlight(updated);
+          if (useReaderBridge.getState().detail === detail) upsertBridgeHighlight(updated);
           bumpHighlights();
           toast(opts.note ? "已更新笔记" : opts.isQuote ? "已收录金句" : "已更新划线", "success");
           return updated;
@@ -543,7 +561,7 @@ export function LessonView(props: LessonViewProps) {
           color: opts.color,
           isQuote: opts.isQuote,
         });
-        upsertBridgeHighlight(created);
+        if (useReaderBridge.getState().detail === detail) upsertBridgeHighlight(created);
         bumpHighlights();
         toast(opts.note ? "已保存笔记" : opts.isQuote ? "已收录到金句库" : "已保存划线", "success");
         return created;
@@ -562,7 +580,7 @@ export function LessonView(props: LessonViewProps) {
     ): Promise<Highlight | null> => {
       try {
         const updated = await api.updateHighlight(id, patch);
-        upsertBridgeHighlight(updated);
+        if (useReaderBridge.getState().detail === detail) upsertBridgeHighlight(updated);
         bumpHighlights();
         if (patch.note !== undefined) toast("笔记已更新", "success");
         return updated;
@@ -571,7 +589,7 @@ export function LessonView(props: LessonViewProps) {
         return null;
       }
     },
-    [upsertBridgeHighlight, bumpHighlights, toast],
+    [detail, upsertBridgeHighlight, bumpHighlights, toast],
   );
 
   const handleDeleteHighlight = useCallback(

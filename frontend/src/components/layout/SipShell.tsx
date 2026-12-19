@@ -254,7 +254,7 @@ export function SipShell() {
             ))}
 
           {route.view === "course" && (
-            <CourseOverviewView detail={courseDetail} onDetailPatch={setCourseDetail} />
+            <CourseOverviewView detail={matchingCourseDetail} onDetailPatch={setCourseDetail} />
           )}
 
           {route.view === "lesson" && (

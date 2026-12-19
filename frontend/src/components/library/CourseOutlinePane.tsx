@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowUpDown,
@@ -89,13 +89,17 @@ export function CourseOutlinePane({
     return map;
   }, [detail]);
 
+  const requestSeq = useRef(0);
+  const account = useAppStore((s) => s.user?.uidHazy);
   const load = useCallback(
     async (refresh = false) => {
       if (!courseEnid) return;
+      const seq = ++requestSeq.current;
       if (refresh) setRefreshing(true);
       else setLoading(true);
       try {
         const res = await api.course(courseEnid, refresh, courseKind);
+        if (seq !== requestSeq.current) return;
         setDetail(res);
         onLoaded?.(res);
         if (refresh) {
@@ -104,21 +108,26 @@ export function CourseOutlinePane({
           toast(`目录已自动更新，新增 ${res.newLessonCount} 讲`, "success");
         }
       } catch (e) {
+        if (seq !== requestSeq.current) return;
         toast((e as Error).message || "加载课程目录失败", "error");
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (seq === requestSeq.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [courseEnid, courseKind, onLoaded, toast],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    setDetail(null);
     setQuery("");
     setCollapsedIds({});
     setPrefetchStatus(null);
     void load(false);
-  }, [courseEnid, load]);
+    return () => { requestSeq.current++; };
+  }, [courseEnid, load, account]);
 
   // 目录加载就绪后，轻量查询本课在本地 SQLite 的文稿缓存状态
   useEffect(() => {
@@ -137,14 +146,18 @@ export function CourseOutlinePane({
 
   // 划线更新后静默刷新单讲划线计数
   useEffect(() => {
-    if (highlightVersion > 0 && courseEnid) {
+    if (highlightVersion > 0 && courseEnid && detail?.product.enid === courseEnid) {
+      const seq = requestSeq.current;
+      let active = true;
       api
         .course(courseEnid, false, courseKind)
         .then((res) => {
+          if (!active || seq !== requestSeq.current) return;
           setDetail(res);
           onLoaded?.(res);
         })
         .catch(() => {});
+      return () => { active = false; };
     }
   }, [highlightVersion, courseEnid, courseKind, onLoaded]);
 

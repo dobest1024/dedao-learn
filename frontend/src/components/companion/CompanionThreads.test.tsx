@@ -158,6 +158,30 @@ describe("CompanionPanel AI threads persistence & ebook connections", () => {
     expect(container.querySelector('[data-testid="ai-thread-item-th-older"]')).toBeNull();
   });
 
+  it("never attaches a delayed first save to a new conversation in the same lesson", async () => {
+    useReaderBridge.setState({ detail: makeLessonDetail("delayed-save"), highlights: [] });
+    vi.spyOn(api, "aiThreads").mockResolvedValue({ threads: [] });
+    vi.spyOn(api, "aiChat").mockResolvedValue("回答");
+    let finish!: (v: AiThread) => void;
+    const create = vi.spyOn(api, "saveAiThread")
+      .mockImplementationOnce(() => new Promise<AiThread>((resolve) => { finish = resolve; }))
+      .mockResolvedValue({ id: "second", title: "第二问" } as AiThread);
+    const update = vi.spyOn(api, "updateAiThread").mockResolvedValue({ id: "first" } as AiThread);
+    await act(async () => root.render(<CompanionPanel />));
+    const send = async (text: string) => {
+      await act(async () => setTextareaValue(container.querySelector<HTMLTextAreaElement>('[data-testid="ai-chat-input"]')!, text));
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="ai-chat-send"]')!.click());
+    };
+    await send("第一问");
+    expect(create).toHaveBeenCalledTimes(1);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="ai-new-thread-btn"]')!.click());
+    await act(async () => finish({ id: "first", title: "第一问" } as AiThread));
+    await send("第二问");
+    expect(update).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create.mock.calls[1][0].messages?.map(m => m.content)).toEqual(["第二问", "回答"]);
+  });
+
   it("calls saveAiThread after first reply and updateAiThread on subsequent reply", async () => {
     const lessonEnid = "lesson-save-2";
     useReaderBridge.setState({ detail: makeLessonDetail(lessonEnid), highlights: [] });

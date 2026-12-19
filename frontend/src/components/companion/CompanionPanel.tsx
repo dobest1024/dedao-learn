@@ -488,6 +488,11 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
   const [savedTurnIds, setSavedTurnIds] = useState<Record<string, boolean>>({});
   const chatAbortRef = useRef<AbortController | null>(null);
+  // 新对话、切历史和切讲都会使旧的流与保存响应失效，即使仍是同一讲。
+  const leaveConversation = useCallback(() => {
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+  }, []);
   const chatListRef = useRef<HTMLDivElement | null>(null);
   const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -538,7 +543,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   // 切换单讲或电子书章节时同步缓存、拉取持久化会话并中止旧流/旧视频轮询；卸载时自动取消在途流式请求
   useEffect(() => {
     guideAbortRef.current?.abort();
-    chatAbortRef.current?.abort();
+    leaveConversation();
     stopVideoPoll();
     setRunningVideoJob(null);
     setGuideBusy(false);
@@ -582,7 +587,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     return () => {
       alive = false;
       guideAbortRef.current?.abort();
-      chatAbortRef.current?.abort();
+      leaveConversation();
     };
   }, [contextKey, threadKind, isEbook, stopVideoPoll]);
 
@@ -797,6 +802,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
         prodEnid: string;
         fallbackTitle: string;
         threadId: string | null;
+        request: AbortController;
       },
     ) => {
       if (!meta.key) return;
@@ -821,12 +827,12 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
             productEnids,
           });
           if (created?.id) {
+            if (contextKeyRef.current !== meta.key) return;
+            setThreads((prev) => [created, ...prev.filter((x) => x.id !== created.id)]);
+            if (chatAbortRef.current !== meta.request) return;
             threadIdCache.set(meta.key, created.id);
-            if (contextKeyRef.current === meta.key) {
-              setActiveThreadId(created.id);
-              activeThreadIdRef.current = created.id;
-              setThreads((prev) => [created, ...prev.filter((x) => x.id !== created.id)]);
-            }
+            setActiveThreadId(created.id);
+            activeThreadIdRef.current = created.id;
           }
         }
       } catch {
@@ -838,7 +844,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
 
   // 开启新对话（清空当前消息并解除旧线程绑定）
   const handleStartNewThread = useCallback(() => {
-    chatAbortRef.current?.abort();
+    leaveConversation();
     userTouchedThreadRef.current = true;
     setChatBusy(false);
     setTurns([]);
@@ -854,7 +860,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   // 切换到指定历史会话
   const handleSelectThread = useCallback(
     async (thread: AiThread) => {
-      chatAbortRef.current?.abort();
+      leaveConversation();
       userTouchedThreadRef.current = true;
       setChatBusy(false);
       setHistoryOpen(false);
@@ -891,6 +897,8 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
       }
       setThreads((prev) => prev.filter((x) => x.id !== threadId));
       if (activeThreadIdRef.current === threadId) {
+        leaveConversation();
+        setChatBusy(false);
         userTouchedThreadRef.current = true;
         setActiveThreadId(null);
         activeThreadIdRef.current = null;
@@ -976,6 +984,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
           history,
         },
         (_delta, acc) => {
+          if (chatAbortRef.current !== ctrl) return;
           setTurns((cur) =>
             cur.map((t) => (t.id === botId ? { ...t, content: acc, streaming: true } : t)),
           );
@@ -983,6 +992,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
         },
         ctrl.signal,
       );
+      if (chatAbortRef.current !== ctrl) return;
       const finalizedTurns = nextTurns.map((t) =>
         t.id === botId ? { ...t, content: full, streaming: false } : t,
       );
@@ -990,7 +1000,9 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
       if (contextKeyRef.current === saveContextKey) {
         setTurns(finalizedTurns);
       }
-      void persistThreadTurns(finalizedTurns, {
+      // 当前会话保存结束后才允许追问，避免连续两轮各自创建新线程。
+      await persistThreadTurns(finalizedTurns, {
+        request: ctrl,
         key: saveContextKey,
         kind: saveThreadKind,
         prodEnid: saveProductEnid,
@@ -998,6 +1010,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
         threadId: saveThreadId,
       });
     } catch (e) {
+      if (chatAbortRef.current !== ctrl) return;
       const aborted = (e as Error).name === "AbortError";
       setTurns((cur) => {
         const fin = cur.map((t) =>
@@ -1015,7 +1028,10 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
         return fin;
       });
     } finally {
-      setChatBusy(false);
+      if (chatAbortRef.current === ctrl) {
+        chatAbortRef.current = null;
+        setChatBusy(false);
+      }
     }
   };
 

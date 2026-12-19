@@ -153,6 +153,20 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
     vi.useRealTimers();
   });
 
+  it("ignores a slow previous lesson when switching to a new lesson", async () => {
+    const a = mkOdobLessonDetail();
+    const b = mkOdobLessonDetail({ lesson: { ...a.lesson, enid: "new", title: "第二讲" } });
+    let finish!: (v: LessonDetail) => void;
+    vi.spyOn(api, "lesson").mockImplementationOnce(() => new Promise<LessonDetail>((resolve) => { finish = resolve; })).mockResolvedValue(b);
+    vi.spyOn(api, "highlights").mockResolvedValue({ list: [], total: 0 });
+    await act(async () => root.render(<LessonView kind="odob" enid={a.lesson.enid} />));
+    await act(async () => root.render(<LessonView kind="odob" enid="new" />));
+    expect(useReaderBridge.getState().detail?.lesson.enid).toBe("new");
+    await act(async () => finish(a));
+    expect(useReaderBridge.getState().detail?.lesson.enid).toBe("new");
+    expect(host.textContent).toContain("第二讲");
+  });
+
   it("omits refresh=1 by default (SQLite cache-first) and appends refresh=1 on manual refresh across all read APIs", async () => {
     const calls: Array<{ method: string; url: string }> = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
