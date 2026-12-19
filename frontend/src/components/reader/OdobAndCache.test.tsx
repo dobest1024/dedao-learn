@@ -13,6 +13,8 @@ import {
 import { LoginPanel } from "../auth/LoginView";
 import { CatalogView } from "../catalog/CatalogView";
 import { EbookDetailView } from "../ebook/EbookDetailView";
+import { WalkView } from "../hub/WalkView";
+import { ebookChapterId } from "../hub/KnowledgeView";
 import { EbookReader } from "../ebook/EbookReader";
 import { EbookShelf } from "../ebook/EbookShelf";
 import { CommandModal } from "../hub/CommandModal";
@@ -153,6 +155,44 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
     vi.useRealTimers();
   });
 
+  it.each([31, 61])("loads every page of %i due cards", async (total) => {
+    let rated = 0;
+    const due = vi.spyOn(api, "reviewDue").mockImplementation(async () => ({
+      reviewedToday: rated, dueCount: total - rated, totalCards: total,
+      cards: Array.from({ length: Math.min(30, total - rated) }, (_, i) => ({
+        id: String(rated + i), front: "卡片" + (rated + i), back: "回答",
+      })),
+    } as Awaited<ReturnType<typeof api.reviewDue>>));
+    vi.spyOn(api, "rateReviewCard").mockImplementation(async (id) => {
+      expect(id).toBe(String(rated++));
+      return {} as Awaited<ReturnType<typeof api.rateReviewCard>>;
+    });
+    await act(async () => root.render(<WalkView />));
+    for (let i = 0; i < total; i++) {
+      expect(host.textContent).not.toContain("今日复习已全部清空");
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="fsrs-flip-btn"]')!.click());
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="fsrs-rate-3"]')!.click());
+    }
+    expect(due).toHaveBeenCalledTimes(Math.ceil(total / 30) + 1);
+    expect(host.textContent).toContain("今日复习已全部清空");
+  });
+
+  it("opens legacy and current ebook notes in the same chapter", () => {
+    for (const lessonEnid of ["ebook:book:ch:1", "ch:1"]) {
+      expect(ebookChapterId({ productEnid: "book", lessonEnid })).toBe("ch:1");
+    }
+  });
+
+  it("consumes a manually selected track from the pending queue", () => {
+    const track = (enid: string) => ({ enid, title: enid, kind: "course" as const, productEnid: "p", productTitle: "P", duration: 20, src: "" });
+    usePlayerStore.setState({ lesson: track("a"), queue: [track("b"), track("c")] });
+    usePlayerStore.getState().loadLesson(track("b"));
+    expect(usePlayerStore.getState().queue.map(q => q.enid)).toEqual(["c"]);
+    usePlayerStore.getState().playNext();
+    expect(usePlayerStore.getState().lesson?.enid).toBe("c");
+    expect(usePlayerStore.getState().queue).toEqual([]);
+  });
+
   it("ignores a slow previous lesson when switching to a new lesson", async () => {
     const a = mkOdobLessonDetail();
     const b = mkOdobLessonDetail({ lesson: { ...a.lesson, enid: "new", title: "第二讲" } });
@@ -165,6 +205,10 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
     await act(async () => finish(a));
     expect(useReaderBridge.getState().detail?.lesson.enid).toBe("new");
     expect(host.textContent).toContain("第二讲");
+    const save = vi.spyOn(api, "saveProgress").mockRejectedValueOnce(new Error("offline"));
+    await act(async () => host.querySelector<HTMLButtonElement>(".dd-read-pill")!.click());
+    expect(save).toHaveBeenCalled();
+    expect(host.textContent).toContain("标记为已读");
   });
 
   it("omits refresh=1 by default (SQLite cache-first) and appends refresh=1 on manual refresh across all read APIs", async () => {
@@ -798,7 +842,7 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
       title: "三体",
       author: "刘慈欣",
       cover: "",
-      chapters: [{ chapterId: "ec1", title: refresh ? "第一章（已同步）" : "第一章", index: 0 }],
+      chapters: [{ chapterId: "ec1", title: refresh ? "第一章（已同步）" : "第一章", index: 0 }, { chapterId: "ec2", title: "第二章", index: 1 }],
     }));
     const notesSpy = vi.spyOn(api, "ebookNotes").mockResolvedValue([]);
     let resolveRefreshedPages!: (v: Awaited<ReturnType<typeof api.ebookPages>>) => void;
@@ -865,6 +909,13 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
     });
     expect(pagesSpy).toHaveBeenCalledTimes(2);
     expect(host.querySelectorAll('[data-testid="ebook-svg-page"]').length).toBe(2);
+
+    await act(async () => readerRefreshBtn.click());
+    const next = Array.from(host.querySelectorAll("button")).find(btn => btn.textContent?.trim() === "下一章");
+    await act(async () => next!.click());
+    expect(pagesSpy).toHaveBeenLastCalledWith("eb_1", expect.objectContaining({ chapterId: "ec2" }));
+    await act(async () => resolveRefreshedPages({ pages: [], isEnd: true, nextIndex: 0, cached: false }));
+    expect(host.querySelectorAll('[data-testid="ebook-svg-page"]').length).toBe(1);
 
     // 2b) LessonView: 通过 topic_encode_id 打开单本 odob 时，自动补查并合并解析后 alias_id 下的划线列表
     vi.spyOn(api, "lesson").mockResolvedValue(mkOdobLessonDetail());

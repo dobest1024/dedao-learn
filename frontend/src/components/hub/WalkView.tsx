@@ -121,6 +121,11 @@ export function WalkView() {
     setRatingBusy(true);
     try {
       await api.rateReviewCard(activeCard.id, rating);
+      if (dueData?.cards.length === 1) {
+        setDueData(null);
+        await loadFsrs();
+        return;
+      }
       setDueData((prev) => {
         if (!prev) return prev;
         const rest = prev.cards.slice(1);
@@ -483,6 +488,8 @@ export function WalkView() {
         {mode === "fsrs" &&
           (fsrsLoading && !dueData ? (
             <Spinner label="正在计算今日遗忘曲线复习队列…" />
+          ) : !dueData ? (
+            <Button onClick={() => void loadFsrs()}>重新加载复习队列</Button>
           ) : !activeCard ? (
             <EmptyState
               icon={<CheckCircle2 size={24} />}

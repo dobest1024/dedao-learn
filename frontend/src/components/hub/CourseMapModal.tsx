@@ -40,6 +40,7 @@ export interface CourseMapData {
   quickPath: CourseMapQuickStep[];
   isFallback?: boolean;
   updatedAt?: number;
+  stale?: boolean;
 }
 
 export interface CourseMapModalProps {
@@ -158,7 +159,7 @@ export function CourseMapModal({
       subtitle="先看全局脉络再按需深入，避免面对上百讲大课无从下手。"
     >
       <div data-testid="course-map-modal">
-        {/* 学习目标输入与重新规划 */}
+        {data?.stale && <p role="status">课程目录已变化，当前导航图已过期。点击「重新规划」更新。</p>}
         <form
           className="dd-cmap-goal-bar"
           onSubmit={(e) => {

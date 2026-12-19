@@ -454,7 +454,7 @@ func (d *DB) ListDueReviewCards(limit int) (ReviewDueResponse, error) {
 
 // ListAllReviewCards 列出全部复习卡（供 Anki 推送等场景使用）。
 func (d *DB) ListAllReviewCards(sourceType string, limit int) ([]ReviewCard, error) {
-	if limit <= 0 || limit > 1000 {
+	if limit == 0 || limit < -1 || limit > 1000 {
 		limit = 500
 	}
 	var rows *sql.Rows

@@ -307,7 +307,7 @@ func (s *Server) handleSyncObsidian(w http.ResponseWriter, r *http.Request) {
 				}
 				md.WriteString("\n")
 				if strings.TrimSpace(h.Note) != "" {
-					md.WriteString("- **想法**：" + strings.TrimSpace(h.Note) + "\n")
+					md.WriteString("- **想法**：" + s.embedNoteImages(strings.TrimSpace(h.Note)) + "\n")
 				}
 				md.WriteString(fmt.Sprintf("- 记录于 `%s`\n\n", time.Unix(h.CreatedAt, 0).Format("2006-01-02")))
 				totalHighlights++
@@ -530,8 +530,11 @@ func (s *Server) handleSyncAnki(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 汇总划线笔记与费曼/手动复习卡
-	_, _ = s.db.SyncHighlightReviewCards()
-	cards, err := s.db.ListAllReviewCards("", 500)
+	if _, err := s.db.SyncHighlightReviewCards(); err != nil {
+		writeErr(w, 500, "internal", "整理复习卡片失败")
+		return
+	}
+	cards, err := s.db.ListAllReviewCards("", -1)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "读取待同步卡片失败")
 		return
@@ -578,26 +581,26 @@ func (s *Server) handleSyncAnki(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	resRaw, err := s.callAnkiConnect(r.Context(), cfg.URL, "addNotes", map[string]any{
-		"notes": notes,
-	})
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, "upstream", err.Error())
-		return
-	}
-	var ids []*int64
-	_ = json.Unmarshal(resRaw, &ids)
-	added := 0
-	skipped := 0
-	for _, id := range ids {
-		if id != nil && *id > 0 {
-			added++
-		} else {
-			skipped++
+	added, skipped := 0, 0
+	for start := 0; start < len(notes); start += 100 {
+		batch := notes[start:min(start+100, len(notes))]
+		raw, err := s.callAnkiConnect(r.Context(), cfg.URL, "addNotes", map[string]any{"notes": batch})
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "upstream", fmt.Sprintf("已新增 %d，跳过 %d，推送中断：%v", added, skipped, err))
+			return
 		}
-	}
-	if len(ids) == 0 && len(notes) > 0 {
-		skipped = len(notes)
+		var ids []*int64
+		if json.Unmarshal(raw, &ids) != nil || len(ids) != len(batch) {
+			writeErr(w, 502, "upstream", "Anki 返回的卡片数量不符")
+			return
+		}
+		for _, id := range ids {
+			if id != nil && *id > 0 {
+				added++
+			} else {
+				skipped++
+			}
+		}
 	}
 	writeOK(w, map[string]any{
 		"added":   added,

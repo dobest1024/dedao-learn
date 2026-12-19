@@ -15,10 +15,17 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api, fmtDuration, isMock, type ActionItem, type Highlight, type HighlightColor } from "../../api/client";
+import { api, apiUrl, fmtDuration, isMock, type ActionItem, type Highlight, type HighlightColor } from "../../api/client";
 import { useAppStore } from "../../stores/app";
 import { HIGHLIGHT_COLORS, resolveReaderFontFamily } from "../../theme/tokens";
 import { Button, EmptyState, Spinner } from "../common";
+
+export function ebookChapterId(h: Pick<Highlight, "lessonEnid" | "productEnid">) {
+  const prefix = "ebook:" + h.productEnid + ":";
+  if (h.lessonEnid.startsWith(prefix)) return h.lessonEnid.slice(prefix.length) || undefined;
+  if (h.lessonEnid === h.productEnid || h.lessonEnid.startsWith("ebook:")) return undefined;
+  return h.lessonEnid || undefined;
+}
 
 function buildMockMarkdown(list: Highlight[], courseTitle?: string): string {
   const date = new Date().toISOString().slice(0, 10);
@@ -618,7 +625,7 @@ export function KnowledgeView() {
                           navigate({
                             view: "ebookReader",
                             enid: h.productEnid,
-                            chapterId: h.lessonEnid && !h.lessonEnid.startsWith("ebook:") ? h.lessonEnid : undefined,
+                            chapterId: ebookChapterId(h),
                           });
                           return;
                         }
@@ -756,7 +763,10 @@ export function KnowledgeView() {
                         whiteSpace: "pre-wrap",
                       }}
                     >
-                      {h.note}
+                      {h.note.split(/(图解链接：(?:https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?)?\/api\/ai\/media\/images\/[\w.-]+)/g).map((part, i) =>
+                        i % 2 ? <img key={i} alt="AI 视觉图解" loading="lazy" style={{ maxWidth: "100%" }}
+                          src={apiUrl(part.slice(part.indexOf("/api/")))} /> : part
+                      )}
                     </div>
                   ) : null}
 
@@ -805,7 +815,7 @@ export function KnowledgeView() {
                             navigate({
                               view: "ebookReader",
                               enid: h.productEnid,
-                              chapterId: h.lessonEnid && !h.lessonEnid.startsWith("ebook:") ? h.lessonEnid : undefined,
+                              chapterId: ebookChapterId(h),
                             });
                             return;
                           }

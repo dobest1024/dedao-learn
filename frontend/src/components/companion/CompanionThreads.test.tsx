@@ -63,6 +63,8 @@ beforeEach(() => {
     settings: { ai: { hasKey: true } } as unknown as ReturnType<typeof useAppStore.getState>["settings"],
   });
   vi.spyOn(useAiStore.getState(), "ensureLoaded").mockResolvedValue();
+  vi.spyOn(api, "aiImageList").mockResolvedValue({ images: [] });
+  vi.spyOn(api, "aiVideoList").mockResolvedValue({ videos: [] });
   vi.spyOn(api, "quickPrompts").mockResolvedValue({ prompts: [] });
   vi.spyOn(api, "brainConnections").mockResolvedValue({ connections: [] });
 });
@@ -76,6 +78,33 @@ afterEach(() => {
 });
 
 describe("CompanionPanel AI threads persistence & ebook connections", () => {
+  it("discards late media history and restores the original lesson's images and video", async () => {
+    vi.spyOn(api, "aiThreads").mockResolvedValue({ threads: [] });
+    const images = [{ id: "old", title: "原讲图解", prompt: "test", aspectRatio: "1:1" as const, url: "/api/ai/media/images/img-old.svg" }];
+    let resolve!: () => void;
+    vi.mocked(api.aiImageList)
+      .mockImplementationOnce(() => new Promise(done => { resolve = () => done({ images }); }))
+      .mockImplementation(async key => ({ images: key === "course:media-a" ? images : [] }));
+    vi.mocked(api.aiVideoList).mockImplementation(async key => ({ videos: key === "course:media-a" ? [{
+      id: "old", status: "done", progress: 100, title: "原讲视频", aspectRatio: "16:9", durationSec: 10,
+    }] : [] }));
+    const switchTo = async (id: string) => {
+      await act(async () => {
+        useReaderBridge.setState({ detail: makeLessonDetail(id), highlights: [] });
+        root.render(<CompanionPanel />);
+      });
+      await flush();
+    };
+    await switchTo("media-a");
+    await switchTo("media-b");
+    await act(async () => resolve());
+    expect(container.textContent).not.toContain("原讲图解");
+    expect(container.querySelector('[data-testid="ai-video-card-old"]')).toBeNull();
+    await switchTo("media-a");
+    expect(container.textContent).toContain("原讲图解");
+    expect(container.querySelector('[data-testid="ai-video-card-old"]')).toBeTruthy();
+  });
+
   it("loads the most recent persisted thread on open and supports switching/deleting in history popover", async () => {
     const lessonEnid = "lesson-load-1";
     useReaderBridge.setState({ detail: makeLessonDetail(lessonEnid), highlights: [] });

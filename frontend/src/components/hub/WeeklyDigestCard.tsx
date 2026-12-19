@@ -186,6 +186,7 @@ export function WeeklyDigestCard({
             <div className="dd-digest-insight" data-testid="weekly-digest-insight">
               <div style={{ fontSize: 12, fontWeight: 600, color: "var(--muted)", marginBottom: 8 }}>
                 {digest.isFallback ? "本周学习摘要（本地汇总）" : "AI 周度洞察总结"}
+                {!digest.isFallback && digest.updatedAt ? " · 生成于 " + new Date(digest.updatedAt * 1000).toLocaleString() : null}
               </div>
               <MarkdownBody content={digest.summaryMarkdown} />
             </div>

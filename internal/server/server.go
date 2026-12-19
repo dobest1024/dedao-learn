@@ -726,42 +726,21 @@ func (s *Server) localLibraryCounts() []CategoryCount {
 	}
 	out := make([]CategoryCount, 0, len(defs))
 	for _, d := range defs {
-		list, _ := s.db.ListProducts(d.cat)
-		out = append(out, CategoryCount{Category: d.cat, Name: d.name, Count: len(list)})
+		count, _ := s.db.CountLibraryProducts(d.cat)
+		out = append(out, CategoryCount{Category: d.cat, Name: d.name, Count: count})
 	}
 	return out
 }
 
-func (s *Server) updateLibraryCountsCacheCategory(uid, cat string, count int) {
-	var cats []CategoryCount
-	if payload, _, _, ok, err := s.db.GetEntityCache("library_counts", uid); err == nil && ok && payload != "" {
-		_ = json.Unmarshal([]byte(payload), &cats)
-	}
-	if len(cats) == 0 {
-		cats = s.localLibraryCounts()
-	}
-	matched := false
-	for i := range cats {
-		if cats[i].Category == cat {
-			cats[i].Count = count
-			matched = true
-			break
+// 只覆盖比分类快照更新的本地列表，避免一个分类的同步延长其他分类的缓存。
+func (s *Server) applyLibraryCounts(uid string, cats []CategoryCount, snapshot int64) {
+	for i, cat := range cats {
+		_, _, updated, ok, _ := s.db.GetEntityCache("library_sync", uid+":"+cat.Category)
+		if ok && updated >= snapshot && !isCacheTimestampStale(s.db.Now(), updated, libraryAutoRefreshTTL) {
+			if count, err := s.db.CountLibraryProducts(cat.Category); err == nil {
+				cats[i].Count = count
+			}
 		}
-	}
-	if !matched {
-		name := cat
-		switch cat {
-		case "bauhinia":
-			name = "课程"
-		case "odob":
-			name = "听书"
-		case "ebook":
-			name = "电子书"
-		}
-		cats = append(cats, CategoryCount{Category: cat, Name: name, Count: count})
-	}
-	if raw, err := json.Marshal(cats); err == nil {
-		_ = s.db.PutEntityCache("library_counts", uid, string(raw), s.authStateInt())
 	}
 }
 
@@ -770,9 +749,10 @@ func (s *Server) handleLibraryCounts(w http.ResponseWriter, r *http.Request) {
 	uid := s.activeUID()
 
 	if !refresh && uid != "" {
-		if payload, _, _, ok, err := s.db.GetEntityCache("library_counts", uid); err == nil && ok && payload != "" {
+		if payload, _, updated, ok, err := s.db.GetEntityCache("library_counts", uid); err == nil && ok && payload != "" && !isCacheTimestampStale(s.db.Now(), updated, libraryAutoRefreshTTL) {
 			var cached []CategoryCount
 			if json.Unmarshal([]byte(payload), &cached) == nil && len(cached) > 0 {
+				s.applyLibraryCounts(uid, cached, updated)
 				writeOK(w, cached)
 				return
 			}
@@ -781,6 +761,9 @@ func (s *Server) handleLibraryCounts(w http.ResponseWriter, r *http.Request) {
 
 	if s.backend != nil && s.backend.LoggedIn() {
 		if cats, err := s.backend.Categories(); err == nil && len(cats) > 0 {
+			if !refresh {
+				s.applyLibraryCounts(uid, cats, s.db.Now().Unix())
+			}
 			if raw, mErr := json.Marshal(cats); mErr == nil {
 				_ = s.db.PutEntityCache("library_counts", uid, string(raw), 1)
 			}
@@ -858,9 +841,6 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "internal", "读取已购列表失败")
 			return
-		}
-		if refresh || staleFetch {
-			s.updateLibraryCountsCacheCategory(uid, cat, len(local))
 		}
 	}
 	writeOK(w, local)
@@ -1332,6 +1312,15 @@ func isCourseCatalogStale(now time.Time, prod *db.Product, articleCount int, syn
 	return age >= ttl
 }
 
+func allTrialLessons(rows []db.ArticleRow) bool {
+	for _, a := range rows {
+		if !a.IsFreeTry {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) fetchAndSaveCourse(enid, kindHint string, cachedProd *db.Product) (*db.Product, cachedCourseDetail, []db.ArticleRow, error) {
 	if s.backend == nil {
 		return nil, cachedCourseDetail{}, nil, ErrNotLoggedIn
@@ -1351,7 +1340,11 @@ func (s *Server) fetchAndSaveCourse(enid, kindHint string, cachedProd *db.Produc
 	if err := s.db.UpsertCourseProduct(bundle.Product); err != nil {
 		return nil, cachedCourseDetail{}, nil, errors.New("保存课程信息失败")
 	}
-	if err := s.db.SyncCourseArticles(enid, bundle.Articles); err != nil {
+	saveArticles := s.db.SyncCourseArticles
+	if bundle.Product.PublishCount > len(bundle.Articles) || (len(bundle.Articles) > 0 && allTrialLessons(bundle.Articles)) {
+		saveArticles = s.db.MergeCourseArticles
+	}
+	if err := saveArticles(enid, bundle.Articles); err != nil {
 		return nil, cachedCourseDetail{}, nil, errors.New("保存课程章节目录失败")
 	}
 	meta := cachedCourseDetail{
@@ -2063,7 +2056,7 @@ func (s *Server) handleExportMarkdown(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.Header().Set("Content-Disposition", cd)
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, md)
+	_, _ = io.WriteString(w, s.embedNoteImages(md))
 }
 
 // ───────────────────────── 知识内化 ─────────────────────────

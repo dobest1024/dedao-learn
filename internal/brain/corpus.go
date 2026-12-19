@@ -320,6 +320,10 @@ func splitKindEnid(s string) (string, string) {
 //  2. 近期活跃文档补充 Top 200（最近更新的文稿、近期入脑的电子书章节）+ 全部个人划线（≤1000）、官方划重点、电子书书摘。
 func loadCorpus(d *db.DB, opts corpusOptions) []corpusDoc {
 	b := &corpusBuilder{d: d, opts: opts, seen: map[string]bool{}, prodCache: map[string]db.Product{}}
+	var products []string
+	for id := range opts.productFilter {
+		products = append(products, id)
+	}
 	if strings.TrimSpace(opts.query) != "" {
 		b.qTerms = pickRecallTerms(opts.query)
 		docTypes := []string{"article", "ebook_chapter", "highlight"}
@@ -329,7 +333,7 @@ func loadCorpus(d *db.DB, opts corpusOptions) []corpusDoc {
 		if opts.includeProducts {
 			docTypes = append(docTypes, "product")
 		}
-		if hits, err := d.SearchIndexCandidates(b.qTerms, docTypes, ftsCandidateLimit); err == nil {
+		if hits, err := d.SearchIndexCandidates(b.qTerms, docTypes, ftsCandidateLimit, products...); err == nil {
 			for _, h := range hits {
 				b.addFTSHit(h)
 			}
@@ -341,7 +345,7 @@ func loadCorpus(d *db.DB, opts corpusOptions) []corpusDoc {
 			b.add(highlightDoc(h))
 		}
 	}
-	if arts, err := d.ListCachedArticleDocs(recentDocLimit); err == nil {
+	if arts, err := d.ListCachedArticleDocs(recentDocLimit, products...); err == nil {
 		for _, a := range arts {
 			body := strings.TrimSpace(a.PlainText)
 			if body == "" && strings.TrimSpace(a.Summary) == "" {
@@ -496,7 +500,7 @@ type semanticHit struct {
 	sim float64
 }
 
-func semanticNeighbors(d *db.DB, query string, allowTypes map[string]bool, topK int) []semanticHit {
+func semanticNeighbors(d *db.DB, query string, allowTypes, products map[string]bool, topK int) []semanticHit {
 	e := getEmbedder(d)
 	if e == nil || strings.TrimSpace(query) == "" {
 		return nil
@@ -513,6 +517,9 @@ func semanticNeighbors(d *db.DB, query string, allowTypes map[string]bool, topK 
 	}
 	hits := make([]semanticHit, 0, len(vecs))
 	for _, v := range vecs {
+		if len(products) > 0 && !products[v.ProductEnid] {
+			continue
+		}
 		if len(allowTypes) > 0 && !allowTypes[v.DocType] {
 			continue
 		}
@@ -577,7 +584,7 @@ func fuseSemantic(d *db.DB, query string, ranked []scoredDoc, corpus []corpusDoc
 	if opts.includeExtras {
 		allow["mental_model"] = true
 	}
-	sem := semanticNeighbors(d, query, allow, 60)
+	sem := semanticNeighbors(d, query, allow, opts.productFilter, 60)
 	if len(sem) == 0 {
 		return ranked
 	}

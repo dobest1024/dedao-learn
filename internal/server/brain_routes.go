@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -573,6 +574,8 @@ type courseMapQuickStep struct {
 }
 
 type courseMapResponse struct {
+	CatalogHash string               `json:"catalogHash"`
+	Stale       bool                 `json:"stale,omitempty"`
 	CourseEnid  string               `json:"courseEnid"`
 	CourseTitle string               `json:"courseTitle"`
 	Goal        string               `json:"goal"`
@@ -598,16 +601,6 @@ func (s *Server) handleCourseMap(w http.ResponseWriter, r *http.Request) {
 	goal := strings.TrimSpace(req.Goal)
 	cacheKey := enid + ":" + goal
 
-	if !req.Refresh {
-		if raw, _, _, ok, err := s.db.GetEntityCache("course_map", cacheKey); err == nil && ok && strings.TrimSpace(raw) != "" {
-			var cached courseMapResponse
-			if json.Unmarshal([]byte(raw), &cached) == nil && len(cached.Clusters) > 0 {
-				writeOK(w, cached)
-				return
-			}
-		}
-	}
-
 	courseTitle := enid
 	if p, err := s.db.GetProduct(enid); err == nil && p.Title != "" {
 		courseTitle = p.Title
@@ -622,6 +615,22 @@ func (s *Server) handleCourseMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h := sha256.New()
+	for _, article := range articles {
+		fmt.Fprintf(h, "%q %q %v\n", article.Enid, article.Title, article.ChapterID)
+	}
+	catalogHash := fmt.Sprintf("%x", h.Sum(nil))
+	if !req.Refresh {
+		if raw, _, _, ok, err := s.db.GetEntityCache("course_map", cacheKey); err == nil && ok && strings.TrimSpace(raw) != "" {
+			var cached courseMapResponse
+			if json.Unmarshal([]byte(raw), &cached) == nil && len(cached.Clusters) > 0 {
+				cached.Stale = cached.CatalogHash != catalogHash
+				writeOK(w, cached)
+				return
+			}
+		}
+	}
+
 	target := s.resolveAITarget(r.Context(), ai.ScenarioGuide, req.ProviderID, req.Model)
 	var out courseMapResponse
 	if target.Ready {
@@ -632,6 +641,7 @@ func (s *Server) handleCourseMap(w http.ResponseWriter, r *http.Request) {
 	if len(out.Clusters) == 0 {
 		out = buildFallbackCourseMap(enid, courseTitle, goal, articles)
 	}
+	out.CatalogHash = catalogHash
 	out.UpdatedAt = time.Now().Unix()
 
 	if raw, err := json.Marshal(out); err == nil {
@@ -833,16 +843,6 @@ func (s *Server) handleWeeklyDigest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !refresh {
-		if raw, _, _, ok, err := s.db.GetEntityCache("weekly_digest", metrics.WeekKey); err == nil && ok && strings.TrimSpace(raw) != "" {
-			var cached weeklyDigestResponse
-			if json.Unmarshal([]byte(raw), &cached) == nil && strings.TrimSpace(cached.SummaryMarkdown) != "" {
-				writeOK(w, cached)
-				return
-			}
-		}
-	}
-
 	out := weeklyDigestResponse{
 		WeekKey:             metrics.WeekKey,
 		StartDate:           metrics.StartDate,
@@ -858,6 +858,20 @@ func (s *Server) handleWeeklyDigest(w http.ResponseWriter, r *http.Request) {
 		OpenActions:         metrics.OpenActions,
 		RecommendedFinishUp: metrics.RecommendedFinishUp,
 		UpdatedAt:           time.Now().Unix(),
+	}
+
+	if !refresh {
+		if raw, _, _, ok, err := s.db.GetEntityCache("weekly_digest", metrics.WeekKey); err == nil && ok && strings.TrimSpace(raw) != "" {
+			var cached weeklyDigestResponse
+			if json.Unmarshal([]byte(raw), &cached) == nil && strings.TrimSpace(cached.SummaryMarkdown) != "" {
+				out.SummaryMarkdown, out.IsFallback, out.UpdatedAt = cached.SummaryMarkdown, cached.IsFallback, cached.UpdatedAt
+				if out.IsFallback {
+					out.SummaryMarkdown = buildFallbackWeeklyDigest(metrics)
+				}
+				writeOK(w, out)
+				return
+			}
+		}
 	}
 
 	target := s.resolveAITarget(r.Context(), ai.ScenarioGuide, providerID, model)

@@ -304,6 +304,9 @@ func (s *Service) StreamGuideTarget(ctx context.Context, target ResolvedTarget, 
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.cache != nil && req.Lesson.Enid != "" && strings.TrimSpace(full) != "" {
 		_ = s.cache.SetAICache(key, full)
 	}
@@ -522,6 +525,7 @@ func (s *Service) streamOpenAIMessages(
 		return full.String(), nil
 	}
 
+	complete := false
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
 	for sc.Scan() {
@@ -537,6 +541,7 @@ func (s *Service) streamOpenAIMessages(
 			continue
 		}
 		if data == "[DONE]" {
+			complete = true
 			break
 		}
 		var chunk struct {
@@ -544,7 +549,8 @@ func (s *Service) streamOpenAIMessages(
 				Message string `json:"message"`
 			} `json:"error"`
 			Choices []struct {
-				Delta struct {
+				FinishReason string `json:"finish_reason"`
+				Delta        struct {
 					Content string `json:"content"`
 				} `json:"delta"`
 				Message struct {
@@ -559,6 +565,9 @@ func (s *Service) streamOpenAIMessages(
 			return full.String(), fmt.Errorf("AI 服务错误：%s", redactSecret(chunk.Error.Message, cfg.APIKey))
 		}
 		for _, ch := range chunk.Choices {
+			if ch.FinishReason == "stop" {
+				complete = true
+			}
 			delta := ch.Delta.Content
 			if delta == "" {
 				delta = ch.Message.Content
@@ -570,8 +579,14 @@ func (s *Service) streamOpenAIMessages(
 			}
 		}
 	}
-	if err := sc.Err(); err != nil && !errors.Is(err, context.Canceled) {
+	if ctx.Err() != nil {
+		return full.String(), ctx.Err()
+	}
+	if err := sc.Err(); err != nil {
 		return full.String(), fmt.Errorf("读取 AI 流中断：%v", redactSecret(err.Error(), cfg.APIKey))
+	}
+	if !complete {
+		return full.String(), errors.New("AI 流提前结束，请重试")
 	}
 	if tail := think.Flush(); tail != "" {
 		full.WriteString(tail)
@@ -702,6 +717,7 @@ func (s *Service) streamAnthropicMessages(
 		return full.String(), nil
 	}
 
+	complete := false
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
 	for sc.Scan() {
@@ -740,12 +756,19 @@ func (s *Service) streamAnthropicMessages(
 			}
 			return full.String(), fmt.Errorf("Anthropic 服务错误：%s", redactSecret(msg, key))
 		case "message_stop":
+			complete = true
 			goto streamDone
 		}
 	}
 streamDone:
-	if err := sc.Err(); err != nil && !errors.Is(err, context.Canceled) {
+	if ctx.Err() != nil {
+		return full.String(), ctx.Err()
+	}
+	if err := sc.Err(); err != nil {
 		return full.String(), fmt.Errorf("读取 Anthropic 流中断：%v", redactSecret(err.Error(), key))
+	}
+	if !complete {
+		return full.String(), errors.New("AI 流提前结束，请重试")
 	}
 	if tail := think.Flush(); tail != "" {
 		full.WriteString(tail)

@@ -151,3 +151,29 @@ func TestSecretRedactionOnUpstreamError(t *testing.T) {
 		t.Fatalf("secret leaked in error: %v", err)
 	}
 }
+
+func TestPartialGuideNotCached(t *testing.T) {
+	for _, cancelEarly := range []bool{false, true} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n")
+			if cancelEarly {
+				fmt.Fprint(w, "data: [DONE]\n\n")
+			}
+		}))
+		cache := &memCache{}
+		svc := New(cache, srv.Client())
+		ctx, cancel := context.WithCancel(context.Background())
+		err := svc.StreamGuide(ctx, Config{BaseURL: srv.URL, Model: "test", APIKey: "test"}, GuideRequest{Lesson: LessonContext{Kind: "course", Enid: "partial"}}, func(string) error {
+			if cancelEarly {
+				cancel()
+			}
+			return nil
+		})
+		cancel()
+		srv.Close()
+		if _, ok, _ := cache.GetAICache(GuideCacheKey("course", "partial")); err == nil || ok {
+			t.Fatalf("cancel=%v err=%v cached=%v", cancelEarly, err, ok)
+		}
+	}
+}

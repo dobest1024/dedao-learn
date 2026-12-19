@@ -260,3 +260,47 @@ func TestSearchIncludesEbookChaptersThreadsAndModels(t *testing.T) {
 		t.Fatalf("expected mental model hit, got %+v", res.MentalModels)
 	}
 }
+
+func TestCatalogShrinkAndProgress(t *testing.T) {
+	d := openLearnTestDB(t)
+	if err := d.UpsertCourseProduct(Product{Enid: "p", Kind: "course", Progress: 100}); err != nil {
+		t.Fatal(err)
+	}
+	rows := []ArticleRow{{Enid: "a", IsRead: true}, {Enid: "b"}, {Enid: "c"}}
+	for _, n := range []int{1, 3, 2, 3} {
+		if err := d.SyncCourseArticles("p", rows[:n]); err != nil {
+			t.Fatal(err)
+		}
+		p, err := d.GetProduct("p")
+		if err != nil || p.Progress != 100/n {
+			t.Fatalf("progress %d, n=%d, err=%v", p.Progress, n, err)
+		}
+		list, err := d.ListProductArticles("p")
+		if err != nil || len(list) != n {
+			t.Fatalf("list len=%d,err=%v", len(list), err)
+		}
+		if n == 2 {
+			if _, err := d.GetArticle("course", "c"); err != nil {
+				t.Fatal("lost archived lesson")
+			}
+			if _, next := d.Neighbors("course", "b"); next != "" {
+				t.Fatal("archived lesson in navigation")
+			}
+		}
+	}
+}
+
+func TestScopeBeforeSearchLimit(t *testing.T) {
+	d := openLearnTestDB(t)
+	for _, id := range []string{"outside", "inside"} {
+		if err := indexDoc(d.sql, "article", id, id, "机会成本", "机会成本"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{"成本", "机会成本"} {
+		hits, err := d.SearchIndexCandidates([]string{q}, []string{"article"}, 1, "inside")
+		if err != nil || len(hits) != 1 || hits[0].ProductEnid != "inside" {
+			t.Fatalf("hits=%v err=%v", hits, err)
+		}
+	}
+}

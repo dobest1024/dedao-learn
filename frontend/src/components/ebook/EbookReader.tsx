@@ -674,6 +674,7 @@ export function EbookReader(props: EbookReaderProps) {
           dimsOverride: targetDims,
         });
       }
+      if (token !== sessionTokenRef.current) return;
       toast("已刷新电子书目录与书摘", "success");
     } catch (e) {
       toast((e as Error).message || "刷新电子书失败", "error");
@@ -752,10 +753,9 @@ export function EbookReader(props: EbookReaderProps) {
     [enid, activeChapterId, dims, debouncedLayout],
   );
 
-  // 章节或排版参数变化时重置并只拉首批 index=0（首屏优先，绝不自动连拉多批；手动刷新进行中时跳过重置）
+  // 章节或排版参数变化时重置并只拉首批 index=0（首屏优先，绝不自动连拉多批；切章或排版变化优先于旧刷新）
   useEffect(() => {
     if (loadingInfo || !dims || !activeChapterId) return;
-    if (refreshingBookRef.current) return;
     const token = ++sessionTokenRef.current;
     inFlightRef.current = false;
     drainingRef.current = false;

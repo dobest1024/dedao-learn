@@ -415,7 +415,7 @@ export function LessonView(props: LessonViewProps) {
     async (silent = true) => {
       if (!detail || readMarkedRef.current) return;
       readMarkedRef.current = true;
-      setIsRead(true);
+      const key = loadedKeyRef.current;
       const pos =
         playerLesson?.enid === detail.lesson.enid
           ? Math.floor(playerCurrentTime)
@@ -427,9 +427,13 @@ export function LessonView(props: LessonViewProps) {
           read: true,
         });
         bumpLibrary();
+        if (key !== loadedKeyRef.current) return;
+        setIsRead(true);
         if (!silent) toast("已标记为学完", "success");
       } catch {
+        if (key !== loadedKeyRef.current) return;
         readMarkedRef.current = false;
+        toast("学完状态保存失败，请重试", "error");
       }
     },
     [detail, playerLesson?.enid, playerCurrentTime, bumpLibrary, toast],

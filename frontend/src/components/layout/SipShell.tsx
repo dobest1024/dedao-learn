@@ -303,7 +303,7 @@ export function SipShell() {
                   await api.createHighlight({
                     productEnid: first?.productEnid || "brain-ask",
                     productTitle: first?.productTitle || "问我的整个书房",
-                    lessonKind: first?.lessonKind === "odob" ? "odob" : "course",
+                    lessonKind: first?.lessonKind === "ebook" || first?.kind === "ebook" || first?.kind === "ebook_note" ? "ebook" : first?.lessonKind === "odob" ? "odob" : "course",
                     lessonEnid: first?.lessonEnid || `ask-${Date.now()}`,
                     lessonTitle: payload.title,
                     author: first?.author || "AI 书房圆桌",

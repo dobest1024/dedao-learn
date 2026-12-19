@@ -64,7 +64,7 @@ type SearchIndexHit struct {
 
 // SearchIndexCandidates 用 FTS5 trigram 对一组词项做 OR 召回（按 bm25 rank 排序，上限 limit）。
 // 3 字及以上词项走 MATCH；若全部词项不足 3 字，则退化为 LIKE 子串召回。
-func (d *DB) SearchIndexCandidates(terms []string, docTypes []string, limit int) ([]SearchIndexHit, error) {
+func (d *DB) SearchIndexCandidates(terms []string, docTypes []string, limit int, products ...string) ([]SearchIndexHit, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
@@ -97,6 +97,12 @@ func (d *DB) SearchIndexCandidates(terms []string, docTypes []string, limit int)
 			typeArgs = append(typeArgs, dt)
 		}
 		typeCond = " AND doc_type IN (" + strings.Join(ph, ",") + ")"
+	}
+	if len(products) > 0 {
+		typeCond += " AND product_enid IN (?" + strings.Repeat(",?", len(products)-1) + ")"
+		for _, id := range products {
+			typeArgs = append(typeArgs, id)
+		}
 	}
 	var rows *sql.Rows
 	var err error

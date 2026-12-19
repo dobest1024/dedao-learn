@@ -1561,7 +1561,7 @@ export const api = {
   saveAiImageConfig: (body: AiImageConfigUpdate) => put<AiImageConfig>("/api/ai/image/config", body),
   generateAiImage: (body: AiImageGenerateReq) => post<AiImageArtifact>("/api/ai/image/generate", body),
   aiImageList: (targetKey?: string) =>
-    get<{ list: AiImageArtifact[] }>(`/api/ai/image/list${qs({ targetKey })}`),
+    get<{ images: AiImageArtifact[] }>(`/api/ai/image/list${qs({ targetKey })}`),
 
   // AI 讲解视频生成
   aiVideoConfig: () => get<AiVideoConfig>("/api/ai/video/config"),
@@ -1570,7 +1570,7 @@ export const api = {
     post<{ jobId: string; status: string; job?: AiVideoJob }>("/api/ai/video/generate", body),
   aiVideoJob: (id: string) => get<AiVideoJob>(`/api/ai/video/jobs/${enc(id)}`),
   aiVideoList: (targetKey?: string) =>
-    get<{ list: AiVideoJob[] }>(`/api/ai/video/list${qs({ targetKey })}`),
+    get<{ videos: AiVideoJob[] }>(`/api/ai/video/list${qs({ targetKey })}`),
   deleteAiVideoJob: (id: string) => del<{ deleted?: boolean }>(`/api/ai/video/jobs/${enc(id)}`),
 
   // 终身学习大脑：AI 阅读记忆、快捷指令、无感关联与问书房

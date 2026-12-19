@@ -28,17 +28,25 @@ type CachedEliteDoc struct {
 }
 
 // ListCachedArticleDocs 列出所有已缓存正文或摘要的单讲（上限 limit 条，按更新时间倒序）。
-func (d *DB) ListCachedArticleDocs(limit int) ([]CachedArticleDoc, error) {
+func (d *DB) ListCachedArticleDocs(limit int, products ...string) ([]CachedArticleDoc, error) {
 	if limit <= 0 || limit > 2000 {
 		limit = 600
+	}
+	scope := ""
+	var args []any
+	if len(products) > 0 {
+		scope = " AND a.product_enid IN (?" + strings.Repeat(",?", len(products)-1) + ")"
+		for _, id := range products {
+			args = append(args, id)
+		}
 	}
 	rows, err := d.sql.Query(`SELECT a.kind, a.enid, a.product_enid,
  COALESCE(p.title, ''), a.title, COALESCE(p.author, ''), a.summary, a.plain_text, a.updated_at
 FROM articles a
 LEFT JOIN products p ON p.enid = a.product_enid
-WHERE TRIM(a.plain_text) <> '' OR TRIM(a.summary) <> ''
+WHERE (TRIM(a.plain_text) <> '' OR TRIM(a.summary) <> '')`+scope+`
 ORDER BY a.updated_at DESC
-LIMIT ?`, limit)
+LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}

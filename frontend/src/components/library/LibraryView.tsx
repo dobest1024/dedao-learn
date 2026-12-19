@@ -66,8 +66,8 @@ export function LibraryView({ category }: { category: Category }) {
       try {
         const list = await api.library(category, refresh);
         setItems(list || []);
+        await refreshLibraryCounts(refresh);
         if (refresh) {
-          await refreshLibraryCounts(true);
           toast(`已同步${CATEGORY_META[category].label}（共 ${(list || []).length} 项）`, "success");
         }
       } catch (e) {

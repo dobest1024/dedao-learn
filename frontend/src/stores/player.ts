@@ -474,7 +474,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     },
 
     loadLesson: (track, opts) => {
-      const cur = get().lesson;
+      const { lesson: cur, queue } = get();
+      const remaining = queue.filter(q => q.enid !== track.enid || q.kind !== track.kind);
+      if (remaining.length !== queue.length) set({ queue: remaining });
       const autoPlay = opts?.autoPlay ?? false;
       ensureHeartbeat();
 
@@ -624,6 +626,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
     enqueue: (track) => {
       const st = get();
+      if (st.lesson?.enid === track.enid && st.lesson.kind === track.kind) return false;
       if (st.queue.some((q) => q.enid === track.enid && q.kind === track.kind)) {
         return false;
       }

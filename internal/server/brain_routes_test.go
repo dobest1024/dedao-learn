@@ -7,8 +7,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"dedao-learn/internal/db"
 )
@@ -305,5 +308,129 @@ func TestObsidianAndAnkiIntegrations(t *testing.T) {
 	ankiRes := out["data"].(map[string]any)
 	if int(ankiRes["added"].(float64)) != 1 || int(ankiRes["total"].(float64)) != 1 {
 		t.Fatalf("unexpected anki sync result: %v", ankiRes)
+	}
+}
+
+func TestAnkiBatchesAndRetry(t *testing.T) {
+	s := newBrainTestServer(t)
+	for i := 0; i < 501; i++ {
+		if _, err := s.db.CreateReviewCard(db.ReviewCard{Front: strconv.Itoa(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[string]bool{}
+	var mu sync.Mutex
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Action string
+			Params struct {
+				Notes []struct {
+					Fields  struct{ Front string }
+					Options struct{ AllowDuplicate bool }
+				}
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		var result any = 6
+		if req.Action == "addNotes" {
+			mu.Lock()
+			defer mu.Unlock()
+			ids := make([]any, len(req.Params.Notes))
+			for i, n := range req.Params.Notes {
+				if n.Options.AllowDuplicate || !seen[n.Fields.Front] {
+					ids[i] = i + 1
+					seen[n.Fields.Front] = true
+				}
+			}
+			result = ids
+		}
+		json.NewEncoder(w).Encode(map[string]any{"result": result, "error": nil})
+	}))
+	defer mock.Close()
+	doBrainJSON(t, s, "PUT", "/api/integrations/anki", map[string]any{"url": mock.URL, "deck": "test"})
+	for _, want := range []float64{501, 0} {
+		rec, j := doBrainJSON(t, s, "POST", "/api/integrations/anki/sync", nil)
+		data, _ := j["data"].(map[string]any)
+		if rec.Code != 200 || data["total"] != float64(501) || data["added"] != want {
+			t.Fatalf("unexpected sync result %v", j)
+		}
+	}
+}
+
+func TestDiagramExport(t *testing.T) {
+	s := newBrainTestServer(t)
+	dir := filepath.Join(s.cfg.DataDir, "ai-media", "images")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "img-old.svg"), []byte("<svg/>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, base := range []string{"", "http://127.0.0.1:12345"} {
+		if got := s.embedNoteImages("图解链接：" + base + "/api/ai/media/images/img-old.svg"); got != "![图解](data:image/svg+xml;base64,PHN2Zy8+)" {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestMapDigestAndCountsFreshness(t *testing.T) {
+	b := newCountingCacheBackend("")
+	s, err := New(Config{DataDir: t.TempDir(), Backend: b, DisableMCP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now()
+	s.db.SetClock(func() time.Time { return now })
+	counts := func() float64 {
+		_, j := doBrainJSON(t, s, "GET", "/api/library/counts", nil)
+		return j["data"].([]any)[0].(map[string]any)["count"].(float64)
+	}
+	if counts() != 1 {
+		t.Fatal("initial count")
+	}
+	b.setVersion(2)
+	doBrainJSON(t, s, "GET", "/api/library", nil)
+	if counts() != 2 {
+		t.Fatal("cold list did not update counts")
+	}
+	now = now.Add(8 * 24 * time.Hour)
+	b.setVersion(3)
+	if counts() != 3 {
+		t.Fatal("stale count")
+	}
+
+	courseMap := func(refresh bool) map[string]any {
+		_, j := doBrainJSON(t, s, "POST", "/api/course/prod_econ/map", map[string]any{"refresh": refresh})
+		return j["data"].(map[string]any)
+	}
+	if err := s.db.SyncCourseArticles("prod_econ", mkOngoingBundle("prod_econ", 1, false).Articles); err != nil {
+		t.Fatal(err)
+	}
+	old := courseMap(false)
+	if err := s.db.SyncCourseArticles("prod_econ", mkOngoingBundle("prod_econ", 3, false).Articles); err != nil {
+		t.Fatal(err)
+	}
+	if courseMap(false)["stale"] != true || courseMap(true)["catalogHash"] == old["catalogHash"] || courseMap(false)["stale"] == true {
+		t.Fatal("course map freshness")
+	}
+
+	digest := func() map[string]any {
+		_, j := doBrainJSON(t, s, "GET", "/api/stats/weekly-digest", nil)
+		return j["data"].(map[string]any)
+	}
+	if digest()["actionsOpen"] != float64(0) {
+		t.Fatal("unexpected initial action")
+	}
+	a, err := s.db.CreateActionItem(db.ActionItem{Text: "check"})
+	if err != nil || digest()["actionsOpen"] != float64(1) {
+		t.Fatalf("open actions %v", err)
+	}
+	done := "done"
+	if _, err = s.db.UpdateActionItem(a.ID, db.ActionItemPatch{Status: &done}); err != nil || digest()["actionsCompleted"] != float64(1) {
+		t.Fatalf("completed actions %v", err)
 	}
 }

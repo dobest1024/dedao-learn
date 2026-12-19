@@ -124,15 +124,33 @@ func scanArticle(sc interface{ Scan(...any) error }) (ArticleRow, error) {
 
 // SyncCourseArticles 同步课程/合集下的单讲目录（保留本地已读、播放位置、离线路径、已缓存正文）。
 func (d *DB) SyncCourseArticles(productEnid string, rows []ArticleRow) error {
+	return d.saveCourseArticles(productEnid, rows, true)
+}
+
+// MergeCourseArticles 在上游只返回部分讲次时保留已有目录。
+func (d *DB) MergeCourseArticles(productEnid string, rows []ArticleRow) error {
+	return d.saveCourseArticles(productEnid, rows, false)
+}
+
+func (d *DB) saveCourseArticles(productEnid string, rows []ArticleRow, complete bool) error {
 	tx, err := d.sql.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	now := d.now().Unix()
+	// 完整目录中消失的讲次保留正文与笔记，负序号表示不参与导航和进度。
+	if len(rows) == 0 {
+		return nil
+	}
+	if complete {
+		if _, err := tx.Exec(`UPDATE articles SET seq=-1 WHERE product_enid=? AND seq>=0`, productEnid); err != nil {
+			return err
+		}
+	}
 	for i, a := range rows {
 		if a.Enid == "" {
-			continue
+			return errors.New("课程目录缺少讲次 ID")
 		}
 		kind := nz(a.Kind, "course")
 		_, err := tx.Exec(`INSERT INTO articles(kind,enid,product_enid,chapter_id,order_num,seq,title,summary,publish_time,duration,has_video,is_read,is_free_try,audio_alias_id,updated_at)
@@ -156,7 +174,19 @@ ON CONFLICT(kind,enid) DO UPDATE SET
 			return err
 		}
 	}
+	if complete && nz(rows[0].Kind, "course") == "course" {
+		if err := updateCourseProgress(tx, productEnid); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+func updateCourseProgress(tx *sql.Tx, id string) error {
+	_, err := tx.Exec(`UPDATE products SET progress=COALESCE(
+        (SELECT SUM(is_read)*100/COUNT(*) FROM articles WHERE product_enid=? AND seq>=0),progress)
+        WHERE enid=?`, id, id)
+	return err
 }
 
 // SaveLessonContent 在打开单讲时把结构化 blocks、纯文本、elite 划重点写入 DB 并更新 FTS5 索引。
@@ -291,7 +321,7 @@ func (d *DB) GetOdobArticle(id string) (ArticleRow, error) {
 
 // ListProductArticles 获取某课程下所有单讲（按 seq 升序）。
 func (d *DB) ListProductArticles(productEnid string) ([]ArticleRow, error) {
-	rows, err := d.sql.Query(`SELECT `+articleCols+` FROM articles a WHERE a.product_enid=? ORDER BY a.seq ASC, a.order_num ASC`, productEnid)
+	rows, err := d.sql.Query(`SELECT `+articleCols+` FROM articles a WHERE a.product_enid=? AND a.seq>=0 ORDER BY a.seq ASC, a.order_num ASC`, productEnid)
 	if err != nil {
 		return nil, err
 	}
@@ -363,14 +393,20 @@ func (d *DB) SaveLessonProgress(kind, enid string, position float64, duration in
 	_ = tx.QueryRow(`SELECT product_enid FROM articles WHERE kind=? AND enid=?`, kind, enid).Scan(&prodEnid)
 	if prodEnid != "" {
 		_, _ = tx.Exec(`UPDATE products SET last_studied_at=MAX(last_studied_at,?) WHERE enid=?`, now, prodEnid)
-		var total, readCnt int
-		_ = tx.QueryRow(`SELECT COUNT(1), COALESCE(SUM(is_read),0) FROM articles WHERE product_enid=?`, prodEnid).Scan(&total, &readCnt)
-		if total > 0 && readCnt > 0 {
-			prog := readCnt * 100 / total
-			if prog > 100 {
-				prog = 100
+		if kind == "course" {
+			if err := updateCourseProgress(tx, prodEnid); err != nil {
+				return err
 			}
-			_, _ = tx.Exec(`UPDATE products SET progress=MAX(progress,?) WHERE enid=?`, prog, prodEnid)
+		} else {
+			var total, readCnt int
+			_ = tx.QueryRow(`SELECT COUNT(1), COALESCE(SUM(is_read),0) FROM articles WHERE product_enid=?`, prodEnid).Scan(&total, &readCnt)
+			if total > 0 && readCnt > 0 {
+				prog := readCnt * 100 / total
+				if prog > 100 {
+					prog = 100
+				}
+				_, _ = tx.Exec(`UPDATE products SET progress=MAX(progress,?) WHERE enid=?`, prog, prodEnid)
+			}
 		}
 	}
 	return tx.Commit()
@@ -387,7 +423,7 @@ ON CONFLICT(kind,enid) DO UPDATE SET local_audio_path=excluded.local_audio_path,
 
 // LastLessonForProduct 返回某课程最近学习的一讲（若有）。
 func (d *DB) LastLessonForProduct(productEnid string) (enid, title string, ok bool) {
-	err := d.sql.QueryRow(`SELECT enid, title FROM articles WHERE product_enid=? AND (last_studied_at>0 OR listen_position>0 OR is_read=1) ORDER BY last_studied_at DESC, seq DESC LIMIT 1`, productEnid).Scan(&enid, &title)
+	err := d.sql.QueryRow(`SELECT enid, title FROM articles WHERE product_enid=? AND seq>=0 AND (last_studied_at>0 OR listen_position>0 OR is_read=1) ORDER BY last_studied_at DESC, seq DESC LIMIT 1`, productEnid).Scan(&enid, &title)
 	if err != nil || enid == "" {
 		return "", "", false
 	}

@@ -515,6 +515,8 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   });
   const [videoOptsHydrated, setVideoOptsHydrated] = useState(false);
   const [runningVideoJob, setRunningVideoJob] = useState<AiVideoJob | null>(null);
+  const [mediaHistory, setMediaHistory] = useState<ChatTurn[]>([]);
+  const mediaEpoch = useRef(0);
   const videoPollTimerRef = useRef<number | null>(null);
   const lastVideoPromptRef = useRef<string>("");
   const contextKeyRef = useRef<string>(contextKey);
@@ -546,6 +548,10 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     leaveConversation();
     stopVideoPoll();
     setRunningVideoJob(null);
+    setImageGenBusy(false);
+    setImageGenError(null);
+    setMediaHistory([]);
+    mediaEpoch.current++;
     setGuideBusy(false);
     setChatBusy(false);
     setGuideError(null);
@@ -725,7 +731,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     const cleanText = opts.text.trim();
     if (!cleanText) return null;
     const lessonEnidVal = isEbook
-      ? `ebook:${ebookContext!.enid}${ebookContext!.chapterId ? `:${ebookContext!.chapterId}` : ""}`
+      ? ebookContext!.chapterId || ebookContext!.enid
       : detail!.lesson.enid;
     const lessonKindVal = isEbook ? ("ebook" as const) : detail!.lesson.kind;
     try {
@@ -1176,6 +1182,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     const ratioToUse = overrideRatio || imageGenRatio;
     lastImageReqRef.current = { prompt: rawPrompt, ratio: ratioToUse };
     setImageGenError(null);
+    const epoch = mediaEpoch.current;
     setImageGenBusy(true);
     setImageGenRatio(ratioToUse);
     if (!overridePrompt && question.trim()) setQuestion("");
@@ -1203,6 +1210,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
         targetKey: contextKey,
         aspectRatio: overrideRatio,
       });
+      if (epoch !== mediaEpoch.current) return;
       const resolvedArt: AiImageArtifact = {
         ...res,
         url: apiUrl(res.url),
@@ -1224,17 +1232,18 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
       scrollChatBottom();
     } catch (e) {
       const msg = (e as Error).message || "生图失败，请检查生图配置";
+      if (epoch !== mediaEpoch.current) return;
       setImageGenError(msg);
       toast(msg, "error");
     } finally {
-      setImageGenBusy(false);
+      if (epoch === mediaEpoch.current) setImageGenBusy(false);
     }
   };
 
   const handleSaveImageAsNote = async (img: AiImageArtifact) => {
     await persistHighlightRecord({
       text: `AI 视觉图解 · ${img.title || itemTitle}`,
-      note: `${img.prompt}\n\n图解链接：${img.url}`,
+      note: `${img.prompt}\n\n图解链接：${new URL(img.url, window.location.href).pathname}`,
       blockIndex: -1,
       color: "celadon",
       successToast: "已将视觉图解存入本地笔记",
@@ -1260,7 +1269,87 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     }
   };
 
+  const watchVideo = (jobId: string, pollContextKey: string) => {
+    stopVideoPoll();
+    let pending = false;
+    const current = () => videoPollTimerRef.current === timer && contextKeyRef.current === pollContextKey;
+    const timer = window.setInterval(async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const latest = await api.aiVideoJob(jobId);
+        if (!current()) return;
+        const job = normalizeVideoJobUrls(latest);
+        if (job.status === "done") {
+          stopVideoPoll();
+          setRunningVideoJob(null);
+          const turn: ChatTurn = {
+            id: "a-vid-" + job.id,
+            role: "assistant",
+            content: `已生成讲解视频：《${job.title}》`,
+            videoArtifact: job,
+          };
+          setTurns(cur => {
+            const next = [...cur, turn];
+            chatCache.set(pollContextKey, next);
+            return next;
+          });
+          scrollChatBottom();
+          toast(turn.content, "success");
+        } else if (job.status === "cancelled") {
+          stopVideoPoll();
+          setRunningVideoJob(null);
+        } else {
+          if (job.status === "error") {
+            stopVideoPoll();
+            toast(job.error || "视频生成失败", "error");
+          }
+          setRunningVideoJob(job);
+        }
+      } catch (err) {
+        if (!current()) return;
+        stopVideoPoll();
+        setRunningVideoJob(prev => prev && {
+          ...prev, status: "error", error: (err as Error).message || "查询视频进度失败",
+        });
+      } finally {
+        pending = false;
+      }
+    }, 800);
+    videoPollTimerRef.current = timer;
+  };
+
+  useEffect(() => {
+    if (!contextKey) return;
+    let alive = true;
+    void api.aiImageList?.(contextKey).then(({ images }) => {
+      if (!alive) return;
+      setMediaHistory(prev => [...prev, ...images.map((img): ChatTurn => ({
+        id: "img-" + img.id, role: "assistant", content: img.title || "视觉图解",
+        imageArtifact: { ...img, url: apiUrl(img.url) },
+      }))]);
+    }).catch(() => {});
+    void api.aiVideoList?.(contextKey).then(({ videos }) => {
+      if (!alive) return;
+      setMediaHistory(prev => [...prev, ...videos.filter(v => v.status === "done").map((v): ChatTurn => ({
+        id: "vid-" + v.id, role: "assistant", content: v.title, videoArtifact: normalizeVideoJobUrls(v),
+      }))]);
+      const pending = videos.find(v => !["done","error","cancelled"].includes(v.status));
+      if (pending && videoPollTimerRef.current === null) {
+        setRunningVideoJob(normalizeVideoJobUrls(pending));
+        watchVideo(pending.id, contextKey);
+      }
+    }).catch(() => {});
+    return () => { alive = false; mediaEpoch.current++; stopVideoPoll(); };
+  }, [contextKey, stopVideoPoll]);
+
+  const displayedTurns = [...mediaHistory.filter(m => !turns.some(t =>
+    (m.imageArtifact && m.imageArtifact.id === t.imageArtifact?.id) ||
+    (m.videoArtifact && m.videoArtifact.id === t.videoArtifact?.id)
+  )), ...turns];
+
   const handleStartVideoGen = async (overridePrompt?: string) => {
+    const epoch = mediaEpoch.current;
     if (!hasContext) return;
     if (runningVideoJob && runningVideoJob.status !== "done" && runningVideoJob.status !== "error") {
       toast("当前内容正在制作讲解视频，请稍候", "info");
@@ -1307,6 +1396,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
         strategy: videoQuickOpts.strategy,
       });
 
+      if (epoch !== mediaEpoch.current) return;
       const jobId = started.jobId;
       const initialJob: AiVideoJob = normalizeVideoJobUrls(
         started.job || {
@@ -1322,63 +1412,9 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
       setRunningVideoJob(initialJob);
       scrollChatBottom();
 
-      const pollContextKey = contextKey;
-      stopVideoPoll();
-      videoPollTimerRef.current = window.setInterval(() => {
-        void api
-          .aiVideoJob(jobId)
-          .then((latest) => {
-            const norm = normalizeVideoJobUrls(latest);
-            const stillSameLesson = contextKeyRef.current === pollContextKey;
-            if (norm.status === "done") {
-              stopVideoPoll();
-              const botTurn: ChatTurn = {
-                id: `a-vid-${norm.id}`,
-                role: "assistant",
-                content: `已生成讲解视频：《${norm.title}》`,
-                videoArtifact: norm,
-              };
-              if (stillSameLesson) {
-                setRunningVideoJob(null);
-                setTurns((cur) => {
-                  const next = [...cur, botTurn];
-                  if (pollContextKey) chatCache.set(pollContextKey, next);
-                  return next;
-                });
-                scrollChatBottom();
-              } else if (pollContextKey) {
-                const prev = chatCache.get(pollContextKey) || [];
-                chatCache.set(pollContextKey, [...prev, botTurn]);
-              }
-              toast(`《${norm.title}》讲解视频已生成`, "success");
-            } else if (norm.status === "error" || norm.status === "cancelled") {
-              stopVideoPoll();
-              if (!stillSameLesson) return;
-              if (norm.status === "cancelled") {
-                setRunningVideoJob(null);
-              } else {
-                setRunningVideoJob(norm);
-                toast(`视频生成失败：${norm.error || "处理异常"}`, "error");
-              }
-            } else if (stillSameLesson) {
-              setRunningVideoJob(norm);
-            }
-          })
-          .catch((err) => {
-            stopVideoPoll();
-            if (contextKeyRef.current !== pollContextKey) return;
-            setRunningVideoJob((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    status: "error",
-                    error: (err as Error).message || "查询视频进度失败",
-                  }
-                : null,
-            );
-          });
-      }, 800);
+      watchVideo(jobId, contextKey);
     } catch (e) {
+      if (epoch !== mediaEpoch.current) return;
       const msg = (e as Error).message || "视频生成启动失败";
       setRunningVideoJob({
         id: `vid-err-${Date.now()}`,
@@ -1579,7 +1615,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
             ) : null}
 
             <div ref={chatListRef} className="dd-chat-list" data-testid="ai-chat-list">
-              {turns.length === 0 ? (
+              {displayedTurns.length === 0 ? (
                 <div className="dd-chat-empty">
                   <div
                     style={{
@@ -1613,7 +1649,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                   </div>
                 </div>
               ) : (
-                turns.map((t) => (
+                displayedTurns.map((t) => (
                   <div
                     key={t.id}
                     data-testid={`ai-chat-turn-${t.role}`}

@@ -104,7 +104,7 @@ ON CONFLICT(enid) DO UPDATE SET category=excluded.category, kind=excluded.kind,
  title=excluded.title, author=excluded.author, intro=excluded.intro,
  cover_url=CASE WHEN excluded.cover_url<>'' THEN excluded.cover_url ELSE products.cover_url END,
  total_count=excluded.total_count, publish_count=excluded.publish_count,
- progress=MAX(products.progress, excluded.progress), is_finished=excluded.is_finished, remote_group=excluded.remote_group,
+ progress=CASE WHEN products.kind='course' AND products.course_json<>'' THEN products.progress ELSE MAX(products.progress, excluded.progress) END, is_finished=excluded.is_finished, remote_group=excluded.remote_group,
  in_library=1, sort_order=excluded.sort_order, last_studied_at=MAX(products.last_studied_at, excluded.last_studied_at), updated_at=excluded.updated_at`,
 			p.Enid, category, nz(p.Kind, defaultKindForCategory(category)), p.AliasID, p.ClassID, p.Title, p.Author, p.Intro, p.Cover, p.TotalCount, p.PublishCount, p.Progress, b2i(p.IsFinished), p.RemoteGroup, i, p.LastStudiedAt, now)
 		if err != nil {
@@ -185,7 +185,7 @@ ON CONFLICT(enid) DO UPDATE SET
  class_id=CASE WHEN excluded.class_id<>0 THEN excluded.class_id ELSE products.class_id END,
  total_count=CASE WHEN excluded.total_count<>0 THEN excluded.total_count ELSE products.total_count END,
  publish_count=CASE WHEN excluded.publish_count<>0 THEN excluded.publish_count ELSE products.publish_count END,`+finishedClause+`
- progress=MAX(products.progress, excluded.progress),
+ progress=CASE WHEN products.kind='course' AND products.course_json<>'' THEN products.progress ELSE MAX(products.progress, excluded.progress) END,
  last_studied_at=MAX(products.last_studied_at, excluded.last_studied_at),
  updated_at=excluded.updated_at`,
 		p.Enid, cat, insertKind, p.AliasID, p.ClassID, p.Title, p.Author, p.Intro, p.Cover, p.TotalCount, p.PublishCount, p.Progress, b2i(p.IsFinished), p.RemoteGroup, p.LastStudiedAt, now,
@@ -250,6 +250,13 @@ func (d *DB) BatchUpsertCatalogProducts(list []Product) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// CountLibraryProducts 统计分类下已购项目数。
+func (d *DB) CountLibraryProducts(category string) (int, error) {
+	var n int
+	err := d.sql.QueryRow("SELECT COUNT(*) FROM products WHERE category=? AND in_library=1", category).Scan(&n)
+	return n, err
 }
 
 // ListProducts 列出某分类（空为全部）的已购书房产品：置顶优先，再按远程顺序。
