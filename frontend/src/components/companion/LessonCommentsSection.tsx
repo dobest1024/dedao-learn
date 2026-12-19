@@ -120,7 +120,12 @@ export interface LessonCommentsSectionProps {
   onOpenPoster: (c: Comment) => void;
 }
 
-export function LessonCommentsSection({
+export function LessonCommentsSection(props: LessonCommentsSectionProps) {
+  const uid = useAppStore((s) => s.user?.uidHazy);
+  return <CommentSession key={JSON.stringify([uid, props.kind, props.enid])} {...props} />;
+}
+
+function CommentSession({
   kind,
   enid,
   productTitle,
@@ -178,25 +183,8 @@ export function LessonCommentsSection({
   const followStampRef = useRef<Map<string, number>>(new Map());
   const requestSeqRef = useRef(0);
 
-  // 切换单讲时重置状态
-  useEffect(() => {
-    requestSeqRef.current += 1;
-    setComments([]);
-    setMyComments([]);
-    setPage(1);
-    setHasMore(false);
-    setInitialized(false);
-    setTabTotals({});
-    setReplyThreads({});
-    setDraft("");
-    setSelectedTopic(null);
-    setIsPublic(true);
-    setFullscreenOpen(false);
-    setPublishConfirmOpen(false);
-    setDeleteTarget(null);
-    setReportTarget(null);
-    setLightbox(null);
-  }, [kind, enid]);
+  const expectedUid = user?.uidHazy;
+  useEffect(() => () => { requestSeqRef.current++; }, []);
 
   // 灯箱 Esc / 左右键
   useEffect(() => {
@@ -360,14 +348,14 @@ export function LessonCommentsSection({
   };
 
   const confirmPublish = async () => {
-    if (!canSubmitDraft) return;
+    if (!canSubmitDraft || !expectedUid || useAppStore.getState().user?.uidHazy !== expectedUid) return;
     setPublishing(true);
     try {
       const created = await api.createComment(enid, {
         content: trimmedDraft,
         public: isPublic,
         topicId: selectedTopic?.id,
-      });
+      }, expectedUid);
       toast("已发表", "success");
       setDraft("");
       setSelectedTopic(null);
@@ -411,7 +399,7 @@ export function LessonCommentsSection({
     setMyComments(applyUpdate);
 
     try {
-      await api.likeComment(c.id, nextLiked);
+      await api.likeComment(c.id, nextLiked, expectedUid);
     } catch (e: any) {
       setComments(applyRollback);
       setMyComments(applyRollback);
@@ -438,7 +426,7 @@ export function LessonCommentsSection({
     setMyComments(applyFollow(nextFollow));
 
     try {
-      await api.followUser(uid, true);
+      await api.followUser(uid, true, expectedUid);
       toast(`已关注 ${c.author}`, "success");
     } catch (e: any) {
       setComments(applyFollow(prevFollow));
@@ -453,7 +441,7 @@ export function LessonCommentsSection({
     setDeleting(true);
     const targetId = deleteTarget.id;
     try {
-      await api.deleteComment(targetId, { kind, enid });
+      await api.deleteComment(targetId, { kind, enid }, expectedUid);
       setComments((prev) => prev.filter((item) => item.id !== targetId));
       setMyComments((prev) => prev.filter((item) => item.id !== targetId));
       setDeleteTarget(null);
@@ -506,7 +494,7 @@ export function LessonCommentsSection({
       await api.reportComment(reportTarget.id, {
         info,
         authorUid: reportTarget.authorUid || "",
-      });
+      }, expectedUid);
       setReportTarget(null);
       toast("已提交举报", "success");
     } catch (e: any) {

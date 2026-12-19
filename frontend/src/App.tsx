@@ -5,6 +5,7 @@ import { useAppStore } from "./stores/app";
 
 export function App() {
   const booting = useAppStore((s) => s.booting);
+  const account = useAppStore((s) => s.user?.uidHazy);
   const bootstrap = useAppStore((s) => s.bootstrap);
 
   useEffect(() => {
@@ -18,7 +19,7 @@ export function App() {
           <Spinner size={20} label="正在打开细品得到…" />
         </div>
       ) : (
-        <SipShell />
+        <SipShell key={account ?? "guest"} />
       )}
       <ToastHost />
     </div>

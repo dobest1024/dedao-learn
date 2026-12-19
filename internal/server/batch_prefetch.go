@@ -193,7 +193,7 @@ func countCachedArticles(articles []db.ArticleRow) int {
 }
 
 func (s *Server) registerBatchPrefetchRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/library/batch-prefetch", s.handleStartBatchPrefetch)
+	mux.HandleFunc("POST /api/library/batch-prefetch", s.accountHandler(s.handleStartBatchPrefetch, false))
 	mux.HandleFunc("GET /api/library/batch-prefetch", s.handleGetBatchPrefetch)
 	mux.HandleFunc("DELETE /api/library/batch-prefetch", s.handleStopBatchPrefetch)
 }
@@ -283,6 +283,11 @@ func (s *Server) handleGetBatchPrefetch(w http.ResponseWriter, _ *http.Request) 
 
 // DELETE /api/library/batch-prefetch
 func (s *Server) handleStopBatchPrefetch(w http.ResponseWriter, _ *http.Request) {
+	stopped := s.stopBatchPrefetch()
+	writeOK(w, map[string]any{"stopped": stopped, "status": s.batchPrefetch.snapshot()})
+}
+
+func (s *Server) stopBatchPrefetch() bool {
 	m := s.batchPrefetch
 	m.mu.Lock()
 	stopped := false
@@ -300,7 +305,7 @@ func (s *Server) handleStopBatchPrefetch(w http.ResponseWriter, _ *http.Request)
 	if cancel != nil {
 		cancel()
 	}
-	writeOK(w, map[string]any{"stopped": stopped, "status": m.snapshot()})
+	return stopped
 }
 
 func (s *Server) runBatchPrefetch(run *batchPrefetchRun) {

@@ -467,6 +467,10 @@ func (s *Server) handleStopCoursePrefetch(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, "bad_request", "缺少课程 enid")
 		return
 	}
+	writeOK(w, map[string]any{"stopped": s.stopCoursePrefetch(enid)})
+}
+
+func (s *Server) stopCoursePrefetch(enid string) bool {
 	var cancel context.CancelFunc
 	stopped := false
 	s.coursePrefetch.mu.Lock()
@@ -479,5 +483,5 @@ func (s *Server) handleStopCoursePrefetch(w http.ResponseWriter, r *http.Request
 	if cancel != nil {
 		cancel()
 	}
-	writeOK(w, map[string]any{"stopped": stopped})
+	return stopped
 }

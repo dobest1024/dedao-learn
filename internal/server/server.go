@@ -82,6 +82,8 @@ type Server struct {
 	proxyClient    *http.Client
 	handler        http.Handler
 
+	accountMu  sync.RWMutex
+	libraryUID string
 	qrMu       sync.Mutex
 	qrSessions map[string]qrEntry
 
@@ -199,6 +201,13 @@ func New(cfg Config) (*Server, error) {
 		lessonUpgradeTried: map[string]time.Time{},
 		commentLimits:      map[string]time.Time{},
 	}
+	if s.backend != nil {
+		s.libraryUID = s.activeUID()
+		if err := d.ActivateLibrary(s.libraryUID); err != nil {
+			s.Close()
+			return nil, err
+		}
+	}
 	s.handler = s.withSecurity(s.buildMux())
 	s.startLearnBackground()
 	return s, nil
@@ -245,46 +254,89 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handler.ServeHTTP(w, r)
 }
 
+// 切换账号时串行更新已购投影。评论写操作同时核对用户点击确认时的账号。
+func (s *Server) accountHandler(next http.HandlerFunc, changesAccount bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if changesAccount {
+			s.accountMu.Lock()
+			defer s.accountMu.Unlock()
+		} else {
+			s.accountMu.RLock()
+			if s.libraryUID != s.activeUID() {
+				s.accountMu.RUnlock()
+				s.accountMu.Lock()
+				defer s.accountMu.Unlock()
+				if !s.updateLibraryAccount(w) {
+					return
+				}
+			} else {
+				defer s.accountMu.RUnlock()
+			}
+			if r.URL.Query().Has("expectedUid") && r.URL.Query().Get("expectedUid") != s.activeUID() {
+				writeErr(w, http.StatusConflict, "account_changed", "账号已切换，请重新确认")
+				return
+			}
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) updateLibraryAccount(w http.ResponseWriter) bool {
+	uid := s.activeUID()
+	if s.libraryUID == uid {
+		return true
+	}
+	s.stopBatchPrefetch()
+	s.stopCoursePrefetch("*")
+	s.stopEbookPrefetch("*")
+	if err := s.db.ActivateLibrary(uid); err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", "恢复当前账号书房失败")
+		return false
+	}
+	s.libraryUID = uid
+	return true
+}
+
 func (s *Server) buildMux() http.Handler {
 	mux := http.NewServeMux()
 
 	// 应用与认证
 	mux.HandleFunc("GET /api/app/info", s.handleAppInfo)
-	mux.HandleFunc("GET /api/auth/me", s.handleAuthMe)
-	mux.HandleFunc("GET /api/auth/accounts", s.handleAuthAccounts)
+	mux.HandleFunc("GET /api/auth/me", s.accountHandler(s.handleAuthMe, false))
+	mux.HandleFunc("GET /api/auth/accounts", s.accountHandler(s.handleAuthAccounts, false))
 	mux.HandleFunc("POST /api/auth/qrcode", s.handleCreateQR)
-	mux.HandleFunc("GET /api/auth/qrcode/{id}", s.handlePollQR)
-	mux.HandleFunc("POST /api/auth/cookie", s.handleLoginCookie)
-	mux.HandleFunc("POST /api/auth/switch", s.handleSwitchAccount)
-	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+	mux.HandleFunc("GET /api/auth/qrcode/{id}", s.accountHandler(s.handlePollQR, true))
+	mux.HandleFunc("POST /api/auth/cookie", s.accountHandler(s.handleLoginCookie, true))
+	mux.HandleFunc("POST /api/auth/switch", s.accountHandler(s.handleSwitchAccount, true))
+	mux.HandleFunc("POST /api/auth/logout", s.accountHandler(s.handleLogout, true))
 
 	// 书房
-	mux.HandleFunc("GET /api/library/counts", s.handleLibraryCounts)
-	mux.HandleFunc("GET /api/library", s.handleLibrary)
+	mux.HandleFunc("GET /api/library/counts", s.accountHandler(s.handleLibraryCounts, false))
+	mux.HandleFunc("GET /api/library", s.accountHandler(s.handleLibrary, false))
 	mux.HandleFunc("PATCH /api/products/{enid}", s.handlePatchProduct)
-	mux.HandleFunc("GET /api/recent", s.handleRecent)
+	mux.HandleFunc("GET /api/recent", s.accountHandler(s.handleRecent, false))
 
 	// 官方全库与全站搜索（免登录可用）
 	mux.HandleFunc("GET /api/catalog/filter", s.handleCatalogFilter)
-	mux.HandleFunc("GET /api/catalog/products", s.handleCatalogProducts)
-	mux.HandleFunc("GET /api/catalog/search", s.handleCatalogSearch)
+	mux.HandleFunc("GET /api/catalog/products", s.accountHandler(s.handleCatalogProducts, false))
+	mux.HandleFunc("GET /api/catalog/search", s.accountHandler(s.handleCatalogSearch, false))
 
 	// 课程与单讲
-	mux.HandleFunc("GET /api/course/{enid}", s.handleCourse)
-	mux.HandleFunc("POST /api/course/{enid}/prefetch", s.handleStartCoursePrefetch)
+	mux.HandleFunc("GET /api/course/{enid}", s.accountHandler(s.handleCourse, false))
+	mux.HandleFunc("POST /api/course/{enid}/prefetch", s.accountHandler(s.handleStartCoursePrefetch, false))
 	mux.HandleFunc("GET /api/course/{enid}/prefetch", s.handleGetCoursePrefetch)
 	mux.HandleFunc("DELETE /api/course/{enid}/prefetch", s.handleStopCoursePrefetch)
-	mux.HandleFunc("GET /api/lesson/{kind}/{enid}", s.handleLesson)
-	mux.HandleFunc("GET /api/lesson/{kind}/{enid}/comments", s.handleComments)
-	mux.HandleFunc("GET /api/lesson/{kind}/{enid}/comments/mine", s.handleMyComments)
-	mux.HandleFunc("POST /api/lesson/course/{enid}/comments", s.handleCreateComment)
+	mux.HandleFunc("GET /api/lesson/{kind}/{enid}", s.accountHandler(s.handleLesson, false))
+	mux.HandleFunc("GET /api/lesson/{kind}/{enid}/comments", s.accountHandler(s.handleComments, false))
+	mux.HandleFunc("GET /api/lesson/{kind}/{enid}/comments/mine", s.accountHandler(s.handleMyComments, false))
+	mux.HandleFunc("POST /api/lesson/course/{enid}/comments", s.accountHandler(s.handleCreateComment, false))
 	mux.HandleFunc("GET /api/comments/report-reasons", s.handleReportReasons)
 	mux.HandleFunc("GET /api/comments/topics", s.handleCommentTopics)
 	mux.HandleFunc("GET /api/comments/{noteId}/replies", s.handleCommentReplies)
-	mux.HandleFunc("POST /api/comments/{noteId}/like", s.handleLikeComment)
-	mux.HandleFunc("DELETE /api/comments/{noteId}", s.handleDeleteComment)
-	mux.HandleFunc("POST /api/comments/{noteId}/report", s.handleReportComment)
-	mux.HandleFunc("POST /api/users/{uid}/follow", s.handleFollowUser)
+	mux.HandleFunc("POST /api/comments/{noteId}/like", s.accountHandler(s.handleLikeComment, false))
+	mux.HandleFunc("DELETE /api/comments/{noteId}", s.accountHandler(s.handleDeleteComment, false))
+	mux.HandleFunc("POST /api/comments/{noteId}/report", s.accountHandler(s.handleReportComment, false))
+	mux.HandleFunc("POST /api/users/{uid}/follow", s.accountHandler(s.handleFollowUser, false))
 	mux.HandleFunc("POST /api/lesson/{kind}/{enid}/progress", s.handleSaveProgress)
 
 	// 媒体与图片代理
@@ -327,11 +379,11 @@ func (s *Server) buildMux() http.Handler {
 	mux.HandleFunc("POST /api/reveal", s.handleReveal)
 
 	// 电子书
-	mux.HandleFunc("GET /api/ebook/{enid}/detail", s.handleEbookDetail)
+	mux.HandleFunc("GET /api/ebook/{enid}/detail", s.accountHandler(s.handleEbookDetail, false))
 	mux.HandleFunc("GET /api/ebook/{enid}/info", s.handleEbookInfo)
 	mux.HandleFunc("GET /api/ebook/{enid}/pages", s.handleEbookPages)
-	mux.HandleFunc("GET /api/ebook/{enid}/notes", s.handleEbookNotes)
-	mux.HandleFunc("POST /api/ebook/{enid}/prefetch", s.handleStartEbookPrefetch)
+	mux.HandleFunc("GET /api/ebook/{enid}/notes", s.accountHandler(s.handleEbookNotes, false))
+	mux.HandleFunc("POST /api/ebook/{enid}/prefetch", s.accountHandler(s.handleStartEbookPrefetch, false))
 	mux.HandleFunc("GET /api/ebook/{enid}/prefetch", s.handleGetEbookPrefetch)
 	mux.HandleFunc("DELETE /api/ebook/{enid}/prefetch", s.handleStopEbookPrefetch)
 
@@ -565,6 +617,9 @@ func (s *Server) handlePollQR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st, user, err := entry.flow.Check()
+	if !s.updateLibraryAccount(w) {
+		return
+	}
 	if err != nil {
 		s.writeBackendErr(w, err)
 		return
@@ -602,6 +657,9 @@ func (s *Server) handleLoginCookie(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, err := s.backend.LoginWithCookie(req.Cookie)
+	if !s.updateLibraryAccount(w) {
+		return
+	}
 	if err != nil {
 		s.writeBackendErr(w, err)
 		return
@@ -622,6 +680,9 @@ func (s *Server) handleSwitchAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, err := s.backend.SwitchAccount(strings.TrimSpace(req.UIDHazy))
+	if !s.updateLibraryAccount(w) {
+		return
+	}
 	if err != nil {
 		s.writeBackendErr(w, err)
 		return
@@ -638,7 +699,11 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		UIDHazy string `json:"uidHazy"`
 	}
 	_ = decodeJSON(r, &req)
-	if err := s.backend.Logout(strings.TrimSpace(req.UIDHazy)); err != nil {
+	err := s.backend.Logout(strings.TrimSpace(req.UIDHazy))
+	if !s.updateLibraryAccount(w) {
+		return
+	}
+	if err != nil {
 		s.writeBackendErr(w, err)
 		return
 	}
@@ -703,7 +768,7 @@ func (s *Server) handleLibraryCounts(w http.ResponseWriter, r *http.Request) {
 	refresh := isRefreshQuery(r)
 	uid := s.activeUID()
 
-	if !refresh {
+	if !refresh && uid != "" {
 		if payload, _, _, ok, err := s.db.GetEntityCache("library_counts", uid); err == nil && ok && payload != "" {
 			var cached []CategoryCount
 			if json.Unmarshal([]byte(payload), &cached) == nil && len(cached) > 0 {
@@ -723,13 +788,9 @@ func (s *Server) handleLibraryCounts(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 本地数据库兜底统计（匿名状态下同步写入 entity_cache("", ...) 供后续 0ms 命中）
+	// 本地数据库兜底统计
 	out := s.localLibraryCounts()
-	if uid == "" {
-		if raw, mErr := json.Marshal(out); mErr == nil {
-			_ = s.db.PutEntityCache("library_counts", "", string(raw), 0)
-		}
-	}
+
 	writeOK(w, out)
 }
 
@@ -783,7 +844,7 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 			s.writeBackendErr(w, err)
 			return
 		}
-		if err := s.db.SyncProducts(cat, remote); err != nil {
+		if err := s.db.SyncAccountProducts(uid, cat, remote); err != nil {
 			if staleFetch {
 				writeOK(w, local)
 				return
@@ -2561,7 +2622,7 @@ func (s *Server) handleEbookDetail(w http.ResponseWriter, r *http.Request) {
 	loggedIn := s.backend != nil && s.backend.LoggedIn()
 
 	if !refresh {
-		if payload, authState, _, ok, err := s.db.GetEntityCache("ebook_detail", enid); err == nil && ok && payload != "" {
+		if payload, authState, _, ok, err := s.db.GetEntityCache("ebook_detail_v2", s.activeUID()+":"+enid); err == nil && ok && payload != "" {
 			var cached EbookDetail
 			if json.Unmarshal([]byte(payload), &cached) == nil {
 				// 仅当此前为匿名缓存且不可读（auth_state == 0 && !cached.CanRead），如今已登录需要升级阅读权限时才重拉一次
@@ -2596,7 +2657,7 @@ func (s *Server) handleEbookDetail(w http.ResponseWriter, r *http.Request) {
 		det.Comments = []EbookReview{}
 	}
 	if raw, mErr := json.Marshal(det); mErr == nil {
-		_ = s.db.PutEntityCache("ebook_detail", enid, string(raw), s.authStateInt())
+		_ = s.db.PutEntityCache("ebook_detail_v2", s.activeUID()+":"+enid, string(raw), s.authStateInt())
 	}
 	s.upsertEbookProductMeta(enid, det.Title, det.Author, det.Intro, det.Cover, len(det.Chapters))
 	if det.CanRead && len(det.Chapters) > 0 {
@@ -2802,33 +2863,31 @@ func (s *Server) handleEbookNotes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refresh := isRefreshQuery(r)
-	curAuth := s.authStateInt()
-
-	if !refresh {
-		if payload, authState, _, ok, err := s.db.GetEntityCache("ebook_notes", enid); err == nil && ok && payload != "" {
-			if !(authState == 0 && curAuth == 1) {
-				var cached []EbookNote
-				if json.Unmarshal([]byte(payload), &cached) == nil {
-					if cached == nil {
-						cached = []EbookNote{}
-					}
-					writeOK(w, cached)
-					return
-				}
-			}
-		}
-	}
-
-	if s.backend == nil {
+	uid := s.activeUID()
+	if uid == "" {
 		writeOK(w, []EbookNote{})
 		return
+	}
+	key := uid + ":" + enid
+
+	if !refresh {
+		if payload, _, _, ok, err := s.db.GetEntityCache("ebook_notes_v2", key); err == nil && ok && payload != "" {
+			var cached []EbookNote
+			if json.Unmarshal([]byte(payload), &cached) == nil {
+				if cached == nil {
+					cached = []EbookNote{}
+				}
+				writeOK(w, cached)
+				return
+			}
+		}
 	}
 	notes, err := s.backend.EbookNotes(enid)
 	if err != nil {
 		if ue, ok := asUpstreamError(err); ok && (ue.Kind == "unauthorized" || ue.Kind == "forbidden") {
 			empty := []EbookNote{}
 			if raw, mErr := json.Marshal(empty); mErr == nil {
-				_ = s.db.PutEntityCache("ebook_notes", enid, string(raw), curAuth)
+				_ = s.db.PutEntityCache("ebook_notes_v2", key, string(raw), 1)
 			}
 			writeOK(w, empty)
 			return
@@ -2840,7 +2899,7 @@ func (s *Server) handleEbookNotes(w http.ResponseWriter, r *http.Request) {
 		notes = []EbookNote{}
 	}
 	if raw, mErr := json.Marshal(notes); mErr == nil {
-		_ = s.db.PutEntityCache("ebook_notes", enid, string(raw), curAuth)
+		_ = s.db.PutEntityCache("ebook_notes_v2", key, string(raw), 1)
 	}
 	writeOK(w, notes)
 }

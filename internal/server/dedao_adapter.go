@@ -209,7 +209,14 @@ func (b *DedaoBackend) SwitchAccount(uidHazy string) (*UserInfo, error) {
 	if err := b.sessions.Switch(uidHazy); err != nil {
 		return nil, &UpstreamError{Kind: "not_found", Code: 404, Msg: "目标账号不存在"}
 	}
-	return b.CurrentUser()
+	u, err := b.CurrentUser()
+	if err != nil {
+		// 切换已经持久化，离线时仍返回本地身份，避免前端保留旧账号。
+		if acc := b.sessions.Active(); acc != nil && acc.UIDHazy == uidHazy {
+			return &UserInfo{UIDHazy: acc.UIDHazy, Nickname: acc.Name, Avatar: acc.Avatar}, nil
+		}
+	}
+	return u, err
 }
 
 // Logout 退出账号。
@@ -1257,10 +1264,10 @@ func (b *DedaoBackend) EbookDetail(enid string) (*EbookDetail, error) {
 	}
 
 	var (
-		wg       sync.WaitGroup
-		cmts     *dedao.EbookCommentPage
-		chs      []dedao.EbookChapter
-		canRead  bool
+		wg      sync.WaitGroup
+		cmts    *dedao.EbookCommentPage
+		chs     []dedao.EbookChapter
+		canRead bool
 	)
 	wg.Add(2)
 	go func() {

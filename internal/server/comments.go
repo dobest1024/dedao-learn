@@ -134,6 +134,7 @@ func (s *Server) handleComments(w http.ResponseWriter, r *http.Request) {
 	}
 	refresh := isRefreshQuery(r)
 	cacheKey := fmt.Sprintf("%s:%s:%s:%s:r%d:p%d", kind, enid, tab, sortBy, boolToInt(onlyReplied), page)
+	cacheKey += ":uid:" + s.activeUID()
 	canPost, postHint := s.canPostComment(kind, enid)
 
 	if !refresh {

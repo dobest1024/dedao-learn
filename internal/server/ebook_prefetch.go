@@ -741,6 +741,10 @@ func (s *Server) handleStopEbookPrefetch(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "bad_request", "缺少电子书 enid")
 		return
 	}
+	writeOK(w, map[string]any{"stopped": s.stopEbookPrefetch(enid)})
+}
+
+func (s *Server) stopEbookPrefetch(enid string) bool {
 	var cancel context.CancelFunc
 	stopped := false
 	s.prefetch.mu.Lock()
@@ -753,5 +757,5 @@ func (s *Server) handleStopEbookPrefetch(w http.ResponseWriter, r *http.Request)
 	if cancel != nil {
 		cancel()
 	}
-	writeOK(w, map[string]any{"stopped": stopped})
+	return stopped
 }

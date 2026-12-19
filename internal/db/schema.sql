@@ -293,3 +293,13 @@ CREATE TABLE IF NOT EXISTS mental_models (
     updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_mental_models_category ON mental_models(category, updated_at);
+
+-- 每个账号的已购关系。products.in_library 是当前账号的查询投影，正文继续共用。
+CREATE TABLE IF NOT EXISTS account_library (
+    uid TEXT NOT NULL,
+    category TEXT NOT NULL,
+    enid TEXT NOT NULL,
+    sort_order INTEGER NOT NULL,
+    remote_group TEXT NOT NULL,
+    PRIMARY KEY(uid, category, enid)
+);

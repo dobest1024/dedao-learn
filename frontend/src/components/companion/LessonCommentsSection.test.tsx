@@ -61,6 +61,25 @@ describe("LessonCommentsSection", () => {
     vi.restoreAllMocks();
   });
 
+  it("switching accounts clears drafts, confirmations and reloads personal comments", async () => {
+    vi.spyOn(api, "comments").mockResolvedValue({ list: [], tab: "elite", hasMore: false, canPost: true });
+    const mine = vi.spyOn(api, "myComments").mockResolvedValue({ list: [] });
+    await act(async () => {
+      root.render(<LessonCommentsSection kind="course" enid="l_1" productTitle="课" lessonTitle="讲" active onSaveQuote={() => {}} onOpenPoster={() => {}} />);
+    });
+    const input = () => container.querySelector<HTMLTextAreaElement>('[data-testid="comment-textarea"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input(), "私有草稿");
+      input().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="comment-publish-btn"]')!.click());
+    expect(document.querySelector('[data-testid="publish-confirm-text"]')).not.toBeNull();
+    await act(async () => useAppStore.setState({ user: { ...useAppStore.getState().user!, uidHazy: "other" } }));
+    expect(input().value).toBe("");
+    expect(document.querySelector('[data-testid="publish-confirm-text"]')).toBeNull();
+    expect(mine).toHaveBeenCalledTimes(2);
+  });
+
   it("formats dates: MM-DD for current year and YYYY-MM-DD for past years", () => {
     const refNow = new Date(2026, 11, 16); // 2026-12-16
     const thisYearTs = Math.floor(new Date(2026, 4, 8).getTime() / 1000);
@@ -283,7 +302,7 @@ describe("LessonCommentsSection", () => {
       content: "这是一条新留言",
       public: true,
       topicId: undefined,
-    });
+    }, "u_me");
     // 成功后刷新我的留言，并切到「全部」把新留言置顶
     expect(mySpy.mock.calls.length).toBeGreaterThanOrEqual(2);
     const firstCard = container.querySelector('[data-testid^="comment-card-list-"]');
@@ -333,7 +352,7 @@ describe("LessonCommentsSection", () => {
       likeBtn.click();
     });
     expect(likeCount.textContent).toBe("16");
-    expect(likeSpy).toHaveBeenCalledWith("cm_like", true);
+    expect(likeSpy).toHaveBeenCalledWith("cm_like", true, "u_me");
 
     // 接口失败 -> 回滚为 15 并 toast
     await act(async () => {
@@ -411,7 +430,7 @@ describe("LessonCommentsSection", () => {
     await flush();
 
     expect(delSpy).toHaveBeenCalledTimes(1);
-    expect(delSpy).toHaveBeenCalledWith("cm_mine", { kind: "course", enid: "l_5" });
+    expect(delSpy).toHaveBeenCalledWith("cm_mine", { kind: "course", enid: "l_5" }, "u_me");
     expect(container.querySelector('[data-testid="comment-card-list-cm_mine"]')).toBeNull();
   });
 

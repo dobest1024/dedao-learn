@@ -1445,23 +1445,23 @@ export const api = {
   myComments: (kind: LessonKind, enid: string) =>
     get<{ list: Comment[] }>(`/api/lesson/${kind}/${enc(enid)}/comments/mine`),
   /** 写：发表留言（仅课程单讲；调用前必须经用户确认） */
-  createComment: (enid: string, body: NewComment) =>
-    post<Comment>(`/api/lesson/course/${enc(enid)}/comments`, body),
+  createComment: (enid: string, body: NewComment, expectedUid?: string) =>
+    post<Comment>(`/api/lesson/course/${enc(enid)}/comments${qs({ expectedUid })}`, body),
   commentReplies: (noteId: string, cursor = "", count = 20) =>
     get<CommentReplyPage>(`/api/comments/${enc(noteId)}/replies${qs({ cursor, count })}`),
   /** 写：点赞 / 取消点赞 */
-  likeComment: (noteId: string, like: boolean) =>
-    post<{ liked: boolean }>(`/api/comments/${enc(noteId)}/like`, { like }),
+  likeComment: (noteId: string, like: boolean, expectedUid?: string) =>
+    post<{ liked: boolean }>(`/api/comments/${enc(noteId)}/like${qs({ expectedUid })}`, { like }),
   /** 写：删除自己的留言（调用前必须经用户确认） */
-  deleteComment: (noteId: string, ctx: { kind?: LessonKind; enid?: string } = {}) =>
-    del<{ deleted: boolean }>(`/api/comments/${enc(noteId)}${qs({ kind: ctx.kind, enid: ctx.enid })}`),
+  deleteComment: (noteId: string, ctx: { kind?: LessonKind; enid?: string } = {}, expectedUid?: string) =>
+    del<{ deleted: boolean }>(`/api/comments/${enc(noteId)}${qs({ expectedUid, kind: ctx.kind, enid: ctx.enid })}`),
   reportReasons: () => get<ReportReason[]>("/api/comments/report-reasons"),
   /** 写：举报留言（调用前必须经用户确认） */
-  reportComment: (noteId: string, body: { info: string; authorUid: string }) =>
-    post<{}>(`/api/comments/${enc(noteId)}/report`, body),
+  reportComment: (noteId: string, body: { info: string; authorUid: string }, expectedUid?: string) =>
+    post<{}>(`/api/comments/${enc(noteId)}/report${qs({ expectedUid })}`, body),
   /** 写：关注 / 取关 */
-  followUser: (uid: string, follow: boolean) =>
-    post<{ follow: boolean }>(`/api/users/${enc(uid)}/follow`, { follow }),
+  followUser: (uid: string, follow: boolean, expectedUid?: string) =>
+    post<{ follow: boolean }>(`/api/users/${enc(uid)}/follow${qs({ expectedUid })}`, { follow }),
   commentTopics: (q = "") => get<CommentTopic[]>(`/api/comments/topics${qs({ q })}`),
   saveProgress: (kind: LessonKind, enid: string, body: { position: number; duration: number; read?: boolean }) =>
     post<{}>(`/api/lesson/${kind}/${enc(enid)}/progress`, body),

@@ -59,6 +59,31 @@ func queryProducts(q interface {
 
 // SyncProducts 用远程列表同步某分类：更新远程字段、保留本地字段（自定义分组/置顶/最近学习/已缓存课程目录与元数据），并将不在远程已购列表的旧项降级为 in_library=0（绝不误删已缓存内容）。
 func (d *DB) SyncProducts(category string, list []Product) error {
+	return d.SyncAccountProducts("", category, list)
+}
+
+// ActivateLibrary 只恢复明确记录了归属的已购关系，不把旧库全局标记归给首个登录账号。
+func (d *DB) ActivateLibrary(uid string) error {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`UPDATE products SET in_library=0, remote_group='' WHERE in_library=1`); err != nil {
+		return err
+	}
+	if uid != "" {
+		_, err = tx.Exec(`UPDATE products AS p SET in_library=1, sort_order=l.sort_order, remote_group=l.remote_group
+    FROM account_library AS l WHERE l.uid=? AND p.enid=l.enid AND p.category=l.category`, uid)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// SyncAccountProducts 将账号快照与当前书房投影一起提交。
+func (d *DB) SyncAccountProducts(uid, category string, list []Product) error {
 	tx, err := d.sql.Begin()
 	if err != nil {
 		return err
@@ -105,8 +130,20 @@ ON CONFLICT(enid) DO UPDATE SET category=excluded.category, kind=excluded.kind,
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	for _, e := range stale {
 		if _, err := tx.Exec(`UPDATE products SET in_library=0, updated_at=? WHERE enid=?`, now, e); err != nil {
+			return err
+		}
+	}
+	if uid != "" {
+		if _, err = tx.Exec(`DELETE FROM account_library WHERE uid=? AND category=?`, uid, category); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`INSERT INTO account_library(uid,category,enid,sort_order,remote_group)
+ SELECT ?,category,enid,sort_order,remote_group FROM products WHERE category=? AND in_library=1`, uid, category); err != nil {
 			return err
 		}
 	}
@@ -331,7 +368,7 @@ func (d *DB) CourseJSON(enid string) (string, error) {
 
 // RecentProducts 本地最近学习。
 func (d *DB) RecentProducts(limit int) ([]Product, error) {
-	return queryProducts(d.sql, `SELECT `+productCols+` FROM products WHERE last_studied_at>0 ORDER BY last_studied_at DESC LIMIT ?`, limit)
+	return queryProducts(d.sql, `SELECT `+productCols+` FROM products WHERE in_library=1 AND last_studied_at>0 ORDER BY last_studied_at DESC LIMIT ?`, limit)
 }
 
 // TouchProduct 更新最近学习时间。
