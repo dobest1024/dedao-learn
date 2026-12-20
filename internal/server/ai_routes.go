@@ -643,6 +643,24 @@ func (s *Server) buildUnifiedAIContext(
 	}
 
 	lc := s.loadLessonAIContext(kind, enid)
+	if enid != "" && len(lc.Blocks) == 0 {
+		if ar, err := s.lookupArticle(kind, enid); err == nil && strings.TrimSpace(ar.BlocksJSON) != "" {
+			var blocks []db.Block
+			if json.Unmarshal([]byte(ar.BlocksJSON), &blocks) == nil && len(blocks) > 0 {
+				lb := make([]ai.LessonBlock, 0, len(blocks))
+				for idx, blk := range blocks {
+					if txt := extractDBBlockText(blk); txt != "" {
+						lb = append(lb, ai.LessonBlock{
+							BlockIndex: idx,
+							Type:       blk.Type,
+							Text:       txt,
+						})
+					}
+				}
+				lc.Blocks = lb
+			}
+		}
+	}
 	if t := strings.TrimSpace(title); t != "" && lc.LessonTitle == "" {
 		lc.LessonTitle = t
 	}
@@ -656,6 +674,35 @@ func (s *Server) buildUnifiedAIContext(
 		lc.PlainText = ct
 	}
 	return lc
+}
+
+func extractDBBlockText(b db.Block) string {
+	if t := strings.TrimSpace(b.Text); t != "" {
+		return t
+	}
+	if len(b.Runs) > 0 {
+		var sb strings.Builder
+		for _, r := range b.Runs {
+			sb.WriteString(r.Text)
+		}
+		if t := strings.TrimSpace(sb.String()); t != "" {
+			return t
+		}
+	}
+	if len(b.Items) > 0 {
+		var parts []string
+		for _, item := range b.Items {
+			var sb strings.Builder
+			for _, r := range item {
+				sb.WriteString(r.Text)
+			}
+			if t := strings.TrimSpace(sb.String()); t != "" {
+				parts = append(parts, t)
+			}
+		}
+		return strings.Join(parts, "；")
+	}
+	return ""
 }
 
 func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
@@ -691,6 +738,13 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		req.Author,
 		req.ContextText,
 	)
+	sources := ai.BuildLessonSources(lc)
+	if sources == nil {
+		sources = []ai.ChatSourceRef{}
+	}
+	if err := writeSSEEvent(w, fl, map[string]any{"sources": sources}); err != nil {
+		return
+	}
 	err := s.aiSvc.StreamChatTarget(r.Context(), target, ai.ChatRequest{
 		Lesson:    lc,
 		Question:  req.Question,

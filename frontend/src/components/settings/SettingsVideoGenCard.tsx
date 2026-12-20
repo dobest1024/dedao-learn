@@ -1,6 +1,13 @@
-import { Check, Clapperboard, Volume2 } from "lucide-react";
+import { Check, Clapperboard, Music, Palette, Volume2 } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import { api } from "../../api/client";
+import {
+  MOCK_VIDEO_BGMS,
+  MOCK_VIDEO_STYLES,
+  sipApi,
+  type VideoBgmPreset,
+  type VideoStylePreset,
+} from "../../api/sipApi";
 import { useAiStore } from "../../stores/ai";
 import { useAppStore } from "../../stores/app";
 import { localTtsLabel } from "../../utils/platform";
@@ -56,6 +63,11 @@ export function SettingsVideoGenCard({
   const [bilingualSubtitles, setBilingualSubtitles] = useState<boolean>(false);
   const [secondLang, setSecondLang] = useState<VideoSecondLang>("en");
   const [strategy, setStrategy] = useState<VideoStrategy>("auto");
+  const [styleId, setStyleId] = useState<string>("auto");
+  const [customStylePrompt, setCustomStylePrompt] = useState<string>("");
+  const [bgm, setBgm] = useState<string>("none");
+  const [stylePresets, setStylePresets] = useState<VideoStylePreset[]>(MOCK_VIDEO_STYLES);
+  const [bgmPresets, setBgmPresets] = useState<VideoBgmPreset[]>(MOCK_VIDEO_BGMS);
 
   const [saving, setSaving] = useState(false);
   const [savedDone, setSavedDone] = useState(false);
@@ -88,6 +100,15 @@ export function SettingsVideoGenCard({
     if (VIDEO_STRATEGIES.some((s) => s.id === cfg.strategy)) {
       setStrategy(cfg.strategy as VideoStrategy);
     }
+    if (typeof cfg.styleId === "string" && cfg.styleId.trim()) {
+      setStyleId(cfg.styleId.trim());
+    }
+    if (typeof cfg.customStylePrompt === "string") {
+      setCustomStylePrompt(cfg.customStylePrompt);
+    }
+    if (typeof cfg.bgm === "string" && cfg.bgm.trim()) {
+      setBgm(cfg.bgm.trim());
+    }
   };
 
   useEffect(() => {
@@ -100,6 +121,14 @@ export function SettingsVideoGenCard({
       .catch(() => {
         if (alive) applyConfig(DEFAULT_VIDEO_CONFIG);
       });
+    void sipApi
+      .videoStyles()
+      .then((res) => {
+        if (!alive) return;
+        if (Array.isArray(res?.styles) && res.styles.length > 0) setStylePresets(res.styles);
+        if (Array.isArray(res?.bgms) && res.bgms.length > 0) setBgmPresets(res.bgms);
+      })
+      .catch(() => {});
     return () => {
       alive = false;
     };
@@ -122,6 +151,9 @@ export function SettingsVideoGenCard({
         bilingualSubtitles,
         secondLang,
         strategy,
+        styleId: styleId || "auto",
+        customStylePrompt: customStylePrompt.trim(),
+        bgm: bgm || "none",
       });
       applyConfig(saved);
       setSavedDone(true);
@@ -365,6 +397,77 @@ export function SettingsVideoGenCard({
               onClick={() => setStrategy(st.id)}
             >
               {st.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 5. 默认视觉风格（12 套原创预设）+ 自定义风格提示词 */}
+      <div className="dd-mg-section dd-mg-section-divider">
+        <span
+          className="dd-mg-label"
+          style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+        >
+          <Palette size={13} style={{ color: "var(--accent)" }} />
+          默认视觉风格（12 套原创预设）
+        </span>
+        <div className="dd-mg-row" data-testid="video-style-preset-list">
+          <button
+            type="button"
+            data-testid="video-style-auto"
+            className={`dd-mg-chip ${styleId === "auto" ? "is-active" : ""}`}
+            onClick={() => setStyleId("auto")}
+          >
+            自动匹配
+          </button>
+          {stylePresets.map((st) => (
+            <button
+              key={st.id}
+              type="button"
+              data-testid={`video-style-${st.id}`}
+              title={st.description || st.tagline || st.name}
+              className={`dd-mg-chip ${styleId === st.id ? "is-active" : ""}`}
+              onClick={() => {
+                setStyleId(st.id);
+                if (!customStylePrompt.trim() && (st.prompt || st.defaultPrompt)) {
+                  setCustomStylePrompt(st.prompt || st.defaultPrompt || "");
+                }
+              }}
+            >
+              {st.name || st.label}
+            </button>
+          ))}
+        </div>
+        <textarea
+          rows={2}
+          data-testid="video-custom-style-prompt-input"
+          className="dd-vg-style-textarea"
+          value={customStylePrompt}
+          onChange={(e) => setCustomStylePrompt(e.target.value)}
+          placeholder="可选：自定义默认风格提示词（留空则使用所选预设的默认导演风格）"
+        />
+      </div>
+
+      {/* 6. 氛围背景音（BGM） */}
+      <div className="dd-mg-section dd-mg-section-divider">
+        <span
+          className="dd-mg-label"
+          style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+        >
+          <Music size={13} style={{ color: "var(--accent)" }} />
+          默认氛围背景音（纯客户端合成 · 自动人声闪避）
+        </span>
+        <div className="dd-mg-row" data-testid="video-bgm-list">
+          {bgmPresets.map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              data-testid={`video-bgm-${b.id}`}
+              title={b.description || b.name}
+              className={`dd-mg-chip ${bgm === b.id ? "is-active" : ""}`}
+              onClick={() => setBgm(b.id)}
+            >
+              {b.name || b.label}
             </button>
           ))}
         </div>

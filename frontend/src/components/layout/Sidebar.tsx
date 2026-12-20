@@ -8,6 +8,8 @@ import {
   GraduationCap,
   Headphones,
   Highlighter,
+  Keyboard,
+  Layers,
   LayoutGrid,
   Monitor,
   Moon,
@@ -35,6 +37,8 @@ export function Sidebar() {
   const collapsed = useAppStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const setCommandOpen = useAppStore((s) => s.setCommandOpen);
+  const setActivityCenterOpen = useAppStore((s) => s.setActivityCenterOpen);
+  const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
   const libraryCounts = useAppStore((s) => s.libraryCounts);
   const settings = useAppStore((s) => s.settings);
   const setTheme = useAppStore((s) => s.setTheme);
@@ -453,6 +457,26 @@ export function Sidebar() {
             width: "100%",
           }}
         >
+          <button
+            type="button"
+            data-testid="sidebar-activity-btn"
+            title="活动与作品中心"
+            onClick={() => setActivityCenterOpen(true)}
+            className="sip-btn sip-btn--ghost sip-btn--icon"
+            style={{ width: 34, height: 34, borderRadius: 9 }}
+          >
+            <Layers size={15} />
+          </button>
+          <button
+            type="button"
+            data-testid="sidebar-shortcuts-btn"
+            title="快捷键速查 (?)"
+            onClick={() => setShortcutsOpen(true)}
+            className="sip-btn sip-btn--ghost sip-btn--icon"
+            style={{ width: 34, height: 34, borderRadius: 9 }}
+          >
+            <Keyboard size={15} />
+          </button>
           {themePicker}
           <button
             type="button"
@@ -654,7 +678,7 @@ export function Sidebar() {
         </div>
       </nav>
 
-      {/* 底栏：账号切换 + 主题色盘 + 设置 */}
+      {/* 底栏：活动与作品 + 账号切换 + 主题色盘 + 快捷键 + 设置 */}
       <div
         style={{
           padding: "8px 10px 10px",
@@ -664,6 +688,51 @@ export function Sidebar() {
           gap: 6,
         }}
       >
+        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          <button
+            type="button"
+            data-testid="sidebar-activity-btn"
+            title="打开活动与作品中心"
+            onClick={() => setActivityCenterOpen(true)}
+            className="sip-btn sip-btn--ghost"
+            style={{
+              flex: 1,
+              justifyContent: "flex-start",
+              gap: 7,
+              height: 30,
+              padding: "0 8px",
+              fontSize: 12.5,
+            }}
+          >
+            <Layers size={14} style={{ color: "var(--accent)", flexShrink: 0 }} />
+            <span>活动与作品</span>
+          </button>
+          <button
+            type="button"
+            data-testid="sidebar-shortcuts-btn"
+            title="查看快捷键 (?)"
+            onClick={() => setShortcutsOpen(true)}
+            className="sip-btn sip-btn--ghost"
+            style={{
+              height: 30,
+              padding: "0 7px",
+              gap: 4,
+              fontSize: 12,
+              flexShrink: 0,
+            }}
+          >
+            <Keyboard size={13.5} />
+            <kbd
+              style={{
+                fontSize: 10.5,
+                fontFamily: "var(--font-mono)",
+                color: "var(--muted)",
+              }}
+            >
+              ?
+            </kbd>
+          </button>
+        </div>
         <AccountSwitcher />
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 2px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 4 }}>

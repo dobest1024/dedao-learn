@@ -11,6 +11,8 @@ import {
   GraduationCap,
   Headphones,
   Highlighter,
+  Keyboard,
+  Layers,
   LayoutGrid,
   MessageSquare,
   Moon,
@@ -20,6 +22,7 @@ import {
   Settings,
   Shuffle,
   Sparkles,
+  Stethoscope,
   Sun,
   X,
 } from "lucide-react";
@@ -60,6 +63,8 @@ export function CommandModal() {
   const open = useAppStore((s) => s.commandOpen);
   const setOpen = useAppStore((s) => s.setCommandOpen);
   const setAiMemoryOpen = useAppStore((s) => s.setAiMemoryOpen);
+  const setActivityCenterOpen = useAppStore((s) => s.setActivityCenterOpen);
+  const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
   const navigate = useAppStore((s) => s.navigate);
   const settings = useAppStore((s) => s.settings);
   const setTheme = useAppStore((s) => s.setTheme);
@@ -185,6 +190,39 @@ export function CommandModal() {
         run: () => {
           close();
           navigate({ view: "models" });
+        },
+      },
+      {
+        id: "cmd-activity",
+        group: "动作",
+        title: "打开活动与作品中心",
+        subtitle: "集中查看已生成的 AI 视频/图解与实时后台任务进度",
+        icon: <Layers size={14} />,
+        run: () => {
+          close();
+          setActivityCenterOpen(true);
+        },
+      },
+      {
+        id: "cmd-shortcuts",
+        group: "动作",
+        title: "查看快捷键 (?)",
+        subtitle: "按平台查看全局、阅读与听课快捷键速查表",
+        icon: <Keyboard size={14} />,
+        run: () => {
+          close();
+          setShortcutsOpen(true);
+        },
+      },
+      {
+        id: "cmd-diagnostics",
+        group: "动作",
+        title: "运行本地体检",
+        subtitle: "一键检查数据库、AI 服务、向量索引、MCP、视频环境与云同步",
+        icon: <Stethoscope size={14} />,
+        run: () => {
+          close();
+          navigate({ view: "settings", tab: "diagnostics" });
         },
       },
       {

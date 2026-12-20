@@ -196,6 +196,9 @@ export interface AiVideoConfig {
   secondLang: VideoSecondLang;
   ttsVoice?: string;
   strategy: VideoStrategy;
+  styleId?: string;
+  customStylePrompt?: string;
+  bgm?: string;
 }
 
 export const DEFAULT_VIDEO_CONFIG: AiVideoConfig = {
@@ -211,6 +214,9 @@ export const DEFAULT_VIDEO_CONFIG: AiVideoConfig = {
   secondLang: "en",
   ttsVoice: "system",
   strategy: "auto",
+  styleId: "auto",
+  customStylePrompt: "",
+  bgm: "none",
 };
 
 export interface VideoGenQuickOptions {
@@ -221,6 +227,9 @@ export interface VideoGenQuickOptions {
   bilingualSubtitles: boolean;
   secondLang: VideoSecondLang;
   strategy: VideoStrategy;
+  styleId?: string;
+  customStylePrompt?: string;
+  bgm?: string;
   promptHint: string;
 }
 
@@ -234,6 +243,13 @@ export type VideoJobStatus =
   | "error"
   | "cancelled";
 
+export interface AiVideoSceneInfo {
+  id: string;
+  title: string;
+  narration?: string;
+  estSec?: number;
+}
+
 export interface AiVideoJob {
   id: string;
   targetKey?: string;
@@ -243,6 +259,12 @@ export interface AiVideoJob {
   progress: number; // 0..100
   stageLabel?: string;
   strategyUsed?: string;
+  styleId?: string;
+  styleName?: string;
+  customStylePrompt?: string;
+  bgm?: string;
+  sourceJobId?: string;
+  reuseMode?: string;
   archetype?: string;
   title: string;
   sourceTitle?: string;
@@ -253,11 +275,13 @@ export interface AiVideoJob {
   videoPath?: string;
   posterUrl?: string;
   previewHtmlUrl?: string;
+  scenes?: AiVideoSceneInfo[];
   hasAudio?: boolean;
   bilingual?: boolean;
   bilingualSubtitles?: boolean;
   fps?: number;
   warning?: string;
+  warnings?: string[];
   error?: string;
   createdAt?: number;
 }
@@ -279,6 +303,9 @@ export interface AiVideoGenerateReq {
   bilingualSubtitles?: boolean;
   secondLang?: VideoSecondLang;
   strategy?: VideoStrategy;
+  styleId?: string;
+  customStylePrompt?: string;
+  bgm?: string;
   modelProvider?: string;
   model?: string;
 }

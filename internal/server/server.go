@@ -378,6 +378,9 @@ func (s *Server) buildMux() http.Handler {
 	s.registerEmbeddingRoutes(mux)
 	s.registerTopicRoutes(mux)
 	s.registerModelRoutes(mux)
+	s.registerActivityRoutes(mux)
+	s.registerDiagnosticsRoutes(mux)
+	s.registerSyncRoutes(mux)
 
 	// 海报与文件定位
 	mux.HandleFunc("POST /api/posters", s.handleSavePoster)

@@ -4,12 +4,15 @@ import { useAppStore } from "../../stores/app";
 import { SIP_LAYOUT } from "../../theme/tokens";
 import { LoginPanel, LoginView } from "../auth/LoginView";
 import { Dialog, EmptyState, Splitter } from "../common";
+import { ActivityCenterDialog, type ActivityJumpTarget } from "../hub/ActivityCenterDialog";
 import { AskLibraryView } from "../hub/AskLibraryView";
 import { CommandModal } from "../hub/CommandModal";
 import { KnowledgeView } from "../hub/KnowledgeView";
 import { MentalModelsView } from "../hub/MentalModelsView";
+import { ShortcutsModal } from "../hub/ShortcutsModal";
 import { TopicsView } from "../hub/TopicsView";
 import { StatsView } from "../hub/StatsView";
+import { UpdateWhatsNewCard } from "../hub/UpdateWhatsNewCard";
 import { WalkView } from "../hub/WalkView";
 import { CourseOutlinePane } from "../library/CourseOutlinePane";
 import { CourseOverviewView } from "../library/CourseOverviewView";
@@ -93,6 +96,10 @@ export function SipShell() {
   const setCommandOpen = useAppStore((s) => s.setCommandOpen);
   const aiMemoryOpen = useAppStore((s) => s.aiMemoryOpen);
   const setAiMemoryOpen = useAppStore((s) => s.setAiMemoryOpen);
+  const activityCenterOpen = useAppStore((s) => s.activityCenterOpen);
+  const setActivityCenterOpen = useAppStore((s) => s.setActivityCenterOpen);
+  const shortcutsOpen = useAppStore((s) => s.shortcutsOpen);
+  const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
   const bumpHighlights = useAppStore((s) => s.bumpHighlights);
   const loginModalOpen = useAppStore((s) => s.loginModalOpen);
   const setLoginModalOpen = useAppStore((s) => s.setLoginModalOpen);
@@ -101,11 +108,27 @@ export function SipShell() {
 
   const [courseDetail, setCourseDetail] = useState<CourseDetail | null>(null);
 
-  // 全局快捷键：⌘K 搜索/命令面板，⌘, 设置，⌘\ 折叠侧栏
+  // 全局快捷键：⌘K 搜索/命令面板，⌘, 设置，⌘\ 折叠侧栏，? 快捷键速查
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (!mod) return;
+      if (!mod) {
+        if (!e.altKey && e.key === "?") {
+          const target = e.target as HTMLElement | null;
+          if (
+            target &&
+            (target.tagName === "INPUT" ||
+              target.tagName === "TEXTAREA" ||
+              target.tagName === "SELECT" ||
+              target.isContentEditable)
+          ) {
+            return;
+          }
+          e.preventDefault();
+          setShortcutsOpen(!useAppStore.getState().shortcutsOpen);
+        }
+        return;
+      }
       const k = e.key.toLowerCase();
       if (k === "k") {
         e.preventDefault();
@@ -121,7 +144,7 @@ export function SipShell() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [setCommandOpen, navigate, toggleSidebar]);
+  }, [setCommandOpen, setShortcutsOpen, navigate, toggleSidebar]);
 
   const outlineCourseEnid =
     route.view === "course"
@@ -148,6 +171,46 @@ export function SipShell() {
     Boolean(outlineCourseEnid) &&
     !isSingleOdobLesson;
   const middleCollapsed = showMiddleColumn && route.view === "lesson" && outlineCollapsed;
+
+  // 活动与作品中心「跳回原讲 / 原书」统一跳转
+  const handleActivityJump = (target: ActivityJumpTarget) => {
+    setActivityCenterOpen(false);
+    let lk = (target.lessonKind || "").trim();
+    let le = (target.lessonEnid || "").trim();
+    let pe = (target.productEnid || "").trim();
+    if (!lk && target.targetKey) {
+      const parts = target.targetKey.trim().split(":");
+      if (parts.length >= 2) {
+        lk = parts[0];
+        if (lk === "ebook") {
+          pe = pe || parts[1];
+          le = le || parts.slice(2).join(":");
+        } else {
+          le = le || parts.slice(1).join(":");
+        }
+      }
+    }
+    if (lk === "ebook") {
+      const bookId = pe || le.split(":")[0];
+      const chapterId = le.includes(":") ? le.split(":").slice(1).join(":") : le !== bookId ? le : undefined;
+      if (bookId) {
+        navigate({ view: "ebookReader", enid: bookId, chapterId: chapterId || undefined });
+      }
+      return;
+    }
+    if (le) {
+      navigate({
+        view: "lesson",
+        kind: lk === "odob" ? "odob" : "course",
+        enid: le,
+        productEnid: pe || undefined,
+      });
+      return;
+    }
+    if (pe) {
+      navigate({ view: "course", enid: pe });
+    }
+  };
 
   // 专题研究 / 思维模型等来源卡片统一跳转（支持电子书章节 chapterId 直达）
   const openLearnSource = (src: {
@@ -369,8 +432,17 @@ export function SipShell() {
       {/* 底部全局持久迷你播放条 */}
       {MiniPlayerComp ? <MiniPlayerComp /> : null}
 
-      {/* 全局模态框：⌘K 搜索、AI 阅读记忆、金句海报工坊与账号登录弹窗 */}
+      {/* 全局模态框：⌘K 搜索、活动与作品中心、快捷键速查、AI 阅读记忆、金句海报工坊与账号登录弹窗 */}
       {commandOpen || true ? <CommandModal /> : null}
+      <ActivityCenterDialog
+        open={activityCenterOpen}
+        onClose={() => setActivityCenterOpen(false)}
+        onJumpTarget={handleActivityJump}
+      />
+      <ShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
       <AiMemoryDialog
         open={aiMemoryOpen}
         onClose={() => setAiMemoryOpen(false)}
@@ -378,6 +450,7 @@ export function SipShell() {
         saveMemory={(content) => api.saveAiMemory(content)}
       />
       {PosterModalComp ? <PosterModalComp /> : null}
+      <UpdateWhatsNewCard />
       <Dialog
         open={loginModalOpen}
         onClose={() => setLoginModalOpen(false)}

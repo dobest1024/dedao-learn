@@ -44,9 +44,15 @@ type VideoGenRequest struct {
 	SecondLang         string `json:"secondLang,omitempty"`
 	TTSVoice           string `json:"ttsVoice,omitempty"`
 	Strategy           string `json:"strategy,omitempty"`
+	StyleID            string `json:"styleId,omitempty"`
+	CustomStylePrompt  string `json:"customStylePrompt,omitempty"`
+	BGM                string `json:"bgm,omitempty"`
 	ModelProvider      string `json:"modelProvider,omitempty"`
 	Model              string `json:"model,omitempty"`
 }
+
+// VideoJobRequest 为 VideoGenRequest 的兼容别名。
+type VideoJobRequest = VideoGenRequest
 
 // VideoJob 视频生成任务状态与成品信息。
 type VideoJob struct {
@@ -58,6 +64,12 @@ type VideoJob struct {
 	Progress           int          `json:"progress"`
 	StageLabel         string       `json:"stageLabel"`
 	StrategyUsed       string       `json:"strategyUsed"`
+	StyleID            string       `json:"styleId,omitempty"`
+	StyleName          string       `json:"styleName,omitempty"`
+	CustomStylePrompt  string       `json:"customStylePrompt,omitempty"`
+	BGM                string       `json:"bgm,omitempty"`
+	SourceJobID        string       `json:"sourceJobId,omitempty"`
+	ReuseMode          string       `json:"reuseMode,omitempty"`
 	Archetype          string       `json:"archetype,omitempty"`
 	Title              string       `json:"title"`
 	SourceTitle        string       `json:"sourceTitle,omitempty"`
@@ -73,6 +85,7 @@ type VideoJob struct {
 	Scenes             []VideoScene `json:"scenes,omitempty"`
 	Error              string       `json:"error,omitempty"`
 	Warning            string       `json:"warning,omitempty"`
+	Warnings           []string     `json:"warnings,omitempty"`
 	CreatedAt          int64        `json:"createdAt"`
 	UpdatedAt          int64        `json:"updatedAt"`
 }
@@ -175,6 +188,10 @@ func (m *VideoManager) StartJob(req VideoGenRequest, opts VideoRunOptions) (Vide
 		Progress:           2,
 		StageLabel:         "排队准备中",
 		StrategyUsed:       cfg.Strategy,
+		StyleID:            cfg.StyleID,
+		StyleName:          StyleDisplayName(cfg.StyleID),
+		CustomStylePrompt:  cfg.CustomStylePrompt,
+		BGM:                cfg.BGM,
 		Title:              title,
 		SourceTitle:        strings.TrimSpace(req.SourceTitle),
 		AspectRatio:        cfg.AspectRatio,
@@ -270,13 +287,14 @@ func (m *VideoManager) CancelOrDeleteJob(id string) bool {
 	if cancelFn != nil {
 		cancelFn()
 	}
-	// 清理该任务磁盘产物
+	// 清理该任务磁盘产物（含可复用产物目录）
 	if m.dataDir != "" {
 		vDir := filepath.Join(m.dataDir, "ai-media", "videos")
 		for _, suffix := range []string{".mp4", "-poster.png", "-stage.html"} {
 			_ = os.Remove(filepath.Join(vDir, id+suffix))
 		}
 		_ = os.RemoveAll(filepath.Join(vDir, id+"_work"))
+		_ = os.RemoveAll(filepath.Join(vDir, id))
 	}
 	return existed || cancelFn != nil
 }
@@ -311,7 +329,21 @@ func mergeVideoRequestConfig(base VideoGenConfig, req VideoGenRequest) VideoGenC
 		cfg.TTSVoice = req.TTSVoice
 	}
 	if strings.TrimSpace(req.Strategy) != "" {
-		cfg.Strategy = req.Strategy
+		// 兼容旧字段：若调用方把 12 套视觉风格 ID 传在 strategy 中，也自动识别为 styleId
+		if _, isStyle := LookupVideoStylePreset(req.Strategy); isStyle && strings.TrimSpace(req.StyleID) == "" {
+			cfg.StyleID = req.Strategy
+		} else {
+			cfg.Strategy = req.Strategy
+		}
+	}
+	if strings.TrimSpace(req.StyleID) != "" {
+		cfg.StyleID = req.StyleID
+	}
+	if strings.TrimSpace(req.CustomStylePrompt) != "" {
+		cfg.CustomStylePrompt = req.CustomStylePrompt
+	}
+	if strings.TrimSpace(req.BGM) != "" {
+		cfg.BGM = req.BGM
 	}
 	if strings.TrimSpace(req.ModelProvider) != "" {
 		cfg.ModelProvider = req.ModelProvider
@@ -361,6 +393,22 @@ func (m *VideoManager) isExternalDisabled() bool {
 	return m.disableExternalTools
 }
 
+func (m *VideoManager) failOrCancelJob(ctx context.Context, jobID string, opts VideoRunOptions, err error) {
+	if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+		m.updateJob(jobID, opts, func(j *VideoJob) {
+			j.Status = "cancelled"
+			j.StageLabel = "已取消"
+			j.Error = "任务已取消"
+		})
+		return
+	}
+	m.updateJob(jobID, opts, func(j *VideoJob) {
+		j.Status = "error"
+		j.StageLabel = "生成失败"
+		j.Error = err.Error()
+	})
+}
+
 func (m *VideoManager) runPipeline(
 	ctx context.Context,
 	jobID string,
@@ -368,30 +416,14 @@ func (m *VideoManager) runPipeline(
 	cfg VideoGenConfig,
 	opts VideoRunOptions,
 ) {
-	failOrCancel := func(err error) {
-		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-			m.updateJob(jobID, opts, func(j *VideoJob) {
-				j.Status = "cancelled"
-				j.StageLabel = "已取消"
-				j.Error = "任务已取消"
-			})
-			return
-		}
-		m.updateJob(jobID, opts, func(j *VideoJob) {
-			j.Status = "error"
-			j.StageLabel = "生成失败"
-			j.Error = err.Error()
-		})
-	}
-
 	videosDir := filepath.Join(m.dataDir, "ai-media", "videos")
 	if err := os.MkdirAll(videosDir, 0o700); err != nil {
-		failOrCancel(fmt.Errorf("创建视频目录失败: %w", err))
+		m.failOrCancelJob(ctx, jobID, opts, fmt.Errorf("创建视频目录失败: %w", err))
 		return
 	}
 	workDir := filepath.Join(videosDir, jobID+"_work")
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
-		failOrCancel(fmt.Errorf("创建视频工作目录失败: %w", err))
+		m.failOrCancelJob(ctx, jobID, opts, fmt.Errorf("创建视频工作目录失败: %w", err))
 		return
 	}
 	defer func() { _ = os.RemoveAll(workDir) }()
@@ -402,21 +434,25 @@ func (m *VideoManager) runPipeline(
 		recentStyles = opts.LoadStyleHistory()
 	}
 	chosenStrategy := PickDistinctStrategy(cfg.Strategy, recentStyles)
+	chosenStyleID := PickDistinctStyle(cfg.StyleID, recentStyles)
 
 	m.updateJob(jobID, opts, func(j *VideoJob) {
 		j.Status = "scripting"
 		j.Progress = 12
 		j.StageLabel = "创意导演正在构思分镜"
 		j.StrategyUsed = chosenStrategy
+		j.StyleID = chosenStyleID
+		j.StyleName = StyleDisplayName(chosenStyleID)
+		j.BGM = cfg.BGM
 	})
 	if err := m.sleepStageDelay(ctx); err != nil {
-		failOrCancel(err)
+		m.failOrCancelJob(ctx, jobID, opts, err)
 		return
 	}
 
-	plan := m.generateDirectorPlan(ctx, req, cfg, opts.TextTarget, chosenStrategy, recentStyles)
+	plan := m.generateDirectorPlan(ctx, req, cfg, opts.TextTarget, chosenStrategy, chosenStyleID, recentStyles)
 	if ctx.Err() != nil {
-		failOrCancel(ctx.Err())
+		m.failOrCancelJob(ctx, jobID, opts, ctx.Err())
 		return
 	}
 	// 记录风格历史（保留最近 5 条，自动去重套路）
@@ -429,6 +465,9 @@ func (m *VideoManager) runPipeline(
 		j.Progress = 26
 		j.Title = plan.Title
 		j.StrategyUsed = plan.Strategy
+		j.StyleID = plan.StyleID
+		j.StyleName = plan.StyleName
+		j.CustomStylePrompt = plan.CustomStylePrompt
 		j.Archetype = plan.Archetype
 		j.Scenes = plan.Scenes
 	})
@@ -444,13 +483,13 @@ func (m *VideoManager) runPipeline(
 		}
 	})
 	if err := m.sleepStageDelay(ctx); err != nil {
-		failOrCancel(err)
+		m.failOrCancelJob(ctx, jobID, opts, err)
 		return
 	}
 
 	audioPath, hasAudio, totalDur, voiceErr := m.synthesizeVoiceover(ctx, &plan, cfg, workDir)
 	if voiceErr != nil {
-		failOrCancel(voiceErr)
+		m.failOrCancelJob(ctx, jobID, opts, voiceErr)
 		return
 	}
 
@@ -461,14 +500,47 @@ func (m *VideoManager) runPipeline(
 		j.Scenes = plan.Scenes
 	})
 
-	// ── Step 3: 舞台渲染（rendering） ──
+	// 持久化可复用产物（director_plan.json / job_spec.json / 原配音音频）
+	spec := VideoJobSpec{
+		JobID:             jobID,
+		Request:           req,
+		Config:            cfg,
+		StyleID:           plan.StyleID,
+		StyleName:         plan.StyleName,
+		CustomStylePrompt: plan.CustomStylePrompt,
+		BGM:               cfg.BGM,
+		HasAudio:          hasAudio,
+		TotalDurationSec:  totalDur,
+		CreatedAt:         time.Now().Unix(),
+	}
+	persistedVoicePath, _ := m.SaveJobArtifacts(jobID, plan, spec, audioPath)
+	if persistedVoicePath != "" {
+		audioPath = persistedVoicePath
+	}
+
+	m.renderAndEncodeJob(ctx, jobID, plan, cfg, audioPath, hasAudio, totalDur, videosDir, workDir, opts)
+}
+
+func (m *VideoManager) renderAndEncodeJob(
+	ctx context.Context,
+	jobID string,
+	plan VideoDirectorPlan,
+	cfg VideoGenConfig,
+	voicePath string,
+	hasVoice bool,
+	totalDur float64,
+	videosDir string,
+	workDir string,
+	opts VideoRunOptions,
+) {
+	// ── Step 3: 舞台渲染 + 录帧前轻量画布预检（rendering） ──
 	m.updateJob(jobID, opts, func(j *VideoJob) {
 		j.Status = "rendering"
 		j.Progress = 58
 		j.StageLabel = "正在渲染 SVG/HTML 创意舞台"
 	})
 	if err := m.sleepStageDelay(ctx); err != nil {
-		failOrCancel(err)
+		m.failOrCancelJob(ctx, jobID, opts, err)
 		return
 	}
 
@@ -479,15 +551,15 @@ func (m *VideoManager) runPipeline(
 	stagePath := filepath.Join(videosDir, stageFileName)
 	stageHTML := BuildInteractiveStageHTML(plan, width, height, totalDur, cfg.ShowSubtitles, cfg.BilingualSubtitles)
 	if err := os.WriteFile(stagePath, []byte(stageHTML), 0o600); err != nil {
-		failOrCancel(fmt.Errorf("写入交互舞台 HTML 失败: %w", err))
+		m.failOrCancelJob(ctx, jobID, opts, fmt.Errorf("写入交互舞台 HTML 失败: %w", err))
 		return
 	}
 	previewHTMLURL := "/api/ai/media/videos/" + stageFileName
 
-	// 逐幕渲染高清帧 PNG + 封面 poster.png
-	framePaths, posterFileName, err := m.renderSceneFrames(ctx, plan, width, height, cfg.ShowSubtitles, cfg.BilingualSubtitles, videosDir, workDir, jobID)
+	// 逐幕渲染高清帧 PNG + 录帧前轻量预检 + 封面 poster.png
+	framePaths, posterFileName, preflightWarnings, err := m.renderSceneFrames(ctx, plan, width, height, cfg.ShowSubtitles, cfg.BilingualSubtitles, videosDir, workDir, jobID)
 	if err != nil {
-		failOrCancel(err)
+		m.failOrCancelJob(ctx, jobID, opts, err)
 		return
 	}
 	posterURL := "/api/ai/media/videos/" + posterFileName
@@ -497,36 +569,70 @@ func (m *VideoManager) runPipeline(
 		j.AspectRatio = normAspect
 		j.PosterURL = posterURL
 		j.PreviewHTMLURL = previewHTMLURL
+		if len(preflightWarnings) > 0 {
+			j.Warnings = appendUniqueStrings(j.Warnings, preflightWarnings...)
+		}
 	})
 
-	// ── Step 4: 硬件编码 MP4（encoding） ──
+	// ── Step 4: BGM 自动人声闪避混音 + 硬件编码 MP4（encoding） ──
 	m.updateJob(jobID, opts, func(j *VideoJob) {
 		j.Status = "encoding"
 		j.Progress = 82
-		j.StageLabel = "正在硬件编码 MP4 视频"
+		if cfg.BGM != "" && cfg.BGM != VideoBGMNone {
+			j.StageLabel = "正在混音氛围 BGM 并编码 MP4"
+		} else {
+			j.StageLabel = "正在硬件编码 MP4 视频"
+		}
 	})
 	if err := m.sleepStageDelay(ctx); err != nil {
-		failOrCancel(err)
+		m.failOrCancelJob(ctx, jobID, opts, err)
 		return
 	}
 
 	mp4FileName := jobID + ".mp4"
 	mp4Path := filepath.Join(videosDir, mp4FileName)
 	videoURL := ""
-	warning := ""
+	warnings := append([]string(nil), preflightWarnings...)
+	finalAudioPath := voicePath
+	finalHasAudio := hasVoice
 
 	ffmpegBin := ""
 	if !m.isExternalDisabled() {
 		ffmpegBin = cache.FindFFmpeg()
 	}
 
+	// 内置氛围 BGM 合成与人声闪避混音（绝不因 BGM 失败拖垮整条视频生成）
+	bgmID := NormalizeVideoBGM(cfg.BGM)
+	if bgmID != VideoBGMNone && ffmpegBin != "" {
+		bgmWavPath := filepath.Join(workDir, "bgm_"+bgmID+".wav")
+		if synthErr := SynthesizeBGMTrackWAV(bgmID, totalDur+1.0, bgmWavPath); synthErr != nil {
+			warnings = appendUniqueStrings(warnings, fmt.Sprintf("氛围 BGM 合成跳过（%s），已保留原声导出", TruncateRunes(synthErr.Error(), 60)))
+		} else {
+			mixedPath := filepath.Join(workDir, "audio_mixed.m4a")
+			_, mixWarn, mixErr := MixVoiceAndBGMWithFFmpeg(ctx, ffmpegBin, voicePath, bgmWavPath, mixedPath, totalDur)
+			if mixErr != nil {
+				if ctx.Err() != nil {
+					m.failOrCancelJob(ctx, jobID, opts, ctx.Err())
+					return
+				}
+				warnings = appendUniqueStrings(warnings, fmt.Sprintf("BGM 混音已降级跳过（%s），已保留原声导出", TruncateRunes(mixErr.Error(), 60)))
+			} else {
+				finalAudioPath = mixedPath
+				finalHasAudio = true
+				if mixWarn != "" {
+					warnings = appendUniqueStrings(warnings, mixWarn)
+				}
+			}
+		}
+	}
+
 	if ffmpegBin != "" && len(framePaths) > 0 {
-		if encErr := encodeMP4WithFFmpeg(ctx, ffmpegBin, framePaths, plan.Scenes, audioPath, mp4Path, width, height, cfg.FPS, totalDur); encErr != nil {
+		if encErr := encodeMP4WithFFmpeg(ctx, ffmpegBin, framePaths, plan.Scenes, finalAudioPath, mp4Path, width, height, cfg.FPS, totalDur); encErr != nil {
 			if ctx.Err() != nil {
-				failOrCancel(ctx.Err())
+				m.failOrCancelJob(ctx, jobID, opts, ctx.Err())
 				return
 			}
-			warning = fmt.Sprintf("MP4 编码未完成（%s），已保留可交互 HTML 舞台预览", TruncateRunes(encErr.Error(), 80))
+			warnings = appendUniqueStrings(warnings, fmt.Sprintf("MP4 编码未完成（%s），已保留可交互 HTML 舞台预览", TruncateRunes(encErr.Error(), 80)))
 		} else {
 			videoURL = "/api/ai/media/videos/" + mp4FileName
 		}
@@ -536,14 +642,15 @@ func (m *VideoManager) runPipeline(
 			videoURL = "/api/ai/media/videos/" + mp4FileName
 		}
 	} else {
-		warning = "本机未检测到 ffmpeg，已生成可交互 HTML 舞台预览（安装 ffmpeg 后即可直接导出 MP4）"
+		warnings = appendUniqueStrings(warnings, "本机未检测到 ffmpeg，已生成可交互 HTML 舞台预览（安装 ffmpeg 后即可直接导出 MP4）")
 	}
 
 	if ctx.Err() != nil {
-		failOrCancel(ctx.Err())
+		m.failOrCancelJob(ctx, jobID, opts, ctx.Err())
 		return
 	}
 
+	summaryWarn := strings.Join(warnings, "；")
 	m.updateJob(jobID, opts, func(j *VideoJob) {
 		j.Status = "done"
 		j.Progress = 100
@@ -551,9 +658,27 @@ func (m *VideoManager) runPipeline(
 		j.VideoURL = videoURL
 		j.PosterURL = posterURL
 		j.PreviewHTMLURL = previewHTMLURL
-		j.Warning = warning
+		j.HasAudio = finalHasAudio
+		j.DurationSec = math.Round(totalDur*10) / 10
+		j.Warning = summaryWarn
+		j.Warnings = warnings
 		j.Scenes = plan.Scenes
 	})
+}
+
+func appendUniqueStrings(dst []string, items ...string) []string {
+	seen := make(map[string]bool, len(dst))
+	for _, s := range dst {
+		seen[s] = true
+	}
+	for _, s := range items {
+		s = strings.TrimSpace(s)
+		if s != "" && !seen[s] {
+			seen[s] = true
+			dst = append(dst, s)
+		}
+	}
+	return dst
 }
 
 func (m *VideoManager) generateDirectorPlan(
@@ -562,14 +687,17 @@ func (m *VideoManager) generateDirectorPlan(
 	cfg VideoGenConfig,
 	target ResolvedTarget,
 	chosenStrategy string,
+	chosenStyleID string,
 	recent []VideoStyleRecord,
 ) VideoDirectorPlan {
+	theme := ResolveVideoStyleTheme(chosenStyleID, chosenStrategy)
 	if m.svc != nil && target.Ready && m.svc.validateTargetReady(ctx, target) == nil {
 		runCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
 		defer cancel()
-		sysPrompt, guidance := BuildVideoDirectorPrompts(
+		sysPrompt, guidance := BuildVideoDirectorPromptsWithStyle(
 			req.TargetKind, cfg.AspectRatio, cfg.DurationSec,
-			cfg.BilingualSubtitles, cfg.SecondLang, chosenStrategy, req.Prompt, recent,
+			cfg.BilingualSubtitles, cfg.SecondLang, chosenStrategy,
+			chosenStyleID, cfg.CustomStylePrompt, req.Prompt, recent,
 		)
 		sysPrompt = InjectMemoryPrompt(sysPrompt, m.dataDir)
 		var userMsg strings.Builder
@@ -590,13 +718,21 @@ func (m *VideoManager) generateDirectorPlan(
 		raw, err := m.svc.StreamTarget(runCtx, target, sysPrompt, []Message{{Role: "user", Content: userMsg.String()}}, target.Protocol == "cli", nil)
 		if err == nil {
 			if plan, ok := ParseVideoDirectorPlan(raw, chosenStrategy); ok {
+				if strings.TrimSpace(plan.StyleID) == "" || plan.StyleID == "auto" {
+					plan.StyleID = theme.ID
+				}
+				if strings.TrimSpace(plan.StyleName) == "" {
+					plan.StyleName = StyleDisplayName(plan.StyleID)
+				}
+				plan.CustomStylePrompt = strings.TrimSpace(cfg.CustomStylePrompt)
 				return plan
 			}
 		}
 	}
-	return BuildFallbackVideoDirectorPlan(
+	return BuildFallbackVideoDirectorPlanWithStyle(
 		req.Title, req.SourceTitle, req.Author, req.ContextText, req.Prompt,
-		chosenStrategy, cfg.DurationSec, cfg.BilingualSubtitles, cfg.SecondLang,
+		chosenStrategy, chosenStyleID, cfg.CustomStylePrompt,
+		cfg.DurationSec, cfg.BilingualSubtitles, cfg.SecondLang,
 	)
 }
 
@@ -752,22 +888,64 @@ func findChromeBinary() string {
 	return ""
 }
 
+func samplePreflightSceneIndices(total int) map[int]bool {
+	out := make(map[int]bool)
+	if total <= 0 {
+		return out
+	}
+	out[0] = true
+	if total > 1 {
+		out[total/2] = true
+		out[total-1] = true
+	}
+	return out
+}
+
+func runChromeScenePreflight(ctx context.Context, chromeBin, htmlPath string, width, height int) (ScenePreflightReport, bool) {
+	if chromeBin == "" || htmlPath == "" {
+		return ScenePreflightReport{}, false
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(checkCtx, chromeBin,
+		"--headless=new",
+		"--disable-gpu",
+		"--no-sandbox",
+		"--hide-scrollbars",
+		"--virtual-time-budget=1200",
+		fmt.Sprintf("--window-size=%d,%d", width, height),
+		"--dump-dom",
+		sysutil.FileURL(htmlPath),
+	)
+	sysutil.HideCmdWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil || len(out) == 0 {
+		return ScenePreflightReport{}, false
+	}
+	return ParsePreflightReportFromDOM(string(out))
+}
+
 func (m *VideoManager) renderSceneFrames(
 	ctx context.Context,
 	plan VideoDirectorPlan,
 	width, height int,
 	showSubtitles, bilingual bool,
 	videosDir, workDir, jobID string,
-) (framePaths []string, posterFileName string, err error) {
+) (framePaths []string, posterFileName string, preflightWarnings []string, err error) {
 	chromeBin := ""
 	if !m.isExternalDisabled() {
 		chromeBin = findChromeBinary()
 	}
 
+	// 纯 Go 静态画布预检作为兜底基线
+	preflightWarnings = append(preflightWarnings, PreflightCheckPlanStatic(plan, width, height, showSubtitles, bilingual)...)
+	sampled := samplePreflightSceneIndices(len(plan.Scenes))
+	var domReports []ScenePreflightReport
+
 	framePaths = make([]string, 0, len(plan.Scenes))
 	for i := range plan.Scenes {
 		if ctx.Err() != nil {
-			return nil, "", ctx.Err()
+			return nil, "", nil, ctx.Err()
 		}
 		pngPath := filepath.Join(workDir, fmt.Sprintf("scene_%d.png", i))
 		rendered := false
@@ -776,6 +954,12 @@ func (m *VideoManager) renderSceneFrames(
 			htmlPath := filepath.Join(workDir, fmt.Sprintf("scene_%d.html", i))
 			frameHTML := BuildSceneFrameHTML(plan, i, width, height, showSubtitles, bilingual)
 			if os.WriteFile(htmlPath, []byte(frameHTML), 0o600) == nil {
+				// 录帧前抽样运行轻量画布预检（失败或异常不崩溃、不阻断导出）
+				if sampled[i] {
+					if rep, ok := runChromeScenePreflight(ctx, chromeBin, htmlPath, width, height); ok {
+						domReports = append(domReports, rep)
+					}
+				}
 				shotCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 				cmd := exec.CommandContext(shotCtx, chromeBin,
 					"--headless=new",
@@ -798,10 +982,14 @@ func (m *VideoManager) renderSceneFrames(
 
 		if !rendered {
 			if err := renderFallbackScenePNG(pngPath, width, height, i, len(plan.Scenes), plan.Scenes[i].AccentColor); err != nil {
-				return nil, "", fmt.Errorf("渲染第 %d 幕帧图失败: %w", i+1, err)
+				return nil, "", nil, fmt.Errorf("渲染第 %d 幕帧图失败: %w", i+1, err)
 			}
 		}
 		framePaths = append(framePaths, pngPath)
+	}
+
+	if len(domReports) > 0 {
+		preflightWarnings = appendUniqueStrings(preflightWarnings, FormatPreflightWarnings(domReports)...)
 	}
 
 	posterFileName = jobID + "-poster.png"
@@ -813,7 +1001,7 @@ func (m *VideoManager) renderSceneFrames(
 	} else {
 		_ = renderFallbackScenePNG(posterPath, width, height, 0, 1, "#D96B27")
 	}
-	return framePaths, posterFileName, nil
+	return framePaths, posterFileName, preflightWarnings, nil
 }
 
 // renderFallbackScenePNG 纯 Go 内置暖纸感 PNG 帧渲染（当无 Chrome/rsvg 时确保 100% 可编码出清晰画面）。

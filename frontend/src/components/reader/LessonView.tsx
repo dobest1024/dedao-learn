@@ -16,6 +16,7 @@ import {
   Play,
   RefreshCw,
   X,
+  Zap,
 } from "lucide-react";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -164,6 +165,7 @@ export function LessonView(props: LessonViewProps) {
   const updateSettings = useAppStore((s) => s.updateSettings);
   const companionOpen = useAppStore((s) => s.companionOpen);
   const toggleCompanion = useAppStore((s) => s.toggleCompanion);
+  const openCompanionConnections = useAppStore((s) => s.openCompanionConnections);
   const openPoster = useAppStore((s) => s.openPoster);
   const askAiWithSelection = useAppStore((s) => s.askAiWithSelection);
   const highlightVersion = useAppStore((s) => s.highlightVersion);
@@ -197,6 +199,7 @@ export function LessonView(props: LessonViewProps) {
   const [lightbox, setLightbox] = useState<{ url: string; legend?: string } | null>(null);
   const [toolbarTarget, setToolbarTarget] = useState<ToolbarTarget | null>(null);
   const [flashingBlock, setFlashingBlock] = useState<number | null>(null);
+  const [connectionsCount, setConnectionsCount] = useState<number>(0);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const articleBodyRef = useRef<HTMLDivElement | null>(null);
@@ -889,6 +892,80 @@ export function LessonView(props: LessonViewProps) {
 
   const effectiveMode = resolveEffectiveMode(settings.colorMode);
   const effectiveProductKind = route.productKind || activeCourseKind;
+
+  // 顶栏「记忆闪电 · N」：轻量查询关联旧知数量，数量为 0 时隐藏
+  useEffect(() => {
+    if (!detail?.lesson.enid) {
+      setConnectionsCount(0);
+      return;
+    }
+    let alive = true;
+    void api
+      .brainConnections({ kind: detail.lesson.kind, enid: detail.lesson.enid, limit: 6 })
+      .then((res) => {
+        if (alive) setConnectionsCount(Array.isArray(res?.connections) ? res.connections.length : 0);
+      })
+      .catch(() => {
+        if (alive) setConnectionsCount(0);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [detail?.lesson.kind, detail?.lesson.enid]);
+
+  // J / K 顺滑翻讲快捷键（输入框 / 可编辑区 / 全局弹层打开时不触发）
+  useEffect(() => {
+    if (!detail) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const st = useAppStore.getState();
+      if (st.commandOpen || st.activityCenterOpen || st.shortcutsOpen || st.loginModalOpen) return;
+      const key = e.key.toLowerCase();
+      if (key === "j" && detail.nextEnid) {
+        e.preventDefault();
+        navigate({
+          view: "lesson",
+          kind,
+          enid: detail.nextEnid,
+          productEnid: detail.productEnid,
+          productKind: effectiveProductKind ?? undefined,
+          fromCatalog,
+        });
+      } else if (key === "k" && detail.prevEnid) {
+        e.preventDefault();
+        navigate({
+          view: "lesson",
+          kind,
+          enid: detail.prevEnid,
+          productEnid: detail.productEnid,
+          productKind: effectiveProductKind ?? undefined,
+          fromCatalog,
+        });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [detail, kind, effectiveProductKind, fromCatalog, navigate]);
+
+  // 停留 800ms 后低优先级静默预热下一讲文稿（复用后端缓存，失败静默忽略）
+  useEffect(() => {
+    if (loading || !detail?.nextEnid) return;
+    const nextEnid = detail.nextEnid;
+    const timer = window.setTimeout(() => {
+      void api.lesson(kind, nextEnid).catch(() => {});
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [loading, detail?.nextEnid, kind]);
   const isSingleOdob =
     kind === "odob" &&
     (effectiveProductKind === "odob" ||
@@ -1310,6 +1387,27 @@ export function LessonView(props: LessonViewProps) {
               <Download size={15} />
             )}
           </button>
+
+          {/* 记忆闪电 · N（数量为 0 时隐藏，不干扰沉浸阅读） */}
+          {connectionsCount > 0 ? (
+            <button
+              type="button"
+              data-testid="memory-lightning-btn"
+              className="sip-btn sip-btn--ghost sip-btn--sm"
+              style={{
+                borderRadius: 999,
+                border: "1px solid var(--border)",
+                background: "var(--list)",
+                padding: "0 9px",
+                gap: 4,
+              }}
+              title={`发现 ${connectionsCount} 条过往所学关联，点击展开伴读栏查看并对照追问`}
+              onClick={openCompanionConnections}
+            >
+              <Zap size={12.5} style={{ color: "var(--accent)" }} />
+              <span>记忆闪电 · {connectionsCount}</span>
+            </button>
+          ) : null}
 
           {/* 伴读栏开关 */}
           <button

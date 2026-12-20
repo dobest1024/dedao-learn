@@ -1,13 +1,34 @@
-import React from "react";
+import { ChevronDown, ChevronRight, Sparkles } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import type { ChatSourceRef } from "../../api/client";
+import { usePlayerStore } from "../../stores/player";
+import { parseArtifactsFromMarkdown, splitThinkingAndBody } from "../../utils/aiArtifacts";
+import { AiArtifactCard } from "./AiArtifactCard";
 
 /**
  * 轻量安全 Markdown 渲染器（用于 AI 导读与 AI 伴读流式输出）。
  * 不使用 dangerouslySetInnerHTML，纯 React 节点渲染。
+ * 支持：
+ * - `<think>` 思考过程自动折叠胶囊（流式未闭合自动展开）
+ * - `mindmap` / `mermaid` / `svg` / `html` 围栏块交互式 Artifact 卡片
+ * - `[S1]` / `[S2]` 原文溯源角标点击跳转
  */
 
-function renderInline(text: string): React.ReactNode[] {
+export interface MarkdownBodyProps {
+  content: string;
+  streaming?: boolean;
+  sources?: ChatSourceRef[];
+  onSourceClick?: (ref: ChatSourceRef) => void;
+  onSeekAudio?: (seconds: number) => void;
+}
+
+function renderInline(
+  text: string,
+  sourceMap?: Map<string, ChatSourceRef>,
+  onSourceClick?: (ref: ChatSourceRef) => void,
+): React.ReactNode[] {
   const out: React.ReactNode[] = [];
-  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*)/g;
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*|\[[Ss]\d+\])/g;
   let last = 0;
   let k = 0;
   let m: RegExpExecArray | null;
@@ -24,6 +45,28 @@ function renderInline(text: string): React.ReactNode[] {
       );
     } else if (tok.startsWith("*") && tok.endsWith("*")) {
       out.push(<em key={k++}>{tok.slice(1, -1)}</em>);
+    } else if (/^\[[Ss]\d+\]$/.test(tok) && sourceMap && sourceMap.size > 0) {
+      const refId = tok.slice(1, -1).toUpperCase();
+      const ref = sourceMap.get(refId);
+      if (ref) {
+        out.push(
+          <button
+            key={k++}
+            type="button"
+            className="dd-md-source-ref"
+            data-testid={`source-ref-${ref.id}`}
+            title={ref.quote ? `${ref.label || ref.id}：${ref.quote}` : ref.label || ref.id}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSourceClick?.(ref);
+            }}
+          >
+            [{ref.id}]
+          </button>,
+        );
+      } else {
+        out.push(tok);
+      }
     } else {
       out.push(tok);
     }
@@ -33,7 +76,12 @@ function renderInline(text: string): React.ReactNode[] {
   return out;
 }
 
-export function MarkdownBody({ content, streaming }: { content: string; streaming?: boolean }) {
+function renderMarkdownBlocks(
+  content: string,
+  keyPrefix: string,
+  sourceMap?: Map<string, ChatSourceRef>,
+  onSourceClick?: (ref: ChatSourceRef) => void,
+): React.ReactNode[] {
   const lines = (content || "").replace(/\r\n?/g, "\n").split("\n");
   const nodes: React.ReactNode[] = [];
   let i = 0;
@@ -58,7 +106,7 @@ export function MarkdownBody({ content, streaming }: { content: string; streamin
       }
       if (i < lines.length) i++;
       nodes.push(
-        <pre key={key++} className="dd-md-pre">
+        <pre key={`${keyPrefix}-${key++}`} className="dd-md-pre">
           <code>{codeLines.join("\n")}</code>
         </pre>,
       );
@@ -71,8 +119,8 @@ export function MarkdownBody({ content, streaming }: { content: string; streamin
       const lvl = hm[1].length;
       const cls = `dd-md-h dd-md-h${lvl}`;
       nodes.push(
-        <div key={key++} className={cls}>
-          {renderInline(hm[2])}
+        <div key={`${keyPrefix}-${key++}`} className={cls}>
+          {renderInline(hm[2], sourceMap, onSourceClick)}
         </div>,
       );
       i++;
@@ -81,7 +129,7 @@ export function MarkdownBody({ content, streaming }: { content: string; streamin
 
     // 分隔线
     if (/^(-{3,}|\*{3,})$/.test(line.trim())) {
-      nodes.push(<hr key={key++} className="dd-md-hr" />);
+      nodes.push(<hr key={`${keyPrefix}-${key++}`} className="dd-md-hr" />);
       i++;
       continue;
     }
@@ -94,8 +142,8 @@ export function MarkdownBody({ content, streaming }: { content: string; streamin
         i++;
       }
       nodes.push(
-        <blockquote key={key++} className="dd-md-quote">
-          {renderInline(qLines.join(" "))}
+        <blockquote key={`${keyPrefix}-${key++}`} className="dd-md-quote">
+          {renderInline(qLines.join(" "), sourceMap, onSourceClick)}
         </blockquote>,
       );
       continue;
@@ -109,9 +157,9 @@ export function MarkdownBody({ content, streaming }: { content: string; streamin
         i++;
       }
       nodes.push(
-        <ul key={key++} className="dd-md-ul">
+        <ul key={`${keyPrefix}-${key++}`} className="dd-md-ul">
           {items.map((it, idx) => (
-            <li key={idx}>{renderInline(it)}</li>
+            <li key={idx}>{renderInline(it, sourceMap, onSourceClick)}</li>
           ))}
         </ul>,
       );
@@ -126,9 +174,9 @@ export function MarkdownBody({ content, streaming }: { content: string; streamin
         i++;
       }
       nodes.push(
-        <ol key={key++} className="dd-md-ol">
+        <ol key={`${keyPrefix}-${key++}`} className="dd-md-ol">
           {items.map((it, idx) => (
-            <li key={idx}>{renderInline(it)}</li>
+            <li key={idx}>{renderInline(it, sourceMap, onSourceClick)}</li>
           ))}
         </ol>,
       );
@@ -156,12 +204,12 @@ export function MarkdownBody({ content, streaming }: { content: string; streamin
         i++;
       }
       nodes.push(
-        <div key={key++} className="dd-md-table-wrap">
+        <div key={`${keyPrefix}-${key++}`} className="dd-md-table-wrap">
           <table className="dd-md-table">
             <thead>
               <tr>
                 {headers.map((h, ci) => (
-                  <th key={ci}>{renderInline(h)}</th>
+                  <th key={ci}>{renderInline(h, sourceMap, onSourceClick)}</th>
                 ))}
               </tr>
             </thead>
@@ -169,7 +217,7 @@ export function MarkdownBody({ content, streaming }: { content: string; streamin
               {bodyRows.map((row, ri) => (
                 <tr key={ri}>
                   {headers.map((_, ci) => (
-                    <td key={ci}>{renderInline(row[ci] ?? "")}</td>
+                    <td key={ci}>{renderInline(row[ci] ?? "", sourceMap, onSourceClick)}</td>
                   ))}
                 </tr>
               ))}
@@ -195,15 +243,93 @@ export function MarkdownBody({ content, streaming }: { content: string; streamin
       i++;
     }
     nodes.push(
-      <p key={key++} className="dd-md-p">
-        {renderInline(pLines.join(" "))}
+      <p key={`${keyPrefix}-${key++}`} className="dd-md-p">
+        {renderInline(pLines.join(" "), sourceMap, onSourceClick)}
       </p>,
     );
   }
 
+  return nodes;
+}
+
+export function MarkdownBody({
+  content,
+  streaming,
+  sources,
+  onSourceClick,
+  onSeekAudio,
+}: MarkdownBodyProps) {
+  const { thinking, body, isThinkingOpen } = useMemo(
+    () => splitThinkingAndBody(content || ""),
+    [content],
+  );
+  const [thinkManualOpen, setThinkManualOpen] = useState<boolean | null>(null);
+
+  const hasThinking = Boolean(thinking || isThinkingOpen);
+  const isThinkExpanded = thinkManualOpen !== null ? thinkManualOpen : isThinkingOpen;
+
+  const sourceMap = useMemo(() => {
+    if (!sources || sources.length === 0) return undefined;
+    const map = new Map<string, ChatSourceRef>();
+    for (const s of sources) {
+      if (s?.id) map.set(s.id.toUpperCase(), s);
+    }
+    return map;
+  }, [sources]);
+
+  const segments = useMemo(() => parseArtifactsFromMarkdown(body), [body]);
+
+  const handleSeekAudio = (sec: number) => {
+    if (onSeekAudio) {
+      onSeekAudio(sec);
+      return;
+    }
+    const player = usePlayerStore.getState();
+    player.seek(sec);
+  };
+
   return (
     <div className="dd-md">
-      {nodes}
+      {hasThinking ? (
+        <div className={`dd-md-think ${isThinkExpanded ? "is-open" : ""}`} data-testid="md-thinking-box">
+          <button
+            type="button"
+            className="dd-md-think-toggle"
+            data-testid="md-thinking-toggle"
+            aria-expanded={isThinkExpanded}
+            onClick={() => setThinkManualOpen(!isThinkExpanded)}
+          >
+            <span className="dd-md-think-toggle-left">
+              {isThinkExpanded ? <ChevronDown size={12.5} /> : <ChevronRight size={12.5} />}
+              <Sparkles size={11.5} style={{ color: "var(--accent)" }} />
+              <span>{isThinkingOpen ? "思考中…" : "思考过程"}</span>
+            </span>
+            {thinking ? (
+              <span className="dd-md-think-meta">{thinking.length} 字</span>
+            ) : null}
+          </button>
+          {isThinkExpanded ? (
+            <div className="dd-md-think-body" data-testid="md-thinking-body">
+              {thinking || "正在整理推理脉络…"}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {segments.map((seg, idx) =>
+        seg.type === "artifact" ? (
+          <AiArtifactCard
+            key={seg.artifact.id || `art-${idx}`}
+            artifact={seg.artifact}
+            onSeekAudio={handleSeekAudio}
+          />
+        ) : (
+          <React.Fragment key={`md-${idx}`}>
+            {renderMarkdownBlocks(seg.content, `s${idx}`, sourceMap, onSourceClick)}
+          </React.Fragment>
+        ),
+      )}
+
       {streaming ? <span className="dd-md-caret" aria-hidden="true" /> : null}
     </div>
   );

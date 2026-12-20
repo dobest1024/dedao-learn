@@ -1,0 +1,325 @@
+/**
+ * 全局「活动与作品中心」弹窗样式（纯 Sip 纸感变量，克制单色与细边框）。
+ */
+
+.dd-act-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dd-act-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dd-act-tabs {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+.dd-act-tab {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.dd-act-tab:hover {
+  color: var(--ink);
+}
+
+.dd-act-tab.is-active {
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent);
+}
+
+.dd-act-tab-count {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+}
+
+.dd-act-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dd-act-filter-pill {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 12px;
+  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+
+.dd-act-filter-pill:hover {
+  color: var(--ink);
+  background: var(--list);
+}
+
+.dd-act-filter-pill.is-active {
+  color: var(--ink);
+  border-color: var(--accent);
+  background: var(--list);
+  font-weight: 600;
+}
+
+/* 作品网格 */
+.dd-act-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+  gap: 12px;
+}
+
+.dd-act-art-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  overflow: hidden;
+  transition: border-color 120ms ease;
+}
+
+.dd-act-art-card:hover {
+  border-color: color-mix(in srgb, var(--ink) 28%, var(--border));
+}
+
+.dd-act-thumb {
+  position: relative;
+  height: 132px;
+  background: var(--list);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.dd-act-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.dd-act-thumb-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.dd-act-thumb-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(20, 22, 26, 0.72);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+}
+
+.dd-act-art-body {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+}
+
+.dd-act-art-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.dd-act-art-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.dd-act-art-actions {
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+/* 后台任务列表 */
+.dd-act-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dd-act-task-row {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.dd-act-task-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dd-act-task-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dd-act-task-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dd-act-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.dd-act-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.dd-act-status-pill.is-running {
+  color: var(--ink);
+  border-color: var(--accent);
+}
+
+.dd-act-status-pill.is-running .dd-act-status-dot {
+  background: var(--accent);
+}
+
+.dd-act-status-pill.is-done {
+  color: var(--ink);
+}
+
+.dd-act-status-pill.is-done .dd-act-status-dot {
+  background: var(--ink);
+}
+
+.dd-act-status-pill.is-error {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 42%, var(--border));
+}
+
+.dd-act-status-pill.is-error .dd-act-status-dot {
+  background: var(--danger);
+}
+
+.dd-act-task-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+
+.dd-act-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--list);
+  overflow: hidden;
+}
+
+.dd-act-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 220ms ease;
+}
+
+.dd-act-task-error {
+  font-size: 11.5px;
+  color: var(--danger);
+  line-height: 1.45;
+}
+
+.dd-act-task-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.dd-act-empty {
+  padding: 36px 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12.5px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md);
+  background: var(--list);
+}
+
+.dd-act-foot-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+}

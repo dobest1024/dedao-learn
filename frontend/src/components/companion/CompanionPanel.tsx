@@ -44,6 +44,7 @@ import {
   type AiVideoJob,
   type BrainConnection,
   type ChatMessage,
+  type ChatSourceRef,
   type Comment,
   type EbookComment,
   type EbookNote,
@@ -51,6 +52,8 @@ import {
   type HighlightColor,
   type QuickPromptItem,
 } from "../../api/client";
+import { sipApi, type VideoReuseReq } from "../../api/sipApi";
+import { stripThinkingTags } from "../../utils/aiArtifacts";
 import { hasAnyAiAvailable, resolveScenarioEngine, useAiStore } from "../../stores/ai";
 import { useAppStore, type CompanionTab } from "../../stores/app";
 import { trackFromDetail, usePlayerStore } from "../../stores/player";
@@ -102,6 +105,7 @@ interface ChatTurn {
   selection?: string;
   modelLabel?: string;
   streaming?: boolean;
+  sources?: ChatSourceRef[];
   imageArtifact?: AiImageArtifact;
   videoArtifact?: AiVideoJob;
 }
@@ -113,7 +117,16 @@ const QUICK_PROMPTS = [
   "帮我出 3 道自测思考题",
   "用通俗语言解释核心概念",
   "梳理可直接落地的行动清单",
+  "生成本讲思维导图",
+  "画一张逻辑流程图",
 ];
+
+const QUICK_PROMPT_EXPANSIONS: Record<string, string> = {
+  生成本讲思维导图:
+    "请为当前内容生成一张结构化思维导图，严格使用 ```mindmap 围栏代码块输出，核心节点可标注 [mm:ss] 音频时间戳。",
+  画一张逻辑流程图:
+    "请为当前内容画一张清晰的逻辑流程图，严格使用 ```mermaid 围栏代码块输出。",
+};
 
 // 会话级内存缓存（切换标签或章节不丢失已生成的导读与多轮对话）
 const guideCache = new Map<string, string>();
@@ -187,7 +200,7 @@ function formatThreadTime(ts?: number): string {
 }
 
 function stripMarkdownForPoster(md: string): string {
-  const cleaned = (md || "")
+  const cleaned = stripThinkingTags(md || "")
     .replace(/```[\s\S]*?```/g, "")
     .replace(/^#{1,4}\s+/gm, "")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
@@ -239,6 +252,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   const clearAiSelectionDraft = useAppStore((s) => s.clearAiSelectionDraft);
   const noteSelectionDraft = useAppStore((s) => s.noteSelectionDraft);
   const clearNoteSelectionDraft = useAppStore((s) => s.clearNoteSelectionDraft);
+  const companionConnectionsSignal = useAppStore((s) => s.companionConnectionsSignal);
   const highlightVersion = useAppStore((s) => s.highlightVersion);
   const navigate = useAppStore((s) => s.navigate);
   const openPoster = useAppStore((s) => s.openPoster);
@@ -345,9 +359,19 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   // ── 终身学习大脑：关联旧知、/ 快捷指令、费曼考考我抽屉 ──
   const [connections, setConnections] = useState<BrainConnection[]>([]);
   const [connectionsOpen, setConnectionsOpen] = useState(true);
+  const connectionsCardRef = useRef<HTMLDivElement | null>(null);
   const [slashPrompts, setSlashPrompts] = useState<QuickPromptItem[]>([]);
   const [slashMenuOpen, setSlashMenuOpen] = useState(false);
   const [feynmanOpen, setFeynmanOpen] = useState(false);
+
+  // 响应顶栏「记忆闪电 · N」胶囊：展开并滚至「关联旧知」区
+  useEffect(() => {
+    if (companionConnectionsSignal <= 0) return;
+    setConnectionsOpen(true);
+    window.requestAnimationFrame(() => {
+      connectionsCardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  }, [companionConnectionsSignal]);
 
   useEffect(() => {
     if (!hasContext || !targetId) {
@@ -513,6 +537,9 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     bilingualSubtitles: DEFAULT_VIDEO_CONFIG.bilingualSubtitles,
     secondLang: DEFAULT_VIDEO_CONFIG.secondLang,
     strategy: DEFAULT_VIDEO_CONFIG.strategy,
+    styleId: DEFAULT_VIDEO_CONFIG.styleId || "auto",
+    customStylePrompt: DEFAULT_VIDEO_CONFIG.customStylePrompt || "",
+    bgm: DEFAULT_VIDEO_CONFIG.bgm || "none",
     promptHint: "",
   });
   const [videoOptsHydrated, setVideoOptsHydrated] = useState(false);
@@ -627,6 +654,12 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                 : prev.bilingualSubtitles,
             secondLang: cfg.secondLang || prev.secondLang,
             strategy: cfg.strategy || prev.strategy,
+            styleId: cfg.styleId || prev.styleId || "auto",
+            customStylePrompt:
+              typeof cfg.customStylePrompt === "string"
+                ? cfg.customStylePrompt
+                : prev.customStylePrompt || "",
+            bgm: cfg.bgm || prev.bgm || "none",
           }));
         })
         .catch(() => {});
@@ -986,6 +1019,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     };
     scrollBottom();
 
+    let capturedSources: ChatSourceRef[] | undefined;
     try {
       const full = await api.aiChat(
         {
@@ -1004,15 +1038,28 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
         (_delta, acc) => {
           if (chatAbortRef.current !== ctrl) return;
           setTurns((cur) =>
-            cur.map((t) => (t.id === botId ? { ...t, content: acc, streaming: true } : t)),
+            cur.map((t) =>
+              t.id === botId
+                ? { ...t, content: acc, streaming: true, sources: capturedSources ?? t.sources }
+                : t,
+            ),
           );
           scrollBottom();
         },
         ctrl.signal,
+        (srcList) => {
+          if (chatAbortRef.current !== ctrl) return;
+          capturedSources = srcList;
+          setTurns((cur) =>
+            cur.map((t) => (t.id === botId ? { ...t, sources: srcList } : t)),
+          );
+        },
       );
       if (chatAbortRef.current !== ctrl) return;
       const finalizedTurns = nextTurns.map((t) =>
-        t.id === botId ? { ...t, content: full, streaming: false } : t,
+        t.id === botId
+          ? { ...t, content: full, streaming: false, sources: capturedSources ?? t.sources }
+          : t,
       );
       if (saveContextKey) chatCache.set(saveContextKey, finalizedTurns);
       if (contextKeyRef.current === saveContextKey) {
@@ -1054,7 +1101,8 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   };
 
   const handleSaveTurnAsNote = async (turn: ChatTurn) => {
-    if (!turn.content.trim() || savedTurnIds[turn.id]) return;
+    const cleanBody = stripThinkingTags(turn.content);
+    if (!cleanBody || savedTurnIds[turn.id]) return;
     const anchorQuote = turn.selection
       ? turn.selection
       : turn.questionForReply
@@ -1062,7 +1110,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
         : `AI 伴读笔记 · ${itemTitle}`;
     const saved = await persistHighlightRecord({
       text: anchorQuote,
-      note: turn.content,
+      note: cleanBody,
       blockIndex: -1,
       color: "indigo",
       isQuote: false,
@@ -1074,8 +1122,9 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   };
 
   const handleCopyTurn = async (turn: ChatTurn) => {
+    const cleanBody = stripThinkingTags(turn.content);
     try {
-      await navigator.clipboard.writeText(turn.content);
+      await navigator.clipboard.writeText(cleanBody);
       setCopiedTurnId(turn.id);
       toast("回答已复制到剪贴板", "success");
       window.setTimeout(() => {
@@ -1084,6 +1133,53 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     } catch {
       toast("复制失败", "error");
     }
+  };
+
+  const handleSourceClick = (ref: ChatSourceRef) => {
+    if (isEbook) {
+      if (ebookContext?.enid) {
+        navigate({
+          view: "ebookReader",
+          enid: ebookContext.enid,
+          chapterId: ebookContext.chapterId || undefined,
+        });
+      }
+      toast(`已定位引用 [${ref.id}] ${ref.label || ""}`.trim(), "info");
+      return;
+    }
+    if (typeof ref.blockIndex === "number" && ref.blockIndex >= 0) {
+      requestFocusBlock(ref.blockIndex);
+      const targetEl = document.querySelector(`[data-block="${ref.blockIndex}"]`) as HTMLElement | null;
+      if (targetEl && typeof targetEl.scrollIntoView === "function") {
+        targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
+  };
+
+  const handleSeekAudioFromArtifact = (seconds: number) => {
+    if (!isEbook && detail) {
+      const isSame =
+        playerLesson &&
+        playerLesson.enid === detail.lesson.enid &&
+        playerLesson.kind === detail.lesson.kind;
+      if (isSame) {
+        seek(seconds);
+        play();
+      } else {
+        const tr = trackFromDetail(detail);
+        if (tr) loadLesson(tr, { autoPlay: true, startAt: seconds });
+        else seek(seconds);
+      }
+      return;
+    }
+    seek(seconds);
+  };
+
+  const handleCompareConnection = (c: BrainConnection) => {
+    const titleText = [c.productTitle, c.lessonTitle].filter(Boolean).join(" · ") || "之前学过的内容";
+    const quoteText = (c.quote || "").trim().slice(0, 120);
+    const comparePrompt = `请结合我之前学过的《${titleText}》摘录“${quoteText}”与当前这一讲做观点对照：有哪些共识、补充与分歧？`;
+    void sendChat(comparePrompt);
   };
 
   const handleCreateQuickNote = async () => {
@@ -1366,6 +1462,26 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     return () => { alive = false; mediaEpoch.current++; stopVideoPoll(); };
   }, [contextKey, stopVideoPoll]);
 
+  const handleReuseVideo = async (req: VideoReuseReq) => {
+    const epoch = mediaEpoch.current;
+    const conversation = conversationEpoch.current;
+    if (!hasContext) return;
+    const reused = await sipApi.reuseVideo(req);
+    if (epoch !== mediaEpoch.current) return;
+    const normalized = normalizeVideoJobUrls(reused);
+    setRunningVideoJob(normalized);
+    scrollChatBottom();
+    watchVideo(normalized.id, contextKey, conversation);
+    toast(
+      req.mode === "restyle"
+        ? "已启动换风格重绘任务"
+        : req.mode === "reshoot"
+          ? "已启动单镜重做任务"
+          : "已启动换画幅重构任务",
+      "info",
+    );
+  };
+
   const renderMedia = (t: ChatTurn) =>
     t.imageArtifact ? (
       <AiImageArtifactCard
@@ -1389,6 +1505,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
           await api.reveal(p);
         }}
         onRegenerate={() => void handleStartVideoGen()}
+        onReuse={handleReuseVideo}
       />
     ) : null;
 
@@ -1439,6 +1556,9 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
         bilingualSubtitles: videoQuickOpts.bilingualSubtitles,
         secondLang: videoQuickOpts.secondLang,
         strategy: videoQuickOpts.strategy,
+        styleId: videoQuickOpts.styleId && videoQuickOpts.styleId !== "auto" ? videoQuickOpts.styleId : undefined,
+        customStylePrompt: videoQuickOpts.customStylePrompt?.trim() || undefined,
+        bgm: videoQuickOpts.bgm && videoQuickOpts.bgm !== "none" ? videoQuickOpts.bgm : undefined,
       });
 
       if (epoch !== mediaEpoch.current) return;
@@ -1697,7 +1817,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                         data-testid={`ai-quick-prompt-${idx}`}
                         className="dd-prompt-chip"
                         disabled={isEbook && Boolean(ebookContext?.loadingPages) && !effectiveContextText}
-                        onClick={() => void sendChat(p)}
+                        onClick={() => void sendChat(QUICK_PROMPT_EXPANSIONS[p] || p)}
                       >
                         {p}
                       </button>
@@ -1728,7 +1848,13 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                     {t.role === "assistant" ? (
                       t.imageArtifact || t.videoArtifact ? renderMedia(t) : (
                       <>
-                        <MarkdownBody content={t.content} streaming={t.streaming} />
+                        <MarkdownBody
+                          content={t.content}
+                          streaming={t.streaming}
+                          sources={t.sources}
+                          onSourceClick={handleSourceClick}
+                          onSeekAudio={handleSeekAudioFromArtifact}
+                        />
                         {!t.streaming && t.content.trim() ? (
                           <div className="dd-chat-answer-actions">
                             <div style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
@@ -1845,6 +1971,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
               {/* 关联旧知折叠卡 */}
               {connections.length > 0 && (
                 <div
+                  ref={connectionsCardRef}
                   data-testid="companion-connections-card"
                   style={{
                     marginBottom: 8,
@@ -1875,60 +2002,62 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                     {connectionsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                   </button>
                   {connectionsOpen && (
-                    <div style={{ borderTop: "1px solid var(--border)", maxHeight: 150, overflowY: "auto" }}>
+                    <div style={{ borderTop: "1px solid var(--border)", maxHeight: 168, overflowY: "auto" }}>
                       {connections.map((c) => {
                         const isEbookConn =
                           c.kind === "ebook" || c.kind === "ebook_note" || c.lessonKind === "ebook";
                         const labelParts = [c.productTitle, c.lessonTitle].filter(Boolean);
                         return (
-                          <button
-                            key={c.id}
-                            type="button"
-                            data-testid={`companion-connection-${c.id}`}
-                            onClick={() => {
-                              if (isEbookConn) {
-                                const targetEnid = c.productEnid || c.lessonEnid;
-                                const chapterId =
-                                  c.lessonEnid && c.lessonEnid !== targetEnid ? c.lessonEnid : undefined;
-                                navigate(
-                                  chapterId
-                                    ? { view: "ebookReader", enid: targetEnid, chapterId }
-                                    : { view: "ebookReader", enid: targetEnid },
-                                );
-                                return;
-                              }
-                              navigate({
-                                view: "lesson",
-                                kind: c.lessonKind === "odob" ? "odob" : "course",
-                                enid: c.lessonEnid,
-                                productEnid: c.productEnid,
-                                blockIndex: typeof c.blockIndex === "number" ? c.blockIndex : undefined,
-                              });
-                            }}
-                            style={{
-                              width: "100%",
-                              textAlign: "left",
-                              padding: "7px 10px",
-                              borderTop: "1px solid var(--border)",
-                              display: "flex",
-                              flexDirection: "column",
-                              gap: 2,
-                              background: "var(--paper)",
-                            }}
-                          >
-                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 11.5, color: "var(--muted)" }}>
-                              <span style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0, overflow: "hidden" }}>
-                                {isEbookConn ? <BookOpen size={11} style={{ flexShrink: 0, color: "var(--muted)" }} /> : null}
-                                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                  {labelParts.join(" · ")}
+                          <div key={c.id} className="dd-conn-row">
+                            <button
+                              type="button"
+                              data-testid={`companion-connection-${c.id}`}
+                              className="dd-conn-main"
+                              onClick={() => {
+                                if (isEbookConn) {
+                                  const targetEnid = c.productEnid || c.lessonEnid;
+                                  const chapterId =
+                                    c.lessonEnid && c.lessonEnid !== targetEnid ? c.lessonEnid : undefined;
+                                  navigate(
+                                    chapterId
+                                      ? { view: "ebookReader", enid: targetEnid, chapterId }
+                                      : { view: "ebookReader", enid: targetEnid },
+                                  );
+                                  return;
+                                }
+                                navigate({
+                                  view: "lesson",
+                                  kind: c.lessonKind === "odob" ? "odob" : "course",
+                                  enid: c.lessonEnid,
+                                  productEnid: c.productEnid,
+                                  blockIndex: typeof c.blockIndex === "number" ? c.blockIndex : undefined,
+                                });
+                              }}
+                            >
+                              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 11.5, color: "var(--muted)" }}>
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0, overflow: "hidden" }}>
+                                  {isEbookConn ? <BookOpen size={11} style={{ flexShrink: 0, color: "var(--muted)" }} /> : null}
+                                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                    {labelParts.join(" · ")}
+                                  </span>
                                 </span>
-                              </span>
-                              <ArrowUpRight size={11.5} style={{ flexShrink: 0, color: "var(--accent)" }} />
-                            </div>
-                            <div style={{ fontSize: 12, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                              {c.quote}
-                            </div>
-                          </button>
+                                <ArrowUpRight size={11.5} style={{ flexShrink: 0, color: "var(--accent)" }} />
+                              </div>
+                              <div style={{ fontSize: 12, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {c.quote}
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`companion-connection-compare-${c.id}`}
+                              className="dd-conn-compare-btn"
+                              disabled={chatBusy}
+                              title="结合这条旧知与当前内容做观点对照"
+                              onClick={() => handleCompareConnection(c)}
+                            >
+                              对照追问
+                            </button>
+                          </div>
                         );
                       })}
                     </div>

@@ -14,12 +14,19 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"dedao-learn/internal/cache"
 )
 
 // ErrNotConfigured 表示尚未完成 AI 接口配置。
 var ErrNotConfigured = errors.New("尚未配置 AI 伴读接口：请前往「设置 › AI 模型与路由」启用本机 AI Agent、Ollama 或填写 API Key")
 
-const maxContextRunes = 12000
+const (
+	maxContextRunes      = 12000
+	maxChatSources       = 40
+	maxSourcePromptRunes = 450
+	maxSourceQuoteRunes  = 120
+)
 
 // Config 旧版单端点 AI 接口配置（保持向后兼容；注意：APIKey 严禁写入日志或错误信息）。
 type Config struct {
@@ -99,6 +106,46 @@ type Message struct {
 	Content string `json:"content"`
 }
 
+// ChatSourceRef 伴读回答中可点击溯源的原文段落引用（对应 [S1], [S2], ...）。
+type ChatSourceRef struct {
+	ID         string `json:"id"`
+	BlockIndex int    `json:"blockIndex"`
+	Quote      string `json:"quote"`
+	Label      string `json:"label"`
+}
+
+// LessonBlock 可选的结构化正文块（携带原始 blockIndex，便于伴读精准溯源）。
+type LessonBlock struct {
+	BlockIndex int
+	Type       string
+	Text       string
+}
+
+// VideoEnvStatus 描述本机 AI 视频生成所需的外部工具可用性（复用内部检测函数）。
+type VideoEnvStatus struct {
+	FFmpegPath  string `json:"ffmpegPath,omitempty"`
+	FFmpegReady bool   `json:"ffmpegReady"`
+	ChromePath  string `json:"chromePath,omitempty"`
+	ChromeReady bool   `json:"chromeReady"`
+	TTSVoice    string `json:"ttsVoice,omitempty"`
+	TTSReady    bool   `json:"ttsReady"`
+}
+
+// DetectVideoEnv 探测本机 ffmpeg / Chrome / 系统 TTS 可用性。
+func DetectVideoEnv(ctx context.Context) VideoEnvStatus {
+	ff := cache.FindFFmpeg()
+	ch := findChromeBinary()
+	voice, ttsOK := resolveLocalTTSVoice(ctx, "system")
+	return VideoEnvStatus{
+		FFmpegPath:  ff,
+		FFmpegReady: ff != "",
+		ChromePath:  ch,
+		ChromeReady: ch != "",
+		TTSVoice:    voice,
+		TTSReady:    ttsOK,
+	}
+}
+
 // LessonContext 注入系统提示的课程单讲、听书或电子书章节上下文。
 type LessonContext struct {
 	Kind         string
@@ -108,6 +155,7 @@ type LessonContext struct {
 	Author       string
 	PlainText    string
 	Elites       []string
+	Blocks       []LessonBlock
 }
 
 // ChatRequest 伴读问答请求。
@@ -182,14 +230,159 @@ func TruncateRunes(s string, maxRunes int) string {
 	return string(r[:maxRunes]) + "\n…（文稿较长，以上为前段节选）"
 }
 
+func truncateInlineRunes(s string, maxRunes int) (string, bool) {
+	if maxRunes <= 0 {
+		return "", false
+	}
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= maxRunes {
+		return string(r), false
+	}
+	return string(r[:maxRunes]) + "…", true
+}
+
+func collapseInlineSpaces(s string) string {
+	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+}
+
+// BuildLessonSources 构建伴读原文段落溯源索引（[S1], [S2], ...，最多 40 段）。
+func BuildLessonSources(lc LessonContext) []ChatSourceRef {
+	sources, _ := BuildLessonSourcesWithBody(lc)
+	return sources
+}
+
+// BuildLessonSourcesWithBody 构建伴读原文段落溯源索引，并返回带 [S1]/[S2] 编号的 Prompt 正文。
+func BuildLessonSourcesWithBody(lc LessonContext) ([]ChatSourceRef, string) {
+	type candidate struct {
+		blockIndex int
+		text       string
+		heading    string
+		isHeading  bool
+	}
+	var cands []candidate
+	if len(lc.Blocks) > 0 {
+		curHeading := ""
+		for _, blk := range lc.Blocks {
+			txt := strings.TrimSpace(blk.Text)
+			if txt == "" {
+				continue
+			}
+			btype := strings.ToLower(strings.TrimSpace(blk.Type))
+			if btype == "image" || btype == "hr" || btype == "divider" || btype == "audio" || btype == "video" {
+				continue
+			}
+			isHead := btype == "heading" || btype == "title" || btype == "h1" || btype == "h2" || btype == "h3"
+			if isHead {
+				h, _ := truncateInlineRunes(collapseInlineSpaces(txt), 18)
+				curHeading = h
+			}
+			cands = append(cands, candidate{
+				blockIndex: blk.BlockIndex,
+				text:       txt,
+				heading:    curHeading,
+				isHeading:  isHead,
+			})
+		}
+	}
+	if len(cands) == 0 && strings.TrimSpace(lc.PlainText) != "" {
+		norm := strings.ReplaceAll(lc.PlainText, "\r\n", "\n")
+		norm = strings.ReplaceAll(norm, "\r", "\n")
+		parts := strings.Split(norm, "\n\n")
+		var paras []string
+		for _, p := range parts {
+			if t := strings.TrimSpace(p); t != "" {
+				paras = append(paras, t)
+			}
+		}
+		if len(paras) <= 1 && strings.Contains(norm, "\n") {
+			paras = paras[:0]
+			for _, line := range strings.Split(norm, "\n") {
+				if t := strings.TrimSpace(line); t != "" {
+					paras = append(paras, t)
+				}
+			}
+		}
+		for i, p := range paras {
+			cands = append(cands, candidate{
+				blockIndex: i,
+				text:       p,
+			})
+		}
+	}
+	if len(cands) == 0 {
+		return []ChatSourceRef{}, ""
+	}
+
+	targetCount := min(len(cands), maxChatSources)
+	perParaLimit := maxSourcePromptRunes
+	if targetCount > 0 {
+		if fair := maxContextRunes / targetCount; fair < perParaLimit && fair >= 120 {
+			perParaLimit = fair
+		}
+	}
+
+	sources := make([]ChatSourceRef, 0, targetCount)
+	var bodyParts []string
+	usedRunes := 0
+	truncated := len(cands) > maxChatSources
+
+	for _, c := range cands {
+		if len(sources) >= maxChatSources {
+			truncated = true
+			break
+		}
+		remaining := maxContextRunes - usedRunes
+		if remaining < 40 {
+			truncated = true
+			break
+		}
+		limit := perParaLimit
+		if remaining < limit {
+			limit = remaining
+		}
+		promptText, wasCut := truncateInlineRunes(c.text, limit)
+		if wasCut {
+			truncated = true
+		}
+		idx := len(sources) + 1
+		id := fmt.Sprintf("S%d", idx)
+		quote, _ := truncateInlineRunes(collapseInlineSpaces(c.text), maxSourceQuoteRunes)
+		label := fmt.Sprintf("第 %d 段", idx)
+		if c.isHeading {
+			label = fmt.Sprintf("小节 · 第 %d 段", idx)
+		} else if c.heading != "" {
+			label = fmt.Sprintf("%s · 第 %d 段", c.heading, idx)
+		}
+		sources = append(sources, ChatSourceRef{
+			ID:         id,
+			BlockIndex: c.blockIndex,
+			Quote:      quote,
+			Label:      label,
+		})
+		bodyParts = append(bodyParts, fmt.Sprintf("[%s] %s", id, promptText))
+		usedRunes += len([]rune(promptText))
+	}
+
+	body := strings.Join(bodyParts, "\n\n")
+	if truncated && body != "" {
+		body += "\n…（文稿较长，以上为前段节选）"
+	}
+	return sources, body
+}
+
 func buildSystemPrompt(lc LessonContext, selection string) string {
 	isEbook := lc.Kind == "ebook"
+	sources, body := BuildLessonSourcesWithBody(lc)
 	var b strings.Builder
 	if isEbook {
-		b.WriteString("你是「细品得到」的深度学习伴读助手。请结合当前电子书章节的原文回答用户问题：观点清晰、忠于原书脉络并适当延展启发，使用简洁优美的中文 Markdown 排版，不编造原书没有说的事实。\n\n")
+		b.WriteString("你是「细品得到」的深度学习伴读助手。请结合当前电子书章节的原文回答用户问题：观点清晰、忠于原书脉络并适当延展启发，使用简洁优美的中文 Markdown 排版，不编造原书没有说的事实。\n")
 	} else {
-		b.WriteString("你是「细品得到」的深度学习伴读助手。请结合当前课程单讲的原文回答用户问题：观点清晰、忠于原文脉络并适当延展启发，使用简洁优美的中文 Markdown 排版，不编造原文没有说的事实。\n\n")
+		b.WriteString("你是「细品得到」的深度学习伴读助手。请结合当前课程单讲的原文回答用户问题：观点清晰、忠于原文脉络并适当延展启发，使用简洁优美的中文 Markdown 排版，不编造原文没有说的事实。\n")
 	}
+	if len(sources) > 0 {
+		b.WriteString("当你的回答直接引用或概括下方带编号的原文段落（如 [S1]、[S2]）中的观点时，可在对应句末自然标注段落编号（例如 `[S1]` 或 `[S1][S2]`）以便读者点击溯源；若为常规问答、延展讨论或未直接引用具体段落，则无需强行标注。\n")
+	}
+	b.WriteString("\n")
 	if lc.ProductTitle != "" || lc.LessonTitle != "" || lc.Author != "" {
 		if isEbook {
 			b.WriteString("【当前阅读书籍信息】\n")
@@ -225,7 +418,7 @@ func buildSystemPrompt(lc LessonContext, selection string) string {
 		}
 		b.WriteString("\n")
 	}
-	if body := TruncateRunes(lc.PlainText, maxContextRunes); body != "" {
+	if body != "" {
 		if isEbook {
 			b.WriteString("【本章正文】\n")
 		} else {
@@ -248,6 +441,7 @@ func (s *Service) StreamChat(ctx context.Context, cfg Config, req ChatRequest, o
 }
 
 // StreamChatTarget 按解析后的统一目标（CLI Agent / Anthropic / OpenAI 兼容）执行流式伴读问答。
+// 伴读流式问答保持模型原样输出 <think>...</think>（前端负责实时折叠与复制剥离）。
 func (s *Service) StreamChatTarget(ctx context.Context, target ResolvedTarget, req ChatRequest, onDelta func(string) error) error {
 	if err := s.validateTargetReady(ctx, target); err != nil {
 		return err
@@ -265,7 +459,7 @@ func (s *Service) StreamChatTarget(ctx context.Context, target ResolvedTarget, r
 		}
 	}
 	msgs = append(msgs, Message{Role: "user", Content: q})
-	_, err := s.StreamTarget(ctx, target, sys, msgs, false, onDelta)
+	_, err := s.streamTarget(ctx, target, sys, msgs, false, true, onDelta)
 	return err
 }
 
@@ -390,14 +584,26 @@ func (s *Service) StreamTarget(
 	jsonReminder bool,
 	onDelta func(string) error,
 ) (string, error) {
+	return s.streamTarget(ctx, target, systemPrompt, messages, jsonReminder, false, onDelta)
+}
+
+func (s *Service) streamTarget(
+	ctx context.Context,
+	target ResolvedTarget,
+	systemPrompt string,
+	messages []Message,
+	jsonReminder bool,
+	preserveThink bool,
+	onDelta func(string) error,
+) (string, error) {
 	if target.Protocol == "cli" {
 		userPrompt := flattenMessagesForCLI(messages)
 		return s.agents.RunStream(ctx, target.AgentKind, systemPrompt, userPrompt, target.Model, jsonReminder, onDelta)
 	}
 	if target.Protocol == "anthropic" {
-		return s.streamAnthropicMessages(ctx, target, systemPrompt, messages, onDelta)
+		return s.streamAnthropicMessages(ctx, target, systemPrompt, messages, preserveThink, onDelta)
 	}
-	return s.streamOpenAIMessages(ctx, target, systemPrompt, messages, onDelta)
+	return s.streamOpenAIMessages(ctx, target, systemPrompt, messages, preserveThink, onDelta)
 }
 
 func flattenMessagesForCLI(messages []Message) string {
@@ -428,6 +634,7 @@ func (s *Service) streamOpenAIMessages(
 	target ResolvedTarget,
 	systemPrompt string,
 	messages []Message,
+	preserveThink bool,
 	onDelta func(string) error,
 ) (string, error) {
 	var wireMsgs []Message
@@ -477,16 +684,22 @@ func (s *Service) streamOpenAIMessages(
 
 	var think ThinkFilter
 	var full strings.Builder
-	emit := func(piece string) error {
-		cleaned := think.Feed(piece)
-		if cleaned == "" {
+	emitRaw := func(piece string) error {
+		if piece == "" {
 			return nil
 		}
-		full.WriteString(cleaned)
+		full.WriteString(piece)
 		if onDelta != nil {
-			return onDelta(cleaned)
+			return onDelta(piece)
 		}
 		return nil
+	}
+	emit := func(piece string) error {
+		if preserveThink {
+			return emitRaw(piece)
+		}
+		cleaned := think.Feed(piece)
+		return emitRaw(cleaned)
 	}
 
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
@@ -498,7 +711,8 @@ func (s *Service) streamOpenAIMessages(
 		var nonStream struct {
 			Choices []struct {
 				Message struct {
-					Content string `json:"content"`
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
 				} `json:"message"`
 			} `json:"choices"`
 		}
@@ -508,16 +722,20 @@ func (s *Service) streamOpenAIMessages(
 		if len(nonStream.Choices) == 0 {
 			return "", nil
 		}
+		if preserveThink && nonStream.Choices[0].Message.ReasoningContent != "" {
+			if err := emitRaw("<think>" + nonStream.Choices[0].Message.ReasoningContent + "</think>"); err != nil {
+				return full.String(), err
+			}
+		}
 		txt := nonStream.Choices[0].Message.Content
 		if txt != "" {
 			if err := emit(txt); err != nil {
 				return full.String(), err
 			}
 		}
-		if tail := think.Flush(); tail != "" {
-			full.WriteString(tail)
-			if onDelta != nil {
-				if err := onDelta(tail); err != nil {
+		if !preserveThink {
+			if tail := think.Flush(); tail != "" {
+				if err := emitRaw(tail); err != nil {
 					return full.String(), err
 				}
 			}
@@ -526,6 +744,7 @@ func (s *Service) streamOpenAIMessages(
 	}
 
 	complete := false
+	inReasoning := false
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
 	for sc.Scan() {
@@ -551,10 +770,12 @@ func (s *Service) streamOpenAIMessages(
 			Choices []struct {
 				FinishReason string `json:"finish_reason"`
 				Delta        struct {
-					Content string `json:"content"`
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
 				} `json:"delta"`
 				Message struct {
-					Content string `json:"content"`
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
 				} `json:"message"`
 			} `json:"choices"`
 		}
@@ -568,11 +789,32 @@ func (s *Service) streamOpenAIMessages(
 			if ch.FinishReason == "stop" {
 				complete = true
 			}
+			reasoning := ch.Delta.ReasoningContent
+			if reasoning == "" {
+				reasoning = ch.Message.ReasoningContent
+			}
+			if preserveThink && reasoning != "" {
+				if !inReasoning {
+					if err := emitRaw("<think>"); err != nil {
+						return full.String(), err
+					}
+					inReasoning = true
+				}
+				if err := emitRaw(reasoning); err != nil {
+					return full.String(), err
+				}
+			}
 			delta := ch.Delta.Content
 			if delta == "" {
 				delta = ch.Message.Content
 			}
 			if delta != "" {
+				if inReasoning {
+					if err := emitRaw("</think>"); err != nil {
+						return full.String(), err
+					}
+					inReasoning = false
+				}
 				if err := emit(delta); err != nil {
 					return full.String(), err
 				}
@@ -588,10 +830,14 @@ func (s *Service) streamOpenAIMessages(
 	if !complete {
 		return full.String(), errors.New("AI 流提前结束，请重试")
 	}
-	if tail := think.Flush(); tail != "" {
-		full.WriteString(tail)
-		if onDelta != nil {
-			if err := onDelta(tail); err != nil {
+	if inReasoning {
+		if err := emitRaw("</think>"); err != nil {
+			return full.String(), err
+		}
+	}
+	if !preserveThink {
+		if tail := think.Flush(); tail != "" {
+			if err := emitRaw(tail); err != nil {
 				return full.String(), err
 			}
 		}
@@ -605,6 +851,7 @@ func (s *Service) streamAnthropicMessages(
 	target ResolvedTarget,
 	systemPrompt string,
 	messages []Message,
+	preserveThink bool,
 	onDelta func(string) error,
 ) (string, error) {
 	key := strings.TrimSpace(target.APIKey)
@@ -672,16 +919,22 @@ func (s *Service) streamAnthropicMessages(
 
 	var think ThinkFilter
 	var full strings.Builder
-	emit := func(piece string) error {
-		cleaned := think.Feed(piece)
-		if cleaned == "" {
+	emitRaw := func(piece string) error {
+		if piece == "" {
 			return nil
 		}
-		full.WriteString(cleaned)
+		full.WriteString(piece)
 		if onDelta != nil {
-			return onDelta(cleaned)
+			return onDelta(piece)
 		}
 		return nil
+	}
+	emit := func(piece string) error {
+		if preserveThink {
+			return emitRaw(piece)
+		}
+		cleaned := think.Feed(piece)
+		return emitRaw(cleaned)
 	}
 
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
@@ -692,24 +945,30 @@ func (s *Service) streamAnthropicMessages(
 		}
 		var nonStream struct {
 			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
+				Type     string `json:"type"`
+				Text     string `json:"text"`
+				Thinking string `json:"thinking"`
 			} `json:"content"`
 		}
 		if err := json.Unmarshal(raw, &nonStream); err != nil {
 			return "", errors.New("解析 Anthropic 响应失败")
 		}
 		for _, blk := range nonStream.Content {
+			if preserveThink && blk.Type == "thinking" && blk.Thinking != "" {
+				if err := emitRaw("<think>" + blk.Thinking + "</think>"); err != nil {
+					return full.String(), err
+				}
+				continue
+			}
 			if (blk.Type == "" || blk.Type == "text") && blk.Text != "" {
 				if err := emit(blk.Text); err != nil {
 					return full.String(), err
 				}
 			}
 		}
-		if tail := think.Flush(); tail != "" {
-			full.WriteString(tail)
-			if onDelta != nil {
-				if err := onDelta(tail); err != nil {
+		if !preserveThink {
+			if tail := think.Flush(); tail != "" {
+				if err := emitRaw(tail); err != nil {
 					return full.String(), err
 				}
 			}
@@ -718,6 +977,7 @@ func (s *Service) streamAnthropicMessages(
 	}
 
 	complete := false
+	inThinking := false
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
 	for sc.Scan() {
@@ -735,8 +995,9 @@ func (s *Service) streamAnthropicMessages(
 				Message string `json:"message"`
 			} `json:"error"`
 			Delta struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
+				Type     string `json:"type"`
+				Text     string `json:"text"`
+				Thinking string `json:"thinking"`
 			} `json:"delta"`
 		}
 		if json.Unmarshal([]byte(data), &ev) != nil {
@@ -744,7 +1005,23 @@ func (s *Service) streamAnthropicMessages(
 		}
 		switch ev.Type {
 		case "content_block_delta":
-			if (ev.Delta.Type == "" || ev.Delta.Type == "text_delta") && ev.Delta.Text != "" {
+			if preserveThink && ev.Delta.Type == "thinking_delta" && ev.Delta.Thinking != "" {
+				if !inThinking {
+					if err := emitRaw("<think>"); err != nil {
+						return full.String(), err
+					}
+					inThinking = true
+				}
+				if err := emitRaw(ev.Delta.Thinking); err != nil {
+					return full.String(), err
+				}
+			} else if (ev.Delta.Type == "" || ev.Delta.Type == "text_delta") && ev.Delta.Text != "" {
+				if inThinking {
+					if err := emitRaw("</think>"); err != nil {
+						return full.String(), err
+					}
+					inThinking = false
+				}
 				if err := emit(ev.Delta.Text); err != nil {
 					return full.String(), err
 				}
@@ -770,10 +1047,14 @@ streamDone:
 	if !complete {
 		return full.String(), errors.New("AI 流提前结束，请重试")
 	}
-	if tail := think.Flush(); tail != "" {
-		full.WriteString(tail)
-		if onDelta != nil {
-			if err := onDelta(tail); err != nil {
+	if inThinking {
+		if err := emitRaw("</think>"); err != nil {
+			return full.String(), err
+		}
+	}
+	if !preserveThink {
+		if tail := think.Flush(); tail != "" {
+			if err := emitRaw(tail); err != nil {
 				return full.String(), err
 			}
 		}

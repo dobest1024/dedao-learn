@@ -1,5 +1,12 @@
-import { Clapperboard, Play, X } from "lucide-react";
-import React from "react";
+import { Clapperboard, Music, Palette, Play, X } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import {
+  MOCK_VIDEO_BGMS,
+  MOCK_VIDEO_STYLES,
+  sipApi,
+  type VideoBgmPreset,
+  type VideoStylePreset,
+} from "../../api/sipApi";
 import { Button } from "../common";
 import {
   VIDEO_ASPECT_RATIOS,
@@ -24,6 +31,28 @@ export function VideoGenPopover({
   onClose,
   busy = false,
 }: VideoGenPopoverProps) {
+  const [styles, setStyles] = useState<VideoStylePreset[]>(MOCK_VIDEO_STYLES);
+  const [bgms, setBgms] = useState<VideoBgmPreset[]>(MOCK_VIDEO_BGMS);
+
+  useEffect(() => {
+    let alive = true;
+    void sipApi
+      .videoStyles()
+      .then((res) => {
+        if (!alive) return;
+        if (Array.isArray(res?.styles) && res.styles.length > 0) setStyles(res.styles);
+        if (Array.isArray(res?.bgms) && res.bgms.length > 0) setBgms(res.bgms);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const currentStyleId = options.styleId || "auto";
+  const currentBgm = options.bgm || "none";
+  const selectedPreset = styles.find((s) => s.id === currentStyleId);
+
   return (
     <div className="dd-vg-popover" data-testid="video-gen-popover">
       <div className="dd-vg-popover-head">
@@ -96,6 +125,79 @@ export function VideoGenPopover({
         >
           {options.bilingualSubtitles ? "✓ 双语字幕" : "单语字幕"}
         </button>
+      </div>
+
+      {/* 12 套原创视觉风格 + 自定义风格提示词 */}
+      <div className="dd-mg-section" style={{ gap: 5 }}>
+        <span className="dd-mg-sublabel" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+          <Palette size={11.5} style={{ color: "var(--accent)" }} />
+          视觉风格（12 套原创预设）
+        </span>
+        <div className="dd-vg-style-grid" data-testid="video-popover-style-list">
+          <button
+            type="button"
+            data-testid="video-popover-style-auto"
+            className={`dd-mg-chip dd-mg-chip--sm ${currentStyleId === "auto" ? "is-active" : ""}`}
+            title="根据课程内容自动匹配最合适视觉风格"
+            onClick={() => onChange({ styleId: "auto" })}
+          >
+            自动匹配
+          </button>
+          {styles.map((st) => (
+            <button
+              key={st.id}
+              type="button"
+              data-testid={`video-popover-style-${st.id}`}
+              className={`dd-mg-chip dd-mg-chip--sm ${currentStyleId === st.id ? "is-active" : ""}`}
+              title={st.description || st.tagline || st.name}
+              onClick={() => {
+                const defaultPrompt = st.prompt || st.defaultPrompt || "";
+                onChange({
+                  styleId: st.id,
+                  customStylePrompt: options.customStylePrompt?.trim()
+                    ? options.customStylePrompt
+                    : defaultPrompt,
+                });
+              }}
+            >
+              {st.name || st.label}
+            </button>
+          ))}
+        </div>
+        <textarea
+          rows={2}
+          data-testid="video-popover-custom-style-input"
+          value={options.customStylePrompt || ""}
+          onChange={(e) => onChange({ customStylePrompt: e.target.value })}
+          placeholder={
+            selectedPreset?.prompt ||
+            selectedPreset?.description ||
+            "可选：自定义风格提示词（如材质、光线、节奏偏好，留空遵循所选风格）"
+          }
+          className="dd-vg-style-textarea"
+        />
+      </div>
+
+      {/* 氛围 BGM */}
+      <div className="dd-mg-section" style={{ gap: 5 }}>
+        <span className="dd-mg-sublabel" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+          <Music size={11.5} style={{ color: "var(--accent)" }} />
+          氛围背景音（自动人声闪避）
+        </span>
+        <div className="dd-mg-row" style={{ gap: 5 }} data-testid="video-popover-bgm-list">
+          {bgms.map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              data-testid={`video-popover-bgm-${b.id}`}
+              title={b.description || b.name}
+              className={`dd-mg-chip dd-mg-chip--sm ${currentBgm === b.id ? "is-active" : ""}`}
+              onClick={() => onChange({ bgm: b.id })}
+            >
+              {b.name || b.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* 叙事策略 + 可选创意想法 */}

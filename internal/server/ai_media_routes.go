@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -30,10 +31,12 @@ func (s *Server) registerAIMediaRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/ai/image/list", s.handleListAIImages)
 	mux.HandleFunc("GET /api/ai/media/images/{name}", s.handleServeAIMediaImage)
 
-	// AI 讲解视频生成
+	// AI 讲解视频生成与 v2 原声复用
 	mux.HandleFunc("GET /api/ai/video/config", s.handleGetAIVideoConfig)
 	mux.HandleFunc("PUT /api/ai/video/config", s.handlePutAIVideoConfig)
+	mux.HandleFunc("GET /api/ai/video/styles", s.handleGetAIVideoStyles)
 	mux.HandleFunc("POST /api/ai/video/generate", s.handleGenerateAIVideo)
+	mux.HandleFunc("POST /api/ai/video/reuse", s.handleReuseAIVideo)
 	mux.HandleFunc("GET /api/ai/video/jobs/{id}", s.handleGetAIVideoJob)
 	mux.HandleFunc("GET /api/ai/video/list", s.handleListAIVideos)
 	mux.HandleFunc("DELETE /api/ai/video/jobs/{id}", s.handleDeleteAIVideoJob)
@@ -449,6 +452,73 @@ func (s *Server) handlePutAIVideoConfig(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeOK(w, norm)
+}
+
+func (s *Server) handleGetAIVideoStyles(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, map[string]any{
+		"styles": ai.VideoStylePresets(),
+		"bgms":   ai.VideoBGMPresets(),
+	})
+}
+
+func (s *Server) handleReuseAIVideo(w http.ResponseWriter, r *http.Request) {
+	var req ai.VideoReuseRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", "请求体格式错误")
+		return
+	}
+	if !ai.IsSafeVideoJobID(req.SourceJobID) {
+		writeErr(w, http.StatusBadRequest, "bad_request", "请提供有效的原视频任务 ID（sourceJobId）")
+		return
+	}
+	if ai.NormalizeVideoReuseMode(req.Mode) == "" {
+		writeErr(w, http.StatusBadRequest, "bad_request", "不支持的复用模式，请使用 restyle / reshoot / reframe")
+		return
+	}
+
+	cfg := s.loadAIVideoConfig()
+	effProvider := cfg.ModelProvider
+	if strings.TrimSpace(req.ModelProvider) != "" {
+		effProvider = strings.TrimSpace(req.ModelProvider)
+	}
+	effModel := cfg.Model
+	if strings.TrimSpace(req.Model) != "" {
+		effModel = strings.TrimSpace(req.Model)
+	}
+
+	var textTarget ai.ResolvedTarget
+	if effProvider == "" || effProvider == "follow_chat" {
+		textTarget = s.resolveAITarget(r.Context(), ai.ScenarioChat, "", effModel)
+	} else {
+		textTarget = s.resolveAITarget(r.Context(), ai.ScenarioDefault, effProvider, effModel)
+	}
+
+	job, err := s.videoMgr.ReuseVideoJob(r.Context(), req, ai.VideoRunOptions{
+		Config:           cfg,
+		TextTarget:       textTarget,
+		LoadStyleHistory: s.loadAIVideoStyleHistory,
+		SaveStyleHistory: s.saveAIVideoStyleHistory,
+		OnUpdate:         s.persistAIVideoJob,
+	})
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeErr(w, http.StatusNotFound, "not_found", err.Error())
+			return
+		}
+		if strings.Contains(err.Error(), "正在关闭") {
+			writeErr(w, http.StatusServiceUnavailable, "unavailable", err.Error())
+			return
+		}
+		writeErr(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	writeOK(w, struct {
+		ai.VideoJob
+		JobID string `json:"jobId"`
+	}{
+		VideoJob: job,
+		JobID:    job.ID,
+	})
 }
 
 func (s *Server) handleGenerateAIVideo(w http.ResponseWriter, r *http.Request) {

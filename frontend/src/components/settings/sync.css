@@ -1,0 +1,206 @@
+/**
+ * 多端云同步设置卡样式（纯 Sip 纸感变量，对齐 SettingsEmbeddingCard）。
+ */
+
+.dd-sync-modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .dd-sync-modes {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dd-sync-mode-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--ink);
+  text-align: left;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.dd-sync-mode-btn:hover {
+  border-color: var(--accent-dot);
+}
+
+.dd-sync-mode-btn.is-active {
+  border-color: var(--accent);
+  background: var(--paper);
+}
+
+.dd-sync-mode-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.dd-sync-mode-hint {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.dd-sync-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dd-sync-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.dd-sync-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dd-sync-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.dd-sync-subhint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.dd-sync-secret {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--list);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dd-sync-secret-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dd-sync-link-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dd-sync-link {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11.5px;
+  padding: 0;
+  cursor: pointer;
+}
+
+.dd-sync-link--danger {
+  color: var(--danger);
+}
+
+.dd-sync-domains {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 7px;
+}
+
+.dd-sync-domain-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--list);
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+}
+
+.dd-sync-domain-item:hover {
+  background: var(--card);
+}
+
+.dd-sync-domain-item input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.dd-sync-banner {
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--list);
+  font-size: 12px;
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.dd-sync-banner.is-error {
+  border-color: color-mix(in srgb, var(--danger) 42%, var(--border));
+  color: var(--danger);
+}
+
+.dd-sync-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.dd-sync-status {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.dd-sync-status-muted {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.dd-sync-status-err {
+  font-size: 11.5px;
+  color: var(--danger);
+}
+
+.dd-sync-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}

@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Search,
   X,
+  Zap,
 } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -252,6 +253,7 @@ export function EbookReader(props: EbookReaderProps) {
   const globalReaderWidth = useAppStore((s) => s.settings.readerWidth);
   const companionOpen = useAppStore((s) => s.companionOpen);
   const toggleCompanion = useAppStore((s) => s.toggleCompanion);
+  const openCompanionConnections = useAppStore((s) => s.openCompanionConnections);
   const askAiWithSelection = useAppStore((s) => s.askAiWithSelection);
   const openPoster = useAppStore((s) => s.openPoster);
   const bumpHighlights = useAppStore((s) => s.bumpHighlights);
@@ -346,6 +348,7 @@ export function EbookReader(props: EbookReaderProps) {
   const [error, setError] = useState<string | null>(null);
   const [permDenied, setPermDenied] = useState(false);
   const [toolbarTarget, setToolbarTarget] = useState<ToolbarTarget | null>(null);
+  const [connectionsCount, setConnectionsCount] = useState<number>(0);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const activeTocBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -474,6 +477,26 @@ export function EbookReader(props: EbookReaderProps) {
   const activeChapter = chapters[chapterIdx] || null;
   activeChapterRef.current = activeChapter;
   const activeChapterId = activeChapter?.chapterId || "";
+
+  // 顶栏「记忆闪电 · N」：按当前电子书章节查询关联旧知，数量为 0 时隐藏
+  useEffect(() => {
+    if (!enid || !activeChapterId) {
+      setConnectionsCount(0);
+      return;
+    }
+    let alive = true;
+    void api
+      .brainConnections({ kind: "ebook", enid: `${enid}:${activeChapterId}`, limit: 6 })
+      .then((res) => {
+        if (alive) setConnectionsCount(Array.isArray(res?.connections) ? res.connections.length : 0);
+      })
+      .catch(() => {
+        if (alive) setConnectionsCount(0);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [enid, activeChapterId]);
 
   // chapterId prop / 路由变化时直达对应章节（优先于上次进度）
   useEffect(() => {
@@ -1427,6 +1450,26 @@ export function EbookReader(props: EbookReaderProps) {
               </div>
             ) : null}
           </div>
+
+          {connectionsCount > 0 ? (
+            <button
+              type="button"
+              data-testid="memory-lightning-btn"
+              className="sip-btn sip-btn--ghost sip-btn--sm"
+              style={{
+                borderRadius: 999,
+                border: "1px solid var(--border)",
+                background: "var(--list)",
+                padding: "0 9px",
+                gap: 4,
+              }}
+              title={`发现 ${connectionsCount} 条过往所学关联，点击展开伴读栏查看并对照追问`}
+              onClick={openCompanionConnections}
+            >
+              <Zap size={12.5} style={{ color: "var(--accent)" }} />
+              <span>记忆闪电 · {connectionsCount}</span>
+            </button>
+          ) : null}
 
           <button
             type="button"

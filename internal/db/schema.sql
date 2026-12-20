@@ -303,3 +303,22 @@ CREATE TABLE IF NOT EXISTS account_library (
     remote_group TEXT NOT NULL,
     PRIMARY KEY(uid, category, enid)
 );
+
+-- 全局活动与任务历史记录
+CREATE TABLE IF NOT EXISTS activity_history (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'queued',
+    summary TEXT NOT NULL DEFAULT '',
+    target_key TEXT NOT NULL DEFAULT '',
+    product_enid TEXT NOT NULL DEFAULT '',
+    lesson_kind TEXT NOT NULL DEFAULT '',
+    lesson_enid TEXT NOT NULL DEFAULT '',
+    asset_url TEXT NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    error_msg TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_activity_history_updated ON activity_history(updated_at DESC);

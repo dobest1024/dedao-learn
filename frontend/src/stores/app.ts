@@ -282,6 +282,9 @@ export interface AppState {
 
   commandOpen: boolean;
   aiMemoryOpen: boolean;
+  activityCenterOpen: boolean;
+  shortcutsOpen: boolean;
+  companionConnectionsSignal: number;
   loginModalOpen: boolean;
   posterDraft: PosterDraft | null;
   aiSelectionDraft: AiSelectionDraft | null;
@@ -311,6 +314,9 @@ export interface AppState {
 
   setCommandOpen: (open: boolean) => void;
   setAiMemoryOpen: (open: boolean) => void;
+  setActivityCenterOpen: (open: boolean) => void;
+  setShortcutsOpen: (open: boolean) => void;
+  openCompanionConnections: () => void;
   setLoginModalOpen: (open: boolean) => void;
   openPoster: (draft: PosterDraftInput) => void;
   closePoster: () => void;
@@ -362,6 +368,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   commandOpen: false,
   aiMemoryOpen: false,
+  activityCenterOpen: false,
+  shortcutsOpen: false,
+  companionConnectionsSignal: 0,
   loginModalOpen: false,
   posterDraft: null,
   aiSelectionDraft: null,
@@ -545,6 +554,14 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setCommandOpen: (open) => set({ commandOpen: open }),
   setAiMemoryOpen: (open) => set({ aiMemoryOpen: open }),
+  setActivityCenterOpen: (open) => set({ activityCenterOpen: open }),
+  setShortcutsOpen: (open) => set({ shortcutsOpen: open }),
+  openCompanionConnections: () =>
+    set((s) => ({
+      companionOpen: true,
+      companionTab: "ai",
+      companionConnectionsSignal: s.companionConnectionsSignal + 1,
+    })),
   setLoginModalOpen: (open) => set({ loginModalOpen: open }),
   openPoster: (draft) => {
     const q = draft.quote ?? draft.text ?? "";

@@ -1,0 +1,333 @@
+/**
+ * AI 伴读交互式 Artifact 卡片与全屏画布弹窗（纯 Sip 纸感变量，无粗左竖线、无杂色徽章）。
+ */
+
+.dd-art-card {
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  overflow: hidden;
+}
+
+.dd-art-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--list);
+  border-bottom: 1px solid var(--border);
+  min-height: 36px;
+}
+
+.dd-art-card.is-collapsed .dd-art-head {
+  border-bottom: 0;
+}
+
+.dd-art-head-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dd-art-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.dd-art-collapse-btn:hover {
+  background: var(--card);
+  color: var(--ink);
+}
+
+.dd-art-kind-tag {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  flex-shrink: 0;
+}
+
+.dd-art-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dd-art-streaming {
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.dd-art-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.dd-art-body {
+  padding: 12px;
+  background: var(--paper);
+  overflow: auto;
+  max-height: 420px;
+}
+
+.dd-art-body--iframe {
+  padding: 0;
+  overflow: hidden;
+}
+
+.dd-art-iframe {
+  display: block;
+  width: 100%;
+  height: 320px;
+  border: 0;
+  background: #ffffff;
+}
+
+.dd-art-svg-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 120px;
+}
+
+.dd-art-svg-wrap svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
+.dd-art-source {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--list);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow: auto;
+  white-space: pre;
+}
+
+/* 思维导图 SVG 交互样式 */
+.dd-mm-svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  user-select: none;
+}
+
+.dd-mm-link {
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 1.5;
+}
+
+.dd-mm-node-rect {
+  fill: var(--list);
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.dd-mm-node-rect.is-root {
+  fill: var(--btn-bg);
+  stroke: var(--btn-bg);
+}
+
+.dd-mm-node-rect.is-branch {
+  fill: var(--paper);
+  stroke: var(--border);
+}
+
+.dd-mm-node-label {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  fill: var(--ink);
+  font-weight: 500;
+}
+
+.dd-mm-node-label.is-root {
+  fill: var(--btn-fg);
+  font-weight: 600;
+}
+
+.dd-mm-ts {
+  cursor: pointer;
+}
+
+.dd-mm-ts-pill {
+  fill: var(--card);
+  stroke: var(--border);
+  stroke-width: 1;
+  transition: stroke 120ms ease, fill 120ms ease;
+}
+
+.dd-mm-ts:hover .dd-mm-ts-pill,
+.dd-mm-ts:focus-visible .dd-mm-ts-pill {
+  stroke: var(--accent);
+  fill: var(--paper);
+}
+
+.dd-mm-ts-text {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  fill: var(--accent);
+  font-weight: 600;
+}
+
+/* Mermaid 降级视图 */
+.dd-art-mermaid-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dd-art-mermaid-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.dd-art-empty {
+  padding: 20px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* 全屏缩放拖拽画布弹窗 */
+.dd-art-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  background: rgba(10, 12, 16, 0.54);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.dd-art-modal {
+  width: min(1160px, 94vw);
+  height: min(820px, 90vh);
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+  animation: sip-fade-in 140ms ease-out;
+}
+
+.dd-art-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--list);
+  flex-shrink: 0;
+}
+
+.dd-art-modal-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.dd-art-modal-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dd-art-zoom-label {
+  min-width: 44px;
+  text-align: center;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+}
+
+.dd-art-modal-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  margin: 0 2px;
+}
+
+.dd-art-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--paper);
+  cursor: grab;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dd-art-stage.is-dragging {
+  cursor: grabbing;
+}
+
+.dd-art-stage-inner {
+  transform-origin: center center;
+  transition: transform 60ms linear;
+  padding: 24px;
+}
+
+.dd-art-stage.is-dragging .dd-art-stage-inner {
+  transition: none;
+}
+
+.dd-art-stage-iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #ffffff;
+}
+
+.dd-art-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--list);
+  font-size: 11.5px;
+  color: var(--muted);
+  flex-shrink: 0;
+}

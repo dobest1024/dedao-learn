@@ -1122,8 +1122,16 @@ const patch = <T>(p: string, b: unknown) => request<T>("PATCH", p, b);
 const del = <T>(p: string) => request<T>("DELETE", p);
 const enc = encodeURIComponent;
 
+export interface ChatSourceRef {
+  id: string;
+  blockIndex: number;
+  quote: string;
+  label: string;
+}
+
 /**
- * POST 一个 SSE 流。每收到 `data: {"delta":"..."}` 调一次 onDelta。
+ * POST 一个 SSE 流。每收到 `data: {"delta":"..."}` 调一次 onDelta；
+ * 若帧带 `Array.isArray(ev.sources)` 则调可选 onSources。
  * 正常结束 resolve 全文；`{"error":...}` 时 reject ApiError。
  */
 export async function streamSSE(
@@ -1131,6 +1139,7 @@ export async function streamSSE(
   body: unknown,
   onDelta: (delta: string, full: string) => void,
   signal?: AbortSignal,
+  onSources?: (sources: ChatSourceRef[]) => void,
 ): Promise<string> {
   if (isMock) {
     const m = await loadMock();
@@ -1181,6 +1190,9 @@ export async function streamSSE(
       throw new ApiError("upstream", "AI 响应格式异常，请重试");
     }
     if (ev.error) throw new ApiError("upstream", String(ev.error));
+    if (Array.isArray(ev.sources)) {
+      onSources?.(ev.sources as ChatSourceRef[]);
+    }
     if (typeof ev.delta === "string" && ev.delta) {
       full += ev.delta;
       onDelta(ev.delta, full);
@@ -1614,7 +1626,8 @@ export const api = {
     body: AiChatReq,
     onDelta: (d: string, full: string) => void,
     signal?: AbortSignal,
-  ) => streamSSE("/api/ai/chat", body, onDelta, signal),
+    onSources?: (sources: ChatSourceRef[]) => void,
+  ) => streamSSE("/api/ai/chat", body, onDelta, signal, onSources),
   aiGuide: (
     body: AiGuideReq,
     onDelta: (d: string, full: string) => void,

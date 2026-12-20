@@ -42,6 +42,7 @@ export function SettingsView() {
   const toast = useAppStore((s) => s.toast);
 
   const aiSectionRef = useRef<HTMLDivElement | null>(null);
+  const integrationsSectionRef = useRef<HTMLDivElement | null>(null);
 
   // 离线下载任务
   const [downloads, setDownloads] = useState<DownloadTask[]>([]);
@@ -50,6 +51,13 @@ export function SettingsView() {
   useEffect(() => {
     if (route.tab === "ai" && aiSectionRef.current) {
       aiSectionRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else if (route.tab === "diagnostics") {
+      const diagEl = document.querySelector('[data-testid="settings-diagnostics-card"]');
+      if (diagEl && typeof diagEl.scrollIntoView === "function") {
+        diagEl.scrollIntoView({ behavior: "smooth", block: "start" });
+      } else if (integrationsSectionRef.current) {
+        integrationsSectionRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
     }
   }, [route.tab]);
 
@@ -444,22 +452,24 @@ export function SettingsView() {
             />
           </SettingsCard>
 
-          {/* 3.6 外部知识库直连：Obsidian & AnkiConnect */}
-          <SettingsCard
-            icon={<Link2 size={15} />}
-            title="外部知识库集成（Obsidian & Anki）"
-            subtitle="把划重点、笔记与费曼问答卡片同步到 Obsidian Vault 或桌面端 Anki"
-          >
-            <SettingsIntegrationsPanel
-              loadObsidianConfig={() => api.obsidianConfig()}
-              saveObsidianConfig={(cfg) => api.saveObsidianConfig(cfg)}
-              syncObsidian={(cfg) => api.syncObsidian(cfg)}
-              loadAnkiConfig={() => api.ankiConfig()}
-              saveAnkiConfig={(cfg) => api.saveAnkiConfig(cfg)}
-              testAnki={(cfg) => api.testAnki(cfg)}
-              syncAnki={(cfg) => api.syncAnki(cfg)}
-            />
-          </SettingsCard>
+          {/* 3.6 外部知识库直连、多端云同步与本地体检 */}
+          <div ref={integrationsSectionRef}>
+            <SettingsCard
+              icon={<Link2 size={15} />}
+              title="外部知识库、多端云同步与本地体检"
+              subtitle="同步到 Obsidian / Anki、通过本机云盘或 WebDAV 零服务器多端合并，以及一键本地体检"
+            >
+              <SettingsIntegrationsPanel
+                loadObsidianConfig={() => api.obsidianConfig()}
+                saveObsidianConfig={(cfg) => api.saveObsidianConfig(cfg)}
+                syncObsidian={(cfg) => api.syncObsidian(cfg)}
+                loadAnkiConfig={() => api.ankiConfig()}
+                saveAnkiConfig={(cfg) => api.saveAnkiConfig(cfg)}
+                testAnki={(cfg) => api.testAnki(cfg)}
+                syncAnki={(cfg) => api.syncAnki(cfg)}
+              />
+            </SettingsCard>
+          </div>
 
           {/* 4. 本地数据目录、账号与离线任务 */}
           <SettingsCard

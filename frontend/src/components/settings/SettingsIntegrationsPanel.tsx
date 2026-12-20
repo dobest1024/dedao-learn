@@ -3,6 +3,8 @@ import { BookMarked, Check, FolderSync, Layers, PlugZap, Send } from "lucide-rea
 import { useAppStore } from "../../stores/app";
 import { obsidianVaultPlaceholder } from "../../utils/platform";
 import { Button } from "../common";
+import { SettingsDiagnosticsCard } from "./SettingsDiagnosticsCard";
+import { SettingsSyncCard } from "./SettingsSyncCard";
 import "./settingsAi.css";
 import "./brainPanels.css";
 
@@ -368,6 +370,12 @@ export function SettingsIntegrationsPanel({
           </div>
         )}
       </div>
+
+      {/* 卡片 3：零服务器多端云同步 */}
+      <SettingsSyncCard />
+
+      {/* 卡片 4：本地体检（Doctor） */}
+      <SettingsDiagnosticsCard />
     </div>
   );
 }
