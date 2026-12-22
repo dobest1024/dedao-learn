@@ -60,10 +60,11 @@ export function locateHighlights(
       original?.slice(h.startOffset, h.endOffset).join("") === exact;
     if (
       unchanged &&
-      (!a ||
-        (original
-          .slice(Math.max(0, h.startOffset - 24), h.startOffset)
-          .join("") === a.before &&
+      ((!a && !numbers) ||
+        (a &&
+          original
+            .slice(Math.max(0, h.startOffset - 24), h.startOffset)
+            .join("") === a.before &&
           original.slice(h.endOffset, h.endOffset + 24).join("") === a.after))
     ) {
       found.push(h);
