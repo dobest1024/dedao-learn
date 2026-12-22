@@ -204,6 +204,26 @@ export function KnowledgeView() {
     });
   }, [allHighlights, productFilter, colorFilter, query, tag]);
 
+  const openSource = (h: Highlight) => {
+    if (h.lessonKind === "ebook" || h.lessonEnid.startsWith("ebook:")) {
+      navigate({
+        view: "ebookReader",
+        enid: h.productEnid,
+        chapterId: ebookChapterId(h),
+        highlightId: h.id,
+      });
+      return;
+    }
+    navigate({
+      view: "lesson",
+      kind: h.lessonKind,
+      enid: h.lessonEnid,
+      productEnid: h.productEnid,
+      blockIndex: h.blockIndex >= 0 ? h.blockIndex : undefined,
+      highlightId: h.id,
+    });
+  };
+
   const handleSaveNote = async (h: Highlight) => {
     setSavingNote(true);
     try {
@@ -650,24 +670,7 @@ export function KnowledgeView() {
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (h.lessonKind === "ebook" || h.lessonEnid.startsWith("ebook:")) {
-                          navigate({
-                            view: "ebookReader",
-                            enid: h.productEnid,
-                            chapterId: ebookChapterId(h), highlightId:h.id,
-                          });
-                          return;
-                        }
-                        navigate({
-                          view: "lesson",
-                          kind: h.lessonKind,
-                          enid: h.lessonEnid,
-                          productEnid: h.productEnid,
-                          blockIndex: h.blockIndex >= 0 ? h.blockIndex : undefined,
-                          highlightId: h.id,
-                        });
-                      }}
+                      onClick={() => openSource(h)}
                       style={{
                         display: "inline-flex",
                         alignItems: "center",
@@ -841,24 +844,7 @@ export function KnowledgeView() {
                         variant="ghost"
                         size="sm"
                         icon={<ExternalLink size={12.5} />}
-                        onClick={() => {
-                          if (h.lessonKind === "ebook" || h.lessonEnid.startsWith("ebook:")) {
-                            navigate({
-                              view: "ebookReader",
-                              enid: h.productEnid,
-                              chapterId: ebookChapterId(h),
-                            });
-                            return;
-                          }
-                          navigate({
-                            view: "lesson",
-                            kind: h.lessonKind,
-                            enid: h.lessonEnid,
-                            productEnid: h.productEnid,
-                            blockIndex: h.blockIndex >= 0 ? h.blockIndex : undefined,
-                            highlightId: h.id,
-                          });
-                        }}
+                        onClick={() => openSource(h)}
                       >
                         {h.lessonKind === "ebook" || h.lessonEnid.startsWith("ebook:") ? "原书" : "原讲"}
                       </Button>

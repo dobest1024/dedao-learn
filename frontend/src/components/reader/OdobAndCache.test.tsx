@@ -14,7 +14,7 @@ import { LoginPanel } from "../auth/LoginView";
 import { CatalogView } from "../catalog/CatalogView";
 import { EbookDetailView } from "../ebook/EbookDetailView";
 import { WalkView } from "../hub/WalkView";
-import { ebookChapterId } from "../hub/KnowledgeView";
+import { KnowledgeView, ebookChapterId } from "../hub/KnowledgeView";
 import { EbookReader } from "../ebook/EbookReader";
 import { EbookShelf } from "../ebook/EbookShelf";
 import { CommandModal } from "../hub/CommandModal";
@@ -175,6 +175,28 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
     }
     expect(due).toHaveBeenCalledTimes(Math.ceil(total / 30) + 1);
     expect(host.textContent).toContain("今日复习已全部清空");
+  });
+
+  it("知识本标题和原书按钮都携带书摘定位", async () => {
+    useAppStore.setState({ route: { view: "knowledge" } });
+    vi.spyOn(api, "actions").mockResolvedValue({ list: [] });
+    vi.spyOn(api, "highlights").mockResolvedValue({
+      total: 1,
+      list: [{
+        id: "mark", lessonKind: "ebook", productEnid: "book", lessonEnid: "ch8",
+        productTitle: "原著", lessonTitle: "第八章", text: "书摘", author: "作者", note: "",
+        createdAt: 1, updatedAt: 1, audioTime: -1, blockIndex: 6, startOffset: 0,
+        endOffset: 2, color: "amber", isQuote: false,
+      }],
+    });
+    await act(async () => root.render(<KnowledgeView />));
+    for (const label of ["第八章", "原书"]) {
+      const button = Array.from(host.querySelectorAll("article button")).find(b => b.textContent?.includes(label));
+      await act(async () => (button as HTMLButtonElement).click());
+      expect(useAppStore.getState().route).toMatchObject({
+        view: "ebookReader", enid: "book", chapterId: "ch8", highlightId: "mark",
+      });
+    }
   });
 
   it("opens legacy and current ebook notes in the same chapter", () => {

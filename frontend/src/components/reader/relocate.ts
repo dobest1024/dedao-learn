@@ -16,6 +16,13 @@ export function captureAnchor(text: string, a: Anchor): HighlightAnchor {
 }
 
 const fold = (s: string) => s.replace(/[\s\p{P}]/gu, "");
+// 数字中的小数点、分隔符、符号和单位会改变含义，不能按普通标点忽略。
+function numericText(text: string) {
+  return text
+    .match(/[+\-−]?\p{N}+(?:[.,:/，．\-]\p{N}+)*(?:[%％‰])?/gu)
+    ?.join("|");
+}
+
 function contextScore(a: string, b: string) {
   let i = 0;
   while (i < a.length && a[i] === b[i]) i++;
@@ -47,6 +54,7 @@ export function locateHighlights(
       continue;
     const a = h.anchor;
     const exact = a?.exact || h.text;
+    const numbers = numericText(exact);
     const original = docs[h.blockIndex]?.chars;
     const unchanged =
       original?.slice(h.startOffset, h.endOffset).join("") === exact;
@@ -70,8 +78,27 @@ export function locateHighlights(
           i >= 0;
           i = plain.indexOf(needle, i + 1)
         ) {
-          const start = offsets[i],
+          let start = offsets[i],
             end = offsets[i + needle.length - 1] + 1;
+          if (numbers) {
+            // 向两端取回被归一化删去的正负号与百分号，且不能命中更长数字的局部。
+            if (/[+\-−]/u.test(chars[start - 1] || "")) start--;
+            if (/[%％‰]/u.test(chars[end] || "")) end++;
+            if (numericText(chars.slice(start, end).join("")) !== numbers)
+              continue;
+            if (
+              /\p{N}/u.test(chars[start]) &&
+              /\p{N}(?:[.,:/，．\-])?$/u.test(
+                chars.slice(Math.max(0, start - 2), start).join(""),
+              )
+            )
+              continue;
+            if (
+              /\p{N}/u.test(chars[end - 1]) &&
+              /^[.,:/，．\-]?\p{N}/u.test(chars.slice(end, end + 2).join(""))
+            )
+              continue;
+          }
           const before = fold(
             chars.slice(Math.max(0, start - 24), start).join(""),
           );
