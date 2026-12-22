@@ -304,6 +304,8 @@ describe("AiVideoArtifactCard & VideoGenPopover", () => {
     expect(videoEl).toBeTruthy();
     expect(videoEl.getAttribute("src")).toBe("/api/ai/media/videos/vid-done-1.mp4");
 
+    // 仅检查切换和 iframe 地址，在离线 DOM 中避免实际请求预览页。
+    container.remove();
     // Toggle to interactive HTML stage
     await act(async () => {
       (container.querySelector('[data-testid="ai-video-toggle-stage-btn"]') as HTMLButtonElement).click();

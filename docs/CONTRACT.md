@@ -308,7 +308,7 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 
 - 后端独立 web 模式：`go run ./cmd/server -addr 127.0.0.1:<port>`（内嵌 `frontend/dist`，`-dev` 时不嵌入只提供 API）。
 - 端口分配：core 自测 `5281`，shell/reader 前端开发 vite 用 `5173/5174`（vite 代理 `/api` → `127.0.0.1:5280`），集成验证 `5280`，verifier 用 `5290+`。
-- 桌面：`wails build -platform darwin/arm64`（core 负责）。Wails 模式下 `main.go` 同时在 127.0.0.1 随机端口启动同一个 HTTP 服务，前端通过 `window.go.main.App.APIBase()`（Wails 绑定）拿到 base；浏览器模式 base 为 ''。
+- 桌面构建使用 `make desktop`，交叉构建 Windows 使用 `make desktop PLATFORM=windows/amd64`。macOS 最低版本为 13，需安装 Xcode 命令行工具。Wails 模式下 `main.go` 同时在 127.0.0.1 随机端口启动同一个 HTTP 服务，前端通过 `window.go.main.App.APIBase()`（Wails 绑定）拿到 base；浏览器模式 base 为 ''。
 
 ## 7. 提交规范
 
