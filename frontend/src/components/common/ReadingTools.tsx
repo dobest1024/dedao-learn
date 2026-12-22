@@ -60,7 +60,10 @@ function halt() {
     browserVoice = undefined;
   }
 }
+// 桌面端只预合成下一段，避免句间等待；停止、切换账号时释放缓存。
+let buffered: { key: string; clip: Promise<string> } | undefined;
 function stop() {
+  buffered = undefined;
   halt();
   useReading.setState(initial);
 }
@@ -95,7 +98,10 @@ async function play(index: number) {
   try {
     const read = window.go?.main?.App?.ReadClip;
     if (read) {
-      const base64 = await read(lines[index]);
+      const base64 = await (buffered?.key === key + ":" + index
+        ? buffered.clip
+        : read(lines[index]));
+      if (!base64) throw Error("语音为空");
       if (id !== serial) return;
       const clip = new Audio("data:audio/wav;base64," + base64);
       audio = clip;
@@ -103,6 +109,16 @@ async function play(index: number) {
       clip.onerror = fail;
       clip.playbackRate = rate;
       await clip.play();
+      if (id === serial && lines[index + 1]) {
+        const entry = {
+          key: key + ":" + (index + 1),
+          clip: read(lines[index + 1]),
+        };
+        buffered = entry;
+        void entry.clip.catch(() => {
+          if (buffered === entry) buffered = undefined;
+        });
+      }
     } else {
       const voice = new SpeechSynthesisUtterance(lines[index]);
       browserVoice = voice;
@@ -124,10 +140,14 @@ function pause() {
 }
 function resume() {
   const s = useReading.getState();
+  window.dispatchEvent(new CustomEvent("dedao:audio-play"));
   if (audio && !audio.ended) {
     usePlayerStore.getState().pause();
     useReading.setState({ playing: true });
-    void audio.play().catch(() => play(s.index));
+    const id = serial;
+    void audio.play().catch(() => {
+      if (id === serial) void play(s.index);
+    });
   } else if (browserVoice) {
     usePlayerStore.getState().pause();
     useReading.setState({ playing: true });
@@ -147,6 +167,7 @@ function begin(title: string, text: string) {
     const n = Number(localStorage.getItem(key));
     if (Number.isInteger(n) && n >= 0 && n < lines.length) index = n;
   } catch {}
+  buffered = undefined;
   useReading.setState({ title, lines, key, index });
   void play(index);
 }

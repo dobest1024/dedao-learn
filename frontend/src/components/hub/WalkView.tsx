@@ -1,3 +1,4 @@
+import { useLearningSession } from "../../stores/learningSession";
 import { ReadingTools } from "../common/ReadingTools";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -30,7 +31,7 @@ import {
 import { useAppStore } from "../../stores/app";
 import { usePlayerStore } from "../../stores/player";
 import { resolveReaderFontFamily } from "../../theme/tokens";
-import { Button, EmptyState, Spinner } from "../common";
+import { Button, Dialog, EmptyState, Spinner } from "../common";
 
 type WalkMode = "fsrs" | "random" | "radio";
 
@@ -80,15 +81,9 @@ export function WalkView() {
   const loadPlayerLesson = usePlayerStore((s) => s.loadLesson);
   const togglePlayer = usePlayerStore((s) => s.toggle);
 
-  const [mode, setMode] = useState<WalkMode>(() =>
-    route.tab === "random" || route.tab === "radio" ? (route.tab as WalkMode) : "fsrs",
-  );
+  const mode: WalkMode = route.tab === "random" || route.tab === "radio" ? route.tab : "fsrs";
+  const setMode = (tab: WalkMode) => useAppStore.setState({ route: { ...route, tab } });
 
-  useEffect(() => {
-    if (route.tab === "random" || route.tab === "radio" || route.tab === "fsrs") {
-      setMode(route.tab as WalkMode);
-    }
-  }, [route.tab]);
 
   // ─── FSRS 今日复习状态 ───
   const [dueData, setDueData] = useState<ReviewDueResp | null>(null);
@@ -146,22 +141,34 @@ export function WalkView() {
   };
 
   // ─── 随机漫步状态 ───
-  const [filter, setFilter] = useState<WalkFilter>("all");
-  const [history, setHistory] = useState<WalkItem[]>([]);
-  const [cursor, setCursor] = useState(-1);
-  const [loading, setLoading] = useState(true);
+  const { walk } = useLearningSession();
+  const [filter, setFilter] = useState<WalkFilter>(walk.filter);
+  const [history, setHistory] = useState<WalkItem[]>(walk.history);
+  const [cursor, setCursor] = useState(walk.cursor);
+  useEffect(() => {
+    walk.filter = filter;
+    walk.cursor = cursor;
+    walk.history = history;
+  }, [walk, filter, cursor, history]);
+  const [loading, setLoading] = useState(walk.history.length === 0);
 
   const current: WalkItem | null = cursor >= 0 && cursor < history.length ? history[cursor] : null;
 
-  const walkRequest=React.useRef(0);
+  const previousFilter = React.useRef(filter);
+  const [actionDraft, setActionDraft] = useState<string | null>(null);
+  const walkRequest = React.useRef(0);
   const drawNext = useCallback(
     async (targetFilter: WalkFilter, resetHistory = false) => {
-      const request=++walkRequest.current;
+      const request = ++walkRequest.current;
       setLoading(true);
-      if(resetHistory){setHistory([]);setCursor(-1);}
+      if (resetHistory) {
+        setHistory([]);
+        setCursor(-1);
+        setTopics([]);
+      }
       try {
         const item = await api.walk(targetFilter);
-        if(request!==walkRequest.current)return;
+        if (request !== walkRequest.current) return;
         if (!item) {
           if (resetHistory) {
             setHistory([]);
@@ -178,19 +185,23 @@ export function WalkView() {
           setCursor(nextIdx);
         }
       } catch (e) {
-        if(request===walkRequest.current) toast((e as Error).message || "抽取漫步内容失败", "error");
+        if (request === walkRequest.current) toast((e as Error).message || "抽取漫步内容失败", "error");
       } finally {
-        if(request===walkRequest.current)setLoading(false);
+        if (request === walkRequest.current) setLoading(false);
       }
     },
     [cursor, toast],
   );
 
   useEffect(() => {
-    if (mode === "random") {
+    if (mode === "random" && (previousFilter.current !== filter || !history.length)) {
+      previousFilter.current = filter;
       void drawNext(filter, true);
     }
-    return ()=>{walkRequest.current++;};
+    return () => {
+      walkRequest.current++;
+      setLoading(false);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, filter]);
 
@@ -210,9 +221,10 @@ export function WalkView() {
   useEffect(() => {
     if (mode !== "random") return;
     const onKey = (e: KeyboardEvent) => {
-      if (commandOpen || posterDraft) return;
+      if (commandOpen || posterDraft || e.altKey || e.metaKey || e.ctrlKey ||
+        document.querySelector('[aria-modal="true"]')) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement | null)?.isContentEditable) return;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || (e.target as HTMLElement | null)?.isContentEditable) return;
       if (e.code === "Space" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         handleNext();
@@ -262,33 +274,58 @@ export function WalkView() {
     return null;
   })();
 
-  const [saving,setSaving]=useState(false);
-  const [topics,setTopics]=useState<{id:string;title:string}[]>([]);
-  async function keep(mode:"action"|"review"|"topics"|"topic",id="") {
-    if(!resolved||saving)return;
-    const {productEnid,productTitle,lessonKind,lessonEnid,lessonTitle,text,note,highlightId}=resolved;
-    const source={productEnid,productTitle,lessonKind,lessonEnid,lessonTitle};
+  const [saving, setSaving] = useState(false);
+  const [topics, setTopics] = useState<{ id: string; title: string }[]>([]);
+  async function keep(mode: "action" | "review" | "topics" | "topic", id = "") {
+    if (!resolved || saving) return;
+    const { productEnid, productTitle, lessonKind, lessonEnid, lessonTitle, text, note, highlightId } =
+      resolved;
+    const source = { productEnid, productTitle, lessonKind, lessonEnid, lessonTitle };
     setSaving(true);
     try {
-      if(mode==="topics") {
-        const list=(await api.topics()).topics;
+      if (mode === "topics") {
+        const list = (await api.topics()).topics;
         setTopics(list);
-        if(!list.length)toast("请先在专题研究中新建专题","info");
+        if (!list.length) toast("请先在专题研究中新建专题", "info");
         return;
       }
-      if(mode==="topic") {
-        await api.addTopicSources(id,[{productEnid,lessonKind,lessonEnid,sourceKind:highlightId?"highlight":"lesson",author:resolved.author,title:lessonTitle,snippet:[text,note].filter(Boolean).join("\n")}]);
+      if (mode === "topic") {
+        await api.addTopicSources(id, [
+          {
+            productEnid,
+            lessonKind,
+            lessonEnid,
+            sourceKind: "note",
+            author: resolved.author,
+            title: lessonTitle,
+            snippet: [text, note].filter(Boolean).join("\n"),
+          },
+        ]);
         setTopics([]);
-      } else if(mode==="review") {
-        if(highlightId){toast("这条划线已自动加入间隔复习","info");return;}
-        await api.createReviewCard({...source,sourceId:["walk",lessonKind,lessonEnid,text].join(":"),sourceType:"manual",front:"回忆《"+lessonTitle+"》中的重点",back:text});
+      } else if (mode === "review") {
+        if (highlightId) {
+          toast("这条划线已自动加入间隔复习", "info");
+          return;
+        }
+        await api.createReviewCard({
+          ...source,
+          sourceId: ["walk", lessonKind, lessonEnid, text].join(":"),
+          sourceType: "manual",
+          front: "回忆《" + lessonTitle + "》中的重点",
+          back: text,
+        });
       } else {
-        const action=window.prompt("把这个想法转成一件可以做的事",note||text)?.trim();
-        if(!action)return;
-        await api.createAction({...source,highlightId,text:action});
+        const action = actionDraft?.trim();
+        if (!action) return;
+        await api.createAction({ ...source, highlightId, text: action });
+        setActionDraft(null);
       }
-      toast("已保存","success");
-    } catch(e){toast((e as Error).message,"error");}finally{setSaving(false);}
+      toast("已保存", "success");
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setSaving(false);
+    }
   }
 
   // ─── 金句电台状态 ───
@@ -376,7 +413,7 @@ export function WalkView() {
         view: "ebookReader",
         enid: target.productEnid,
         chapterId: target.lessonEnid && !target.lessonEnid.startsWith("ebook:") ? target.lessonEnid : undefined,
-        fromWalk: true,
+        fromWalk: true, highlightId:target.highlightId,
       });
       return;
     }
@@ -402,6 +439,10 @@ export function WalkView() {
 
   return (
     <div style={{ flex: 1, minWidth: 0, height: "100%", display: "flex", flexDirection: "column", background: "var(--paper)" }}>
+      <Dialog open={actionDraft!==null} title="转为行动" onClose={()=>setActionDraft(null)} width={420}>
+        <textarea className="sip-input" aria-label="行动内容" rows={4} style={{width:"100%",height:96}} value={actionDraft||""} onChange={e=>setActionDraft(e.target.value)}/>
+        <Button variant="primary" disabled={saving || !actionDraft?.trim()} onClick={()=>keep("action")}>加入行动清单</Button>
+      </Dialog>
       {/* 48px 顶栏 */}
       <header className="sip-topbar wails-drag">
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -698,7 +739,7 @@ export function WalkView() {
               <div style={{display:"flex",gap:6,alignItems:"center",flexWrap:"wrap"}}>
                 <strong style={{color:"var(--accent)",marginRight:"auto",fontSize:13}}>{resolved.badge}</strong>
                 <Button variant="ghost" size="sm" disabled={saving} onClick={()=>keep("review")}>{resolved.highlightId?"已入复习":"加入复习"}</Button>
-                <Button variant="ghost" size="sm" disabled={saving} onClick={()=>keep("action")}>转行动</Button>
+                <Button variant="ghost" size="sm" disabled={saving} onClick={()=>setActionDraft(resolved.note || resolved.text)}>转行动</Button>
                 <Button variant="ghost" size="sm" disabled={saving} onClick={()=>keep("topics")}>加入专题</Button>
                 {!!topics.length && <select className="sip-input" value="" disabled={saving} onChange={e=>keep("topic",e.target.value)}><option value="" disabled>选择专题</option>{topics.map(t=><option key={t.id} value={t.id}>{t.title}</option>)}</select>}
               </div>

@@ -520,11 +520,13 @@ func FindConnections(d *db.DB, kind, enid, text string, limit int) ([]Connection
 			MatchedTerms: r.matchedTerms,
 			CreatedAt:    r.doc.createdAt,
 		})
-		if len(out) >= limit {
+		if len(out) >= limit*2 {
 			break
 		}
 	}
-	return out, nil
+	// 只在相关性最高的小批候选里优先呈现确实学过的内容。
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Memory != "延伸阅读" && out[j].Memory == "延伸阅读" })
+	return out[:min(len(out), limit)], nil
 }
 
 // SearchLibrary 跨课程、听书、电子书、划线、划重点混合检索（供 MCP search_library 使用）。

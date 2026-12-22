@@ -439,12 +439,23 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshAuth: async () => {
     const [info, meRes] = await Promise.all([
       api.appInfo().catch(() => get().appInfo),
-      api.me().catch(() => ({ loggedIn: false } as { loggedIn: boolean; user?: User })),
+      api.me().catch(() => ({ loggedIn: false }) as { loggedIn: boolean; user?: User }),
     ]);
     const loggedIn = Boolean(meRes?.loggedIn);
-    if (get().user?.uidHazy !== meRes.user?.uidHazy || loggedIn !== get().loggedIn) {
-      set({ bookPosition: undefined, past: [], future: [], prevRoute: null, searchVisit: undefined, commandOpen: false, focused: false });
-    }
+    const reset =
+      get().user?.uidHazy !== meRes.user?.uidHazy || loggedIn !== get().loggedIn
+        ? {
+            bookPosition: undefined,
+            past: [],
+            future: [],
+            prevRoute: null,
+            searchVisit: undefined,
+            commandOpen: false,
+            focused: false,
+            aiSelectionDraft: null,
+            noteSelectionDraft: null,
+          }
+        : {};
     if (loggedIn) {
       const [accounts, counts] = await Promise.all([
         api.accounts().catch(() => []),
@@ -452,6 +463,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       ]);
       set({
         appInfo: info,
+        ...reset,
         loggedIn: true,
         user: meRes?.user ?? null,
         accounts,
@@ -460,6 +472,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     } else {
       set({
         appInfo: info,
+        ...reset,
         loggedIn: false,
         user: null,
         accounts: [],
@@ -528,24 +541,42 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     const current: Visit = {
-      route: prev.view === "ebookReader" && state.bookPosition && state.bookPosition.enid === prev.enid
-        ? { ...prev, chapterId: state.bookPosition.chapterId, bookPosition: state.bookPosition } : prev, companionTab: state.companionTab, companionOpen: state.companionOpen,
+      route:
+        prev.view === "ebookReader" && state.bookPosition && state.bookPosition.enid === prev.enid
+          ? { ...prev, chapterId: state.bookPosition.chapterId, bookPosition: state.bookPosition }
+          : prev,
+      companionTab: state.companionTab,
+      companionOpen: state.companionOpen,
       search: state.searchVisit,
     };
     const visit = direction === "back" ? state.past.at(-1) : direction === "forward" ? state.future.at(-1) : undefined;
-    const same = !direction && !state.searchVisit && JSON.stringify(prev) === JSON.stringify(normalizedNext);
-    const past = direction === "back" ? state.past.slice(0, -1)
-      : same ? state.past : [...state.past.slice(-31), current];
-    const future = direction === "forward" ? state.future.slice(0,-1)
-      : direction === "back" ? [...state.future.slice(-31), current] : same ? state.future : [];
+    const same =
+      !direction &&
+      !state.searchVisit &&
+      (Object.keys({ ...prev, ...normalizedNext }) as (keyof AppRoute)[]).every((k) => prev[k] === normalizedNext[k]);
+    const past =
+      direction === "back" ? state.past.slice(0, -1) : same ? state.past : [...state.past.slice(-31), current];
+    const future =
+      direction === "forward"
+        ? state.future.slice(0, -1)
+        : direction === "back"
+          ? [...state.future.slice(-31), current]
+          : same
+            ? state.future
+            : [];
     if (visit && normalizedNext.view === "lesson") {
       // 回访优先恢复离开时的阅读位置，避免旧引用再次抢占滚动。
       delete normalizedNext.blockIndex;
       delete normalizedNext.highlightId;
     }
+    if (visit && normalizedNext.bookPosition) delete normalizedNext.highlightId;
     set({
-      bookPosition: undefined, past, future, prevRoute: past.at(-1)?.route ?? null,
-      searchVisit: visit?.search, commandOpen: !!visit?.search,
+      bookPosition: undefined,
+      past,
+      future,
+      prevRoute: past.at(-1)?.route ?? null,
+      searchVisit: visit?.search,
+      commandOpen: !!visit?.search,
       focused: willRead && state.focused,
       ...(visit && { companionTab: visit.companionTab, companionOpen: visit.companionOpen }),
       route: normalizedNext,
@@ -586,15 +617,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   setMiddleWidth: (w) => set({ middleWidth: w }),
   setCompanionOpen: (open) => set({ companionOpen: open }),
   setCompanionWidth: (w) => set({ companionWidth: Math.round(Math.min(440, Math.max(340, w))) }),
-  toggleCompanion: () => set((s) => ({ companionOpen: !s.companionOpen })),
+  toggleCompanion: () => set((s) => ({ focused: false, companionOpen: s.focused || !s.companionOpen })),
   setCompanionTab: (tab) => set({ companionTab: tab }),
 
-  setCommandOpen: (open) => set({ commandOpen: open }),
+  setCommandOpen: (open) => set({ commandOpen: open, searchVisit: undefined }),
   setAiMemoryOpen: (open) => set({ aiMemoryOpen: open }),
   setActivityCenterOpen: (open) => set({ activityCenterOpen: open }),
   setShortcutsOpen: (open) => set({ shortcutsOpen: open }),
   openCompanionConnections: () =>
     set((s) => ({
+      focused: false,
       companionOpen: true,
       companionTab: "ai",
       companionConnectionsSignal: s.companionConnectionsSignal + 1,
@@ -614,6 +646,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   askAiWithSelection: (selection, question) =>
     set({
+      focused: false,
       companionOpen: true,
       companionTab: "ai",
       aiSelectionDraft: { selection, question, nonce: Date.now() },
@@ -621,6 +654,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   clearAiSelectionDraft: () => set({ aiSelectionDraft: null }),
   openNoteWithSelection: (selection) =>
     set({
+      focused: false,
       companionOpen: true,
       companionTab: "notes",
       noteSelectionDraft: { selection, nonce: Date.now() },

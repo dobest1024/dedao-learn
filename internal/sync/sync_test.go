@@ -325,6 +325,7 @@ func TestLocalFolderBidirectionalSyncTwoDevicesAllDomains(t *testing.T) {
 	// Device A 写入全部 7 个域的初始数据
 	hlA, err := dbA.CreateHighlight(db.Highlight{
 		ProductEnid: "p1", ProductTitle: "商业洞察课", LessonKind: "course", LessonEnid: "l1", LessonTitle: "第1讲",
+		Tags: []string{"组织", "管理"}, Anchor: &db.HighlightAnchor{BlockIndex: 3, Exact: "结构决定行为", EndOffset: 6, After: "。"},
 		Author: "刘润", Text: "结构决定行为", Note: "macOS 初始想法", Color: "amber", IsQuote: true,
 	})
 	if err != nil {
@@ -402,7 +403,7 @@ func TestLocalFolderBidirectionalSyncTwoDevicesAllDomains(t *testing.T) {
 	}
 
 	// 校验 Device B 所有 7 个域的数据完整到达
-	if gotHL, err := dbB.GetHighlight(hlA.ID); err != nil || gotHL.Note != "macOS 初始想法" {
+	if gotHL, err := dbB.GetHighlight(hlA.ID); err != nil || gotHL.Note != "macOS 初始想法" || len(gotHL.Tags) != 2 || gotHL.Anchor == nil || *gotHL.Anchor != *hlA.Anchor {
 		t.Fatalf("Device B highlight mismatch: %+v err=%v", gotHL, err)
 	}
 	if gotAct, err := dbB.GetActionItem(actA.ID); err != nil || gotAct.Text != "本周落地复盘清单" {

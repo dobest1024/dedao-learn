@@ -169,7 +169,7 @@ export function LessonView(props: LessonViewProps) {
   const setLoginModalOpen = useAppStore((s) => s.setLoginModalOpen);
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
-  const companionOpen = useAppStore((s) => s.companionOpen);
+  const companionOpen = useAppStore((s) => !s.focused && s.companionOpen);
   const toggleCompanion = useAppStore((s) => s.toggleCompanion);
   const openCompanionConnections = useAppStore((s) => s.openCompanionConnections);
   const openPoster = useAppStore((s) => s.openPoster);
@@ -185,9 +185,12 @@ export function LessonView(props: LessonViewProps) {
 
   const detail = useReaderBridge((s) => s.detail);
   const rawHighlights = useReaderBridge((s) => s.highlights);
-  const { found: highlights, missing } = useMemo(() => locateHighlights(detail?.blocks || [], rawHighlights), [detail, rawHighlights]);
+  const { found: highlights, missing } = useMemo(
+    () => locateHighlights(detail?.blocks || [], rawHighlights),
+    [detail, rawHighlights],
+  );
   const [repairId, setRepairId] = useState("");
-  const repair = missing.find(h => h.id === repairId);
+  const repair = missing.find((h) => h.id === repairId);
   const focusReq = useReaderBridge((s) => s.focusReq);
   const setBridgeDetail = useReaderBridge((s) => s.setDetail);
   const setBridgeHighlights = useReaderBridge((s) => s.setHighlights);
@@ -535,13 +538,16 @@ export function LessonView(props: LessonViewProps) {
     }
     if (repair) {
       sel.removeAllRanges();
-      if (window.confirm("将原笔记重新关联到「" + anchor.text.slice(0,80) + "」？原摘录会保留。")) {
+      if (window.confirm("将原笔记重新关联到「" + anchor.text.slice(0, 80) + "」？原摘录会保留。")) {
         const context = captureAnchor(detail.blocks[anchor.blockIndex].text || "", anchor);
-        void api.updateHighlight(repair.id,{ anchor: context }).then(h => {
-          if (useReaderBridge.getState().detail === detail) upsertBridgeHighlight(h);
-          bumpHighlights();
-          setRepairId("");
-        }).catch(e => toast(e.message,"error"));
+        void api
+          .updateHighlight(repair.id, { anchor: context })
+          .then((h) => {
+            if (useReaderBridge.getState().detail === detail) upsertBridgeHighlight(h);
+            bumpHighlights();
+            setRepairId("");
+          })
+          .catch((e) => toast(e.message, "error"));
       }
       return;
     }
@@ -1044,8 +1050,15 @@ export function LessonView(props: LessonViewProps) {
       }}
     >
       {/* 48px 统一顶栏 */}
-      <header className="sip-topbar dd-lesson-topbar wails-drag" style={focused ? {paddingLeft: 88} : undefined}>
-        <button className="sip-btn sip-btn--ghost sip-btn--icon wails-no-drag" title={focused ? "退出专注 (Esc)" : "专注阅读 (F)"} aria-pressed={focused} onClick={() => useAppStore.getState().toggleFocus()}>{focused ? "↙" : "⛶"}</button>
+      <header className="sip-topbar dd-lesson-topbar wails-drag" style={focused ? { paddingLeft: 88 } : undefined}>
+        <button
+          className="sip-btn sip-btn--ghost sip-btn--icon wails-no-drag"
+          title={focused ? "退出专注 (Esc)" : "专注阅读 (F)"}
+          aria-pressed={focused}
+          onClick={() => useAppStore.getState().toggleFocus()}
+        >
+          {focused ? "↙" : "⛶"}
+        </button>
         <nav className="dd-breadcrumb wails-no-drag" aria-label="课程面包屑">
           {route.fromWalk ? (
             <button
@@ -1150,7 +1163,13 @@ export function LessonView(props: LessonViewProps) {
             )
           ) : (
             <span className="dd-breadcrumb-current">
-              {loading ? (kind === "odob" ? "正在铺开听书文稿…" : "正在加载文稿…") : kind === "odob" ? "听书精读" : "单讲精读"}
+              {loading
+                ? kind === "odob"
+                  ? "正在铺开听书文稿…"
+                  : "正在加载文稿…"
+                : kind === "odob"
+                  ? "听书精读"
+                  : "单讲精读"}
             </span>
           )}
         </nav>
@@ -1164,7 +1183,13 @@ export function LessonView(props: LessonViewProps) {
               className={`sip-btn sip-btn--ghost sip-btn--icon ${outlineCollapsed ? "" : "is-active"}`}
               title={outlineCollapsed ? "展开课程目录" : "收起课程目录"}
               aria-label={outlineCollapsed ? "展开课程目录" : "收起课程目录"}
-              onClick={props.onToggleOutline ?? toggleOutline}
+              onClick={() => {
+                if (focused) {
+                  useAppStore.getState().toggleFocus();
+                  if (props.onToggleOutline) props.onToggleOutline();
+                  else useAppStore.getState().setOutlineCollapsed(false);
+                } else (props.onToggleOutline ?? toggleOutline)();
+              }}
             >
               {outlineCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
             </button>
@@ -1225,10 +1250,7 @@ export function LessonView(props: LessonViewProps) {
             disabled={loading || refreshing}
             onClick={() => void fetchLesson(true)}
           >
-            <RefreshCw
-              size={13.5}
-              style={refreshing ? { animation: "sip-spin 0.8s linear infinite" } : undefined}
-            />
+            <RefreshCw size={13.5} style={refreshing ? { animation: "sip-spin 0.8s linear infinite" } : undefined} />
             <span>刷新文稿</span>
           </button>
 
@@ -1237,14 +1259,8 @@ export function LessonView(props: LessonViewProps) {
             type="button"
             data-testid="lesson-fullwidth-btn"
             aria-pressed={settings.readerWidth === 0}
-            className={`sip-btn sip-btn--ghost sip-btn--sm ${
-              settings.readerWidth === 0 ? "is-active" : ""
-            }`}
-            title={
-              settings.readerWidth === 0
-                ? "恢复适中版心（当前已全面撑开阅读区）"
-                : "全面撑开阅读区"
-            }
+            className={`sip-btn sip-btn--ghost sip-btn--sm ${settings.readerWidth === 0 ? "is-active" : ""}`}
+            title={settings.readerWidth === 0 ? "恢复适中版心（当前已全面撑开阅读区）" : "全面撑开阅读区"}
             onClick={() =>
               void updateSettings({
                 readerWidth:
@@ -1318,10 +1334,7 @@ export function LessonView(props: LessonViewProps) {
                       className={`dd-theme-chip ${settings.theme === t.id ? "is-active" : ""}`}
                       onClick={() => void updateSettings({ theme: t.id })}
                     >
-                      <span
-                        className="dd-theme-dot"
-                        style={{ background: t[effectiveMode].accentDot }}
-                      />
+                      <span className="dd-theme-dot" style={{ background: t[effectiveMode].accentDot }} />
                       <span>{t.name}</span>
                     </button>
                   ))}
@@ -1581,11 +1594,7 @@ export function LessonView(props: LessonViewProps) {
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8, marginTop: 6 }}>
                 {!loggedIn && (
-                  <button
-                    type="button"
-                    className="sip-btn sip-btn--primary"
-                    onClick={() => setLoginModalOpen(true)}
-                  >
+                  <button type="button" className="sip-btn sip-btn--primary" onClick={() => setLoginModalOpen(true)}>
                     <LogIn size={13} /> 登录同步已购账号
                   </button>
                 )}
@@ -1674,18 +1683,34 @@ export function LessonView(props: LessonViewProps) {
 
             {/* 顶部固定伴听播放器 + 可选视频 */}
             <CompanionPlayer detail={detail} />
-            {missing.length > 0 && <details open={!!repair || !!missing.find(h=>h.id===route.highlightId)} style={{fontSize:13,marginBottom:16}}>
-              <summary style={{cursor:"pointer"}}>有 {missing.length} 条划线待重新定位 · 原笔记已保留</summary>
-              {missing.map(h => <div key={h.id} style={{marginBlock:8}}>
-                {h.text.slice(0,100)} <button className="sip-btn sip-btn--secondary sip-btn--sm" onClick={()=>{
-                  if (repair === h) {setRepairId("");return;}
-                  setRepairId(h.id);
-                  const i=nearestBlock(detail.blocks,h.anchor?.exact || h.text);
-                  if(i>=0) flashAndScrollBlock(i);
-                  toast("请在正文重新划选对应文字，确认后绑定","info");
-                }}>{repair === h ? "取消重新绑定" : "重新绑定"}</button>
-              </div>)}
-            </details>}
+            {missing.length > 0 && (
+              <details
+                open={!!repair || !!missing.find((h) => h.id === route.highlightId)}
+                style={{ fontSize: 13, marginBottom: 16 }}
+              >
+                <summary style={{ cursor: "pointer" }}>有 {missing.length} 条划线待重新定位 · 原笔记已保留</summary>
+                {missing.map((h) => (
+                  <div key={h.id} style={{ marginBlock: 8 }}>
+                    {h.text.slice(0, 100)}{" "}
+                    <button
+                      className="sip-btn sip-btn--secondary sip-btn--sm"
+                      onClick={() => {
+                        if (repair === h) {
+                          setRepairId("");
+                          return;
+                        }
+                        setRepairId(h.id);
+                        const i = nearestBlock(detail.blocks, h.anchor?.exact || h.text);
+                        if (i >= 0) flashAndScrollBlock(i);
+                        toast("请在正文重新划选对应文字，确认后绑定", "info");
+                      }}
+                    >
+                      {repair === h ? "取消重新绑定" : "重新绑定"}
+                    </button>
+                  </div>
+                ))}
+              </details>
+            )}
 
             {/* 未购/未登录听书仅返回公开音频导读提纲时的温润纸感提示卡 */}
             {detail.isSummaryFallback ? (
@@ -1758,14 +1783,34 @@ export function LessonView(props: LessonViewProps) {
               <div ref={bottomSentinelRef} style={{ height: 1, width: "100%" }} aria-hidden="true" />
             </article>
 
-            {related.length>0 && <section style={{padding:"16px 0",borderTop:"1px solid var(--border)"}}>
-              <strong>关联记忆与延伸</strong>
-              {related.slice(0,3).map(c=><button className="sip-btn sip-btn--ghost" style={{display:"block",textAlign:"left",height:"auto",whiteSpace:"normal",padding:"10px 0",width:"100%"}} key={c.id}
-                onClick={()=>{if(focused)useAppStore.getState().toggleFocus();openCompanionConnections();}}>
-                <span style={{fontSize:12,color:"var(--accent)"}}>{c.memory || "相关资料"} · {c.productTitle} · {c.lessonTitle}</span>
-                <div style={{fontSize:13,lineHeight:1.7}}>{c.quote.slice(0,108)}</div>
-              </button>)}
-            </section>}
+            {related.length > 0 && (
+              <section style={{ padding: "16px 0", borderTop: "1px solid var(--border)" }}>
+                <strong>关联记忆与延伸</strong>
+                {related.slice(0, 3).map((c) => (
+                  <button
+                    className="sip-btn sip-btn--ghost"
+                    style={{
+                      display: "block",
+                      textAlign: "left",
+                      height: "auto",
+                      whiteSpace: "normal",
+                      padding: "10px 0",
+                      width: "100%",
+                    }}
+                    key={c.id}
+                    onClick={() => {
+                      if (focused) useAppStore.getState().toggleFocus();
+                      openCompanionConnections();
+                    }}
+                  >
+                    <span style={{ fontSize: 12, color: "var(--accent)" }}>
+                      {c.memory || "相关资料"} · {c.productTitle} · {c.lessonTitle}
+                    </span>
+                    <div style={{ fontSize: 13, lineHeight: 1.7 }}>{c.quote.slice(0, 108)}</div>
+                  </button>
+                ))}
+              </section>
+            )}
 
             {/* 文末底栏 */}
             <footer className="dd-article-foot">
@@ -1870,14 +1915,22 @@ export function LessonView(props: LessonViewProps) {
               targetId: detail.lesson.enid,
               title: detail.lesson.title,
               sourceTitle: detail.productTitle,
-              contextText: detail.blocks.map((b) => b.text).filter(Boolean).join("\n\n").slice(0, 24000),
+              contextText: detail.blocks
+                .map((b) => b.text)
+                .filter(Boolean)
+                .join("\n\n")
+                .slice(0, 24000),
             })
           }
           onEvaluateAnswer={(q, userAnswer) =>
             api.feynmanGrade({
               question: q.question,
               userAnswer,
-              contextText: detail.blocks.map((b) => b.text).filter(Boolean).join("\n\n").slice(0, 24000),
+              contextText: detail.blocks
+                .map((b) => b.text)
+                .filter(Boolean)
+                .join("\n\n")
+                .slice(0, 24000),
               keyPoints: q.keyPoints,
             })
           }
@@ -1890,12 +1943,7 @@ export function LessonView(props: LessonViewProps) {
       {/* 图片全屏灯箱 */}
       {lightbox && typeof document !== "undefined"
         ? createPortal(
-            <div
-              className="dd-lightbox"
-              role="dialog"
-              aria-modal="true"
-              onClick={() => setLightbox(null)}
-            >
+            <div className="dd-lightbox" role="dialog" aria-modal="true" onClick={() => setLightbox(null)}>
               <button
                 type="button"
                 className="sip-btn sip-btn--secondary sip-btn--icon dd-lightbox-close"

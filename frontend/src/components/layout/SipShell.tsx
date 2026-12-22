@@ -486,7 +486,7 @@ export function SipShell() {
         saveMemory={(content) => api.saveAiMemory(content)}
       />
       {PosterModalComp ? <PosterModalComp /> : null}
-      <UpdateWhatsNewCard />
+      {!focused && <UpdateWhatsNewCard />}
       <Dialog
         open={loginModalOpen}
         onClose={() => setLoginModalOpen(false)}

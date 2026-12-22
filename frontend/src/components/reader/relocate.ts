@@ -30,6 +30,7 @@ export function locateHighlights(
 ) {
   const found: Highlight[] = [],
     missing: Highlight[] = [];
+  if (!items.length) return { found, missing };
   const docs = blocks.map((b) => {
     const chars = Array.from(b.text || "");
     const offsets: number[] = [];

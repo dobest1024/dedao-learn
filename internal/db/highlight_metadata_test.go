@@ -43,3 +43,22 @@ func TestWalkBalancesCourses(t *testing.T) {
 		t.Fatal(seen)
 	}
 }
+
+func TestCacheDoesNotImplyStudy(t *testing.T) {
+	d := openTestDB(t)
+	if err := d.SaveLessonContent(ArticleRow{Enid: "lesson", Kind: "course", ProductEnid: "product", Title: "课文", PlainText: "材料"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := d.StudyEvidence("product", "course", "lesson"); ok {
+		t.Fatal("缓存误识别为学习")
+	}
+	if err := d.RecordPulse("product", "lesson", "listen", 16); err != nil {
+		t.Fatal(err)
+	}
+	if ok, at := d.StudyEvidence("product", "course", "lesson"); !ok || at == 0 {
+		t.Fatal(ok, at)
+	}
+	if ok, _ := d.StudyEvidence("product", "course", "other"); ok {
+		t.Fatal("读过的其他讲不能替代当前讲")
+	}
+}

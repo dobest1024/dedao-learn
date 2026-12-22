@@ -1,3 +1,4 @@
+import { useLearningSession } from "../../stores/learningSession";
 import { ReadingTools } from "../common/ReadingTools";
 import { TagEditor } from "./TagEditor";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
@@ -76,21 +77,18 @@ export function KnowledgeView() {
   const [allHighlights, setAllHighlights] = useState<Highlight[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const [activeTab, setActiveTab] = useState<"highlights" | "actions">(
-    route.tab === "actions" ? "actions" : "highlights",
-  );
-  useEffect(() => {
-    if (route.tab === "actions") setActiveTab("actions");
-    else if (route.tab === "highlights") setActiveTab("highlights");
-  }, [route.tab]);
+  const activeTab = route.tab === "actions" ? "actions" : "highlights";
+  const setActiveTab = (tab: "actions" | "highlights") => useAppStore.setState({ route: { ...route, tab } });
+  const { knowledge } = useLearningSession();
+  const listRef = React.useRef<HTMLDivElement>(null);
   const [actions, setActions] = useState<ActionItem[]>([]);
   const [actionsLoading, setActionsLoading] = useState(false);
   const [newActionText, setNewActionText] = useState("");
   const [creatingAction, setCreatingAction] = useState(false);
 
-  const [productFilter, setProductFilter] = useState<string>("");
-  const [colorFilter, setColorFilter] = useState<HighlightColor | "">("");
-  const [query, setQuery] = useState("");
+  const [productFilter, setProductFilter] = useState(knowledge.productFilter);
+  const [colorFilter, setColorFilter] = useState(knowledge.colorFilter);
+  const [query, setQuery] = useState(knowledge.query);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
@@ -108,8 +106,16 @@ export function KnowledgeView() {
     }
   }, [toast]);
 
-  const [tag, setTag] = useState("");
-  const tags = useMemo(()=>[...new Set(allHighlights.flatMap(h=>h.tags || []))].sort(),[allHighlights]);
+  const [tag, setTag] = useState(knowledge.tag);
+  React.useLayoutEffect(() => {
+    if (query !== knowledge.query || productFilter !== knowledge.productFilter ||
+        colorFilter !== knowledge.colorFilter || tag !== knowledge.tag) {
+      Object.assign(knowledge, { query, productFilter, colorFilter, tag, scroll: 0 });
+    }
+    if (!loading && listRef.current) listRef.current.scrollTop = knowledge.scroll;
+  }, [knowledge, query, productFilter, colorFilter, tag, loading, activeTab]);
+
+  const tags = useMemo(() => [...new Set(allHighlights.flatMap((h) => h.tags || []))].sort(), [allHighlights]);
   const request = React.useRef(0);
   const load = useCallback(async () => {
     const id = ++request.current;
@@ -117,15 +123,18 @@ export function KnowledgeView() {
     try {
       const list: Highlight[] = [];
       while (id === request.current) {
-        const res = await api.highlights({limit:500,offset:list.length});
+        const res = await api.highlights({ limit: 500, offset: list.length });
         list.push(...(res.list || []));
         if (!res.list?.length || !res.total || list.length >= res.total) break;
       }
-      if (id === request.current) setAllHighlights(list);
+      if (id === request.current) {
+        setAllHighlights(list);
+        setTag((current) => (current && list.some((h) => h.tags?.includes(current)) ? current : ""));
+      }
     } catch (e) {
       toast((e as Error).message || "加载知识本失败", "error");
     } finally {
-      if(id === request.current) setLoading(false);
+      if (id === request.current) setLoading(false);
     }
   }, [toast]);
 
@@ -184,16 +193,16 @@ export function KnowledgeView() {
   const visible = useMemo(() => {
     const kw = query.trim().toLowerCase();
     return allHighlights.filter((h) => {
-      if(tag && !h.tags?.includes(tag)) return false;
+      if (tag && !h.tags?.includes(tag)) return false;
       if (productFilter && h.productEnid !== productFilter) return false;
       if (colorFilter && h.color !== colorFilter) return false;
       if (kw) {
-        const hay = (h.tags || []).join(" ") + " " + `${h.text} ${h.note} ${h.productTitle} ${h.lessonTitle} ${h.author}`.toLowerCase();
+        const hay = [...(h.tags || []), h.text, h.note, h.productTitle, h.lessonTitle, h.author].join(" ").toLowerCase();
         if (!hay.includes(kw)) return false;
       }
       return true;
     });
-  }, [allHighlights, productFilter, colorFilter, query,tag]);
+  }, [allHighlights, productFilter, colorFilter, query, tag]);
 
   const handleSaveNote = async (h: Highlight) => {
     setSavingNote(true);
@@ -599,7 +608,11 @@ export function KnowledgeView() {
       </div>
 
       {/* 划线卡片列表 */}
-      <div style={{ flex: 1, overflowY: "auto", padding: "20px 24px 36px" }}>
+      <div
+        ref={listRef}
+        onScroll={(e) => { if (!loading) knowledge.scroll = e.currentTarget.scrollTop; }}
+        style={{ flex: 1, overflowY: "auto", padding: "20px 24px 36px" }}
+      >
         {loading ? (
           <div style={{ padding: "56px 0", display: "flex", justifyContent: "center" }}>
             <Spinner label="加载划线与笔记…" />

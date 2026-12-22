@@ -148,6 +148,10 @@ describe("EbookReader helpers & full-width / 120-chapter TOC", () => {
     expect(pagesSpy).toHaveBeenCalledTimes(1);
     expect(pagesSpy.mock.calls[0][1].w).toBe(820);
 
+    const stage = host.querySelector('[data-testid="ebook-stage"]') as HTMLElement;
+    stage.scrollTop = 430;
+    stage.dispatchEvent(new Event("scroll"));
+
     // 点击顶栏「全面撑开」按钮：UI 立即加上 is-full，520ms 防抖后才按全宽重新请求 get_pages
     const fullBtn = host.querySelector('[data-testid="ebook-fullwidth-btn"]') as HTMLButtonElement;
     expect(fullBtn).toBeTruthy();
@@ -169,6 +173,11 @@ describe("EbookReader helpers & full-width / 120-chapter TOC", () => {
 
     expect(pagesSpy).toHaveBeenCalledTimes(2);
     expect(pagesSpy.mock.calls[1][1].w).toBeGreaterThan(1050);
+    expect(stage.scrollTop).toBe(430);
+    await act(async () => {
+      (host.querySelector(".dd-ebook-toc-btn") as HTMLButtonElement).click();
+    });
+    expect(stage.scrollTop).toBe(0);
   });
 
   it("defaults to full-width mode on first open when global settings.readerWidth === 0", async () => {

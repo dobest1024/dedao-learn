@@ -31,12 +31,28 @@ import { AccountSwitcher } from "../auth/AccountSwitcher";
 import { BrandMark, Popover } from "../common";
 
 function HistoryButtons() {
-  const back = useAppStore(s => s.past.length > 0);
-  const forward = useAppStore(s => s.future.length > 0);
-  return <div style={{ display: "flex", justifyContent: "center", gap: 4 }}>
-    <button className="sip-btn sip-btn--ghost sip-btn--icon" disabled={!back} title="后退 (Alt + ←)" onClick={() => useAppStore.getState().goBack()}>←</button>
-    <button className="sip-btn sip-btn--ghost sip-btn--icon" disabled={!forward} title="前进 (Alt + →)" onClick={() => useAppStore.getState().goForward()}>→</button>
-  </div>;
+  const back = useAppStore((s) => s.past.length > 0);
+  const forward = useAppStore((s) => s.future.length > 0);
+  return (
+    <div style={{ display: "flex", justifyContent: "center", gap: 4 }}>
+      <button
+        className="sip-btn sip-btn--ghost sip-btn--icon"
+        disabled={!back}
+        title="后退 (Alt + ←)"
+        onClick={() => useAppStore.getState().goBack()}
+      >
+        ←
+      </button>
+      <button
+        className="sip-btn sip-btn--ghost sip-btn--icon"
+        disabled={!forward}
+        title="前进 (Alt + →)"
+        onClick={() => useAppStore.getState().goForward()}
+      >
+        →
+      </button>
+    </div>
+  );
 }
 
 export function Sidebar() {
@@ -290,7 +306,6 @@ export function Sidebar() {
               );
             })}
           </div>
-          <HistoryButtons />
           <div style={{ fontSize: 11.5, fontWeight: 600, color: "var(--muted)", marginTop: 2 }}>五套东方主题</div>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             {SIP_THEMES.map((t) => {
@@ -352,7 +367,7 @@ export function Sidebar() {
           justifyContent: "space-between",
         }}
       >
-        <div style={{ width: "100%", display: "flex", flexDirection: "column", alignItems: "center" }}>
+        <div style={{ width: "100%", display: "flex", flexDirection: "column", alignItems: "center", minHeight: 0, overflowY: "auto" }}>
           {/* 48px 顶栏：仅 macOS Wails 下让出左上角红绿灯热区；Windows/浏览器模式居中放置展开键 */}
           <div
             className="sip-topbar wails-drag"
@@ -385,6 +400,7 @@ export function Sidebar() {
               width: "100%",
             }}
           >
+            <HistoryButtons />
             {macTrafficInset && (
               <button
                 type="button"

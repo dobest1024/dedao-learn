@@ -38,7 +38,7 @@ export async function saveStudyPdf(title: string, text: string) {
     let line = "",
       width = 0;
     const flush = async () => {
-      if (y > 1604) {
+      if (y > (heading ? 1510 : 1604)) {
         await finish();
         start();
         ctx.font = (heading ? "bold " : "") + size + "px sans-serif";

@@ -782,9 +782,23 @@ export function EbookReader(props: EbookReaderProps) {
     [enid, activeChapterId, dims, debouncedLayout],
   );
 
+  const pendingPosition = useRef(useAppStore.getState().bookPosition);
+  useEffect(() => {
+    pendingPosition.current = route.bookPosition
+      ? { ...route.bookPosition, enid, chapterId: targetChapterId }
+      : undefined;
+  }, [route, enid, targetChapterId]);
+
   // 章节或排版参数变化时重置并只拉首批 index=0（首屏优先，绝不自动连拉多批；切章或排版变化优先于旧刷新）
   useEffect(() => {
     if (loadingInfo || !dims || !activeChapterId) return;
+    // 同章重排（如进入专注模式）也会清空分页。保留重排前的位置，切章时不继承。
+    const position = useAppStore.getState().bookPosition;
+    if (position?.enid === enid && position.chapterId === activeChapterId) {
+      pendingPosition.current ??= position;
+    } else if (pendingPosition.current?.chapterId !== activeChapterId) {
+      pendingPosition.current = undefined;
+    }
     const token = ++sessionTokenRef.current;
     inFlightRef.current = false;
     drainingRef.current = false;
@@ -799,15 +813,13 @@ export function EbookReader(props: EbookReaderProps) {
     setError(null);
     stageRef.current?.scrollTo({ top: 0 });
     void fetchChunk(0, token);
-  }, [loadingInfo, dims, activeChapterId, debouncedLayout, fetchChunk]);
+  }, [enid, loadingInfo, dims, activeChapterId, debouncedLayout, fetchChunk]);
 
-  const pendingPosition = useRef(route.bookPosition);
-  useEffect(() => { pendingPosition.current = route.bookPosition; }, [route]);
   useEffect(() => {
-    if (!firstChunkReady || !activeChapterId || !pages.length || loadingInfo) return;
+    if (!firstChunkReady || !activeChapterId || !pages.length || loadingInfo || !loadedIndicesRef.current.has(0)) return;
     const saved = pendingPosition.current;
     const stage = stageRef.current;
-    if (saved && stage && activeChapterId === targetChapterId) {
+    if (saved && stage && saved.enid === enid && saved.chapterId === activeChapterId) {
       if ((saved.page >= pages.length || saved.top > stage.scrollHeight - stage.clientHeight) && !isEnd) {
         void drainCachedChunks(sessionTokenRef.current);
       }
@@ -816,8 +828,20 @@ export function EbookReader(props: EbookReaderProps) {
       setPageCursor(cursor);
       if (isEnd || (cursor === saved.page && stage.scrollTop >= saved.top - 1)) pendingPosition.current = undefined;
     }
-    useAppStore.setState({ bookPosition: { enid, chapterId: activeChapterId, top: stage?.scrollTop || 0, page: pageCursor } });
-  }, [firstChunkReady, pages.length, pageCursor, loadingInfo, isEnd, enid, activeChapterId, targetChapterId, drainCachedChunks]);
+    useAppStore.setState({
+      bookPosition: { enid, chapterId: activeChapterId, top: stage?.scrollTop || 0, page: pageCursor },
+    });
+  }, [
+    firstChunkReady,
+    pages.length,
+    pageCursor,
+    loadingInfo,
+    isEnd,
+    enid,
+    activeChapterId,
+    targetChapterId,
+    drainCachedChunks,
+  ]);
 
   // 当前章首屏 index=0 就绪后，自动静默启动/重定向后端全书环形缓存（组件卸载时不强杀，保留后台继续缓存）
   useEffect(() => {
@@ -954,6 +978,7 @@ export function EbookReader(props: EbookReaderProps) {
   useEffect(() => {
     if (prefs.pageMode !== "page") return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || document.querySelector('[aria-modal="true"]')) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -977,30 +1002,57 @@ export function EbookReader(props: EbookReaderProps) {
   }, [prefs.pageMode, turnPage]);
 
   const currentPage = useMemo(() => pages[pageCursor] || null, [pages, pageCursor]);
-  const [bookMark, setBookMark] = useState<Highlight|null>(null);
-  const [rebinding,setRebinding] = useState(false);
-  useEffect(()=>{
-    let alive=true;
+  const [bookMark, setBookMark] = useState<Highlight | null>(null);
+  const [rebinding, setRebinding] = useState(false);
+  useEffect(() => {
+    let alive = true;
     setBookMark(null);
     setRebinding(false);
-    if(route.highlightId && activeChapterId && activeChapterId === targetChapterId) {
-      void api.highlights({lesson:activeChapterId,limit:1000}).then(r=>{
-        const item = r.list.find(h=>h.id===route.highlightId && h.productEnid===enid && h.lessonKind==="ebook" && h.blockIndex>=0);
-        if(alive && item) setBookMark(item);
-      }).catch(()=>{if(alive) toast("书摘定位失败","error");});
+    if (route.highlightId && activeChapterId && activeChapterId === targetChapterId) {
+      void api
+        .highlights({ lesson: activeChapterId, limit: 1000 })
+        .then((r) => {
+          const item = r.list.find(
+            (h) =>
+              h.id === route.highlightId && h.productEnid === enid && h.lessonKind === "ebook" && h.blockIndex >= 0,
+          );
+          if (alive && item) setBookMark(item);
+        })
+        .catch(() => {
+          if (alive) toast("书摘定位失败", "error");
+        });
     }
-    return ()=>{alive=false;};
-  },[enid,activeChapterId,targetChapterId,route.highlightId,toast]);
-  const located = useMemo(()=> bookMark && pages.length ? locateHighlights(pages.map(p=>({text:extractEbookPagesText([p])})),
-    [{...bookMark,startOffset:bookMark.anchor?.startOffset??-1,endOffset:bookMark.anchor?.endOffset??0}]).found[0] : undefined,[bookMark,pages]);
-  useEffect(()=>{
-    if(!bookMark || !firstChunkReady || rebinding) return;
-    if(!located){ if(!isEnd) void drainCachedChunks(sessionTokenRef.current); return; }
+    return () => {
+      alive = false;
+    };
+  }, [enid, activeChapterId, targetChapterId, route.highlightId, toast]);
+  const located = useMemo(
+    () =>
+      bookMark && pages.length
+        ? locateHighlights(
+            pages.map((p) => ({ text: extractEbookPagesText([p]) })),
+            [
+              {
+                ...bookMark,
+                startOffset: bookMark.anchor?.startOffset ?? -1,
+                endOffset: bookMark.anchor?.endOffset ?? 0,
+              },
+            ],
+          ).found[0]
+        : undefined,
+    [bookMark, pages],
+  );
+  useEffect(() => {
+    if (!bookMark || !firstChunkReady || rebinding) return;
+    if (!located) {
+      if (!isEnd) void drainCachedChunks(sessionTokenRef.current);
+      return;
+    }
     setPageCursor(located.blockIndex);
-    const page=stageRef.current?.querySelectorAll<HTMLElement>(".dd-svg-page")[located.blockIndex];
-    page?.scrollIntoView?.({block:"center"});
-    page?.animate?.([{outline:"2px solid var(--accent)"},{outline:"2px solid transparent"}],1600);
-  },[located?.blockIndex,bookMark,firstChunkReady,rebinding,isEnd,drainCachedChunks]);
+    const page = stageRef.current?.querySelectorAll<HTMLElement>(".dd-svg-page")[located.blockIndex];
+    page?.scrollIntoView?.({ block: "center" });
+    page?.animate?.([{ outline: "2px solid var(--accent)" }, { outline: "2px solid transparent" }], 1600);
+  }, [located?.blockIndex, bookMark, firstChunkReady, rebinding, isEnd, drainCachedChunks]);
   const chapterContextText = useMemo(() => extractEbookPagesText(pages), [pages]);
 
   const doneChapterIdSet = useMemo(() => {
@@ -1063,18 +1115,38 @@ export function EbookReader(props: EbookReaderProps) {
     if (!stage.contains(range.commonAncestorContainer)) {
       return;
     }
-    const host = (range.startContainer.parentElement?.closest(".dd-svg-page"));
-    const index = prefs.pageMode==="page" ? pageCursor : Array.from(stage.querySelectorAll(".dd-svg-page")).findIndex(node=>node===host);
+    const host = range.startContainer.parentElement?.closest(".dd-svg-page");
+    const index =
+      prefs.pageMode === "page"
+        ? pageCursor
+        : Array.from(stage.querySelectorAll(".dd-svg-page")).findIndex((node) => node === host);
     const source = pages[index] ? extractEbookPagesText([pages[index]]) : "";
     const at = source.indexOf(text);
-    const start = at>=0 ? Array.from(source.slice(0,at)).length : 0;
-    const anchor = {blockIndex:Math.max(0,index),startOffset:start,endOffset:start+Array.from(text).length,text};
-    if(rebinding && bookMark) {
+    const repeated = at >= 0 && source.indexOf(text, at + 1) >= 0;
+    if (repeated) {
+      toast("本页有多处相同文字，请多选一些上下文", "info");
+      return;
+    }
+    const start = at >= 0 ? Array.from(source.slice(0, at)).length : 0;
+    const anchor = {
+      blockIndex: Math.max(0, index),
+      startOffset: start,
+      endOffset: start + Array.from(text).length,
+      text,
+    };
+    if (rebinding && bookMark) {
       sel.removeAllRanges();
-      if(window.confirm("重新绑定此书摘到「"+text.slice(0,60)+"」？")) {
-        void api.updateHighlight(bookMark.id,{anchor:captureAnchor(source,anchor)}).then(updated=>{
-          if (activeChapterRef.current?.chapterId===updated.lessonEnid) {setBookMark(updated); setRebinding(false);bumpHighlights();}
-        }).catch(e=>toast(e.message,"error"));
+      if (window.confirm("重新绑定此书摘到「" + text.slice(0, 60) + "」？")) {
+        void api
+          .updateHighlight(bookMark.id, { anchor: captureAnchor(source, anchor) })
+          .then((updated) => {
+            if (activeChapterRef.current?.chapterId === updated.lessonEnid) {
+              setBookMark(updated);
+              setRebinding(false);
+              bumpHighlights();
+            }
+          })
+          .catch((e) => toast(e.message, "error"));
       }
       return;
     }
@@ -1269,7 +1341,11 @@ export function EbookReader(props: EbookReaderProps) {
             className={`sip-btn sip-btn--ghost sip-btn--icon ${tocOpen ? "is-active" : ""}`}
             title={tocOpen ? "收起目录" : "展开目录"}
             aria-label="切换目录"
-            onClick={() => outline.overlay ? outline.setOpen(!outline.open) : setTocVisible(v => !v)}
+            onClick={() => {
+              if (focused) useAppStore.getState().toggleFocus();
+              if (outline.overlay) outline.setOpen(!tocOpen);
+              else setTocVisible(!tocOpen);
+            }}
           >
             <List size={15} />
           </button>

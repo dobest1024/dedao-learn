@@ -85,19 +85,25 @@ export function CommandModal() {
     if (query.trim() && !query.trim().startsWith(">")) {
       useAppStore.setState({ searchVisit: { query, index } });
     }
-    item.run();
-    useAppStore.setState({ searchVisit: undefined });
+    try {
+      item.run();
+    } finally {
+      useAppStore.setState({ searchVisit: undefined });
+    }
   };
 
   const close = () => {
-    setOpen(false);
+    useAppStore.setState({ commandOpen: false });
     setQuery("");
     setResults(null);
     setCatalogHits([]);
     setActiveIdx(0);
   };
 
-  const modalRef = useModalFocus(open, close);
+  const modalRef = useModalFocus(open, () => {
+    close();
+    setOpen(false);
+  });
   useEffect(() => {
     if (open) {
       setQuery(useAppStore.getState().searchVisit?.query ?? "");
