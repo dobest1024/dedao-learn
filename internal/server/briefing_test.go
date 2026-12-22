@@ -2,8 +2,10 @@ package server
 
 import (
 	"dedao-learn/internal/db"
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDailyBriefingFallback(t *testing.T) {
@@ -44,5 +46,24 @@ func TestStudySummariesWithConfiguredGuide(t *testing.T) {
 	code, _, body = learnCall(t, ts.URL, "POST", "/api/ai/discussion", map[string]any{"title": "测试", "comments": []discussionInput{{Content: "问题", Reply: "老师回答"}}})
 	if code != 200 || !strings.Contains(body, "作者补充") {
 		t.Fatal("discussion", code, body)
+	}
+}
+
+func TestBriefingRefreshDropsScriptForOldReleases(t *testing.T) {
+	s := newBrainTestServer(t)
+	date := time.Now().Format("2006-01-02")
+	cached, err := json.Marshal(dailyBriefing{
+		Date: date, Text: composeBriefing(s.todayFocus()), Script: "旧稿",
+		Updates: []db.ResumeLesson{{LessonTitle: "已经读过的更新"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.PutEntityCache("daily_briefing:"+s.activeUID(), date, string(cached), 0); err != nil {
+		t.Fatal(err)
+	}
+	rec, out := doBrainJSON(t, s, "POST", "/api/today/briefings", map[string]bool{"narrate": false})
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "旧稿") {
+		t.Fatalf("refresh: %d %v", rec.Code, out)
 	}
 }

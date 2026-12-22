@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -79,7 +80,7 @@ func (s *Server) handleBriefing(w http.ResponseWriter, r *http.Request) {
 		}
 		item := dailyBriefing{Date: date, Text: composeBriefing(f), Resume: f.ResumeLesson, Updates: updates}
 		var old dailyBriefing
-		if exists && json.Unmarshal([]byte(previous), &old) == nil && old.Text == item.Text {
+		if exists && json.Unmarshal([]byte(previous), &old) == nil && old.Text == item.Text && slices.Equal(old.Updates, updates) {
 			item.Script = old.Script
 		}
 		if req.Narrate {
