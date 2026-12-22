@@ -180,9 +180,6 @@ func New(cfg Config) (*Server, error) {
 		}
 		return nil, err
 	}
-	if !cfg.DisableMCP {
-		_ = mcpSrv.Start()
-	}
 	s := &Server{
 		cfg:                cfg,
 		db:                 d,
@@ -209,6 +206,10 @@ func New(cfg Config) (*Server, error) {
 			s.Close()
 			return nil, err
 		}
+	}
+	// 先完成账号投影，再让 MCP 读取学习库。
+	if !cfg.DisableMCP {
+		_ = mcpSrv.Start()
 	}
 	s.handler = s.withSecurity(s.buildMux())
 	s.startLearnBackground()
