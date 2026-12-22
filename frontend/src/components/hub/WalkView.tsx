@@ -1,3 +1,4 @@
+import { ReadingTools } from "../common/ReadingTools";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
@@ -559,6 +560,7 @@ export function WalkView() {
                   {activeCard.sourceType === "feynman" ? "费曼问答卡" : "划线复习卡"} · 待复习 {dueData?.dueCount ?? 0} 张
                 </span>
                 <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                  <ReadingTools title="待复习资料" text={()=>dueData?.cards.map(c=>[c.lessonTitle,c.front,c.back].join("\n")).join("\n\n")||""} />
                   已复习 {activeCard.reps} 次
                 </span>
               </div>

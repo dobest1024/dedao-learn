@@ -1,3 +1,4 @@
+import { ReadingTools } from "../common/ReadingTools";
 import { TagEditor } from "./TagEditor";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -322,6 +323,7 @@ export function KnowledgeView() {
           <Button variant="ghost" size="md" icon={<BarChart3 size={13.5} />} onClick={() => navigate({ view: "stats" })}>
             学习统计
           </Button>
+          {activeTab==="highlights" && visible.length>0 && <ReadingTools title="知识本摘录与笔记" text={()=>visible.map(h=>["## "+h.productTitle+" · "+h.lessonTitle,h.text,h.note,h.tags?.join(" · ")].filter(Boolean).join("\n")).join("\n\n")} />}
           {activeTab === "highlights" && (
             <Button
               variant="primary"

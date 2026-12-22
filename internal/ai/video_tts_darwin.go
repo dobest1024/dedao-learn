@@ -40,6 +40,16 @@ func synthesizeLocalTTSScene(ctx context.Context, ffmpegBin, voice, text, workDi
 	aiffPath := filepath.Join(workDir, fmt.Sprintf("scene_%d.aiff", idx))
 	m4aPath := filepath.Join(workDir, fmt.Sprintf("scene_%d.m4a", idx))
 
+	if ffmpegBin == "" {
+		wav := filepath.Join(workDir, "reading.wav")
+		args := []string{"-o", wav, "--data-format=LEI16@22050"}
+		if voice != "" {
+			args = append(args, "-v", voice)
+		}
+		cmd := exec.CommandContext(ctx, sayBin, args...)
+		cmd.Stdin = strings.NewReader(text)
+		return wav, cmd.Run()
+	}
 	args := []string{"-o", aiffPath}
 	if voice != "" {
 		args = append(args, "-v", voice)

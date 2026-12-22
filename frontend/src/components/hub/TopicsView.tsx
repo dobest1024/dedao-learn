@@ -1,3 +1,4 @@
+import { ReadingTools } from "../common/ReadingTools";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookMarked,
@@ -909,6 +910,7 @@ export function TopicsView({ api: apiOverride, onOpenSource, initialTopicId }: T
                       />
                     ) : detail?.livingDoc ? (
                       <div className="dd-tp-doc-md">
+                        <ReadingTools title={detail.title} text={detail.livingDoc} />
                         <MarkdownBody content={detail.livingDoc} />
                       </div>
                     ) : (

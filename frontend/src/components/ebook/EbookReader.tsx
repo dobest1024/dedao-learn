@@ -1,3 +1,4 @@
+import { ReadingTools } from "../common/ReadingTools";
 import {
   ArrowLeft,
   ChevronLeft,
@@ -1220,6 +1221,7 @@ export function EbookReader(props: EbookReaderProps) {
       <header className="sip-topbar wails-drag" style={focused ? {paddingLeft: 88} : undefined}>
         <button className="sip-btn sip-btn--ghost sip-btn--icon wails-no-drag" title={focused ? "退出专注 (Esc)" : "专注阅读 (F)"} aria-pressed={focused} onClick={() => useAppStore.getState().toggleFocus()}>{focused ? "↙" : "⛶"}</button>
         <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }} className="wails-no-drag">
+          {chapterContextText && <ReadingTools title={(activeChapter?.title || "电子书")+" · 已加载书页"} text={()=>extractEbookPagesText(pages,Number.MAX_SAFE_INTEGER)} listenOnly />}
           {fromEbookDetail ? (
             <>
               <button

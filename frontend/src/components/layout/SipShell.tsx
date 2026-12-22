@@ -1,3 +1,4 @@
+import { ReadingBar } from "../common/ReadingTools";
 import React, { useEffect, useState } from "react";
 import { api, type Category, type CourseDetail, type LessonKind } from "../../api/client";
 import { useAppStore } from "../../stores/app";
@@ -464,6 +465,7 @@ export function SipShell() {
       </div>
 
       {/* 底部全局持久迷你播放条 */}
+      <ReadingBar />
       {MiniPlayerComp ? <MiniPlayerComp /> : null}
 
       {/* 全局模态框：⌘K 搜索、活动与作品中心、快捷键速查、AI 阅读记忆、金句海报工坊与账号登录弹窗 */}

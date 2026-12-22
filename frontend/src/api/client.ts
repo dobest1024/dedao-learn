@@ -1024,7 +1024,7 @@ export class ApiError extends Error {
 
 declare global {
   interface Window {
-    go?: { main?: { App?: { APIBase?: () => Promise<string> | string } } };
+    go?: { main?: { App?: { ReadClip?: (text:string)=>Promise<string>; SaveStudyPDF?: (data:string)=>Promise<boolean>; APIBase?: () => Promise<string> | string } } };
   }
 }
 

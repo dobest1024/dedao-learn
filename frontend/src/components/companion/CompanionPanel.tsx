@@ -1,3 +1,4 @@
+import { ReadingTools } from "../common/ReadingTools";
 import { useLearningSession, type ChatTurn } from "../../stores/learningSession";
 import {
   ArrowUpRight,
@@ -1698,6 +1699,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
         ) : tab === "ai" ? (
           /* ═══════════════════════ 标签一：对话（AI 伴读问答） ═══════════════════════ */
           <div className="dd-chat-wrap">
+            {turns.length>0 && !chatBusy && <ReadingTools title="伴读问答" text={()=>turns.map(t=>(t.role==="user"?"提问":"回答")+"　"+t.content).join("\n\n")} />}
             {/* 伴读会话顶栏：新对话 & 历史会话 */}
             <div className="dd-chat-thread-bar" ref={historyPopoverWrapRef}>
               <span className="dd-chat-thread-current" title={threads.find((x) => x.id === activeThreadId)?.title || "当前新对话"}>
@@ -2350,6 +2352,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                 </div>
               </div>
 
+              {guideText && !guideBusy && <ReadingTools title="学习导读" text={guideText} />}
               {guideText || guideBusy ? (
                 <MarkdownBody content={guideText} streaming={guideBusy} />
               ) : (

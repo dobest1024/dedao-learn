@@ -58,6 +58,9 @@ try {
 	if err := cmd.Run(); err != nil {
 		return "", err
 	}
+	if ffmpegBin == "" {
+		return wavPath, nil
+	}
 	ffCmd := exec.CommandContext(ctx, ffmpegBin, "-y", "-i", wavPath, "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2", m4aPath)
 	sysutil.HideCmdWindow(ffCmd)
 	if err := ffCmd.Run(); err != nil {
