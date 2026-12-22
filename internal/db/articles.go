@@ -110,7 +110,7 @@ func (a ArticleRow) ToLesson() Lesson {
 }
 
 const articleCols = `a.kind,a.enid,a.product_enid,a.chapter_id,a.order_num,a.seq,a.title,a.summary,a.publish_time,a.duration,a.has_video,a.is_read,a.is_free_try,a.audio_alias_id,a.local_audio_path,a.listen_position,a.blocks_json,a.plain_text,a.detail_json,a.last_studied_at,a.updated_at,
-(SELECT COUNT(1) FROM highlights h WHERE h.lesson_kind=a.kind AND h.lesson_enid=a.enid)`
+(SELECT COUNT(1) FROM current_highlights h WHERE h.lesson_kind=a.kind AND h.lesson_enid=a.enid)`
 
 func scanArticle(sc interface{ Scan(...any) error }) (ArticleRow, error) {
 	var a ArticleRow

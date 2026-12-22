@@ -343,7 +343,7 @@ func (s *Server) buildMux() http.Handler {
 	mux.HandleFunc("DELETE /api/comments/{noteId}", s.accountHandler(s.handleDeleteComment, false))
 	mux.HandleFunc("POST /api/comments/{noteId}/report", s.accountHandler(s.handleReportComment, false))
 	mux.HandleFunc("POST /api/users/{uid}/follow", s.accountHandler(s.handleFollowUser, false))
-	mux.HandleFunc("POST /api/lesson/{kind}/{enid}/progress", s.handleSaveProgress)
+	mux.HandleFunc("POST /api/lesson/{kind}/{enid}/progress", s.accountHandler(s.handleSaveProgress, false))
 
 	// 媒体与图片代理
 	mux.HandleFunc("GET /api/img", s.handleImageProxy)
@@ -353,17 +353,17 @@ func (s *Server) buildMux() http.Handler {
 	mux.HandleFunc("GET /api/media/downloads", s.handleListDownloads)
 
 	// 划线与导出
-	mux.HandleFunc("GET /api/highlights", s.handleListHighlights)
-	mux.HandleFunc("POST /api/highlights", s.handleCreateHighlight)
-	mux.HandleFunc("PATCH /api/highlights/{id}", s.handleUpdateHighlight)
-	mux.HandleFunc("DELETE /api/highlights/{id}", s.handleDeleteHighlight)
-	mux.HandleFunc("GET /api/export/markdown", s.handleExportMarkdown)
+	mux.HandleFunc("GET /api/highlights", s.accountHandler(s.handleListHighlights, false))
+	mux.HandleFunc("POST /api/highlights", s.accountHandler(s.handleCreateHighlight, false))
+	mux.HandleFunc("PATCH /api/highlights/{id}", s.accountHandler(s.handleUpdateHighlight, false))
+	mux.HandleFunc("DELETE /api/highlights/{id}", s.accountHandler(s.handleDeleteHighlight, false))
+	mux.HandleFunc("GET /api/export/markdown", s.accountHandler(s.handleExportMarkdown, false))
 
 	// 知识内化
-	mux.HandleFunc("GET /api/walk", s.handleWalk)
-	mux.HandleFunc("GET /api/search", s.handleSearch)
-	mux.HandleFunc("POST /api/study/pulse", s.handleStudyPulse)
-	mux.HandleFunc("GET /api/stats", s.handleStats)
+	mux.HandleFunc("GET /api/walk", s.accountHandler(s.handleWalk, false))
+	mux.HandleFunc("GET /api/search", s.accountHandler(s.handleSearch, false))
+	mux.HandleFunc("POST /api/study/pulse", s.accountHandler(s.handleStudyPulse, false))
+	mux.HandleFunc("GET /api/stats", s.accountHandler(s.handleStats, false))
 
 	// 设置与 AI
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
@@ -2107,7 +2107,7 @@ func (s *Server) handleWalk(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "不支持的漫步筛选类型")
 		return
 	}
-	item, err := s.db.WalkFor(s.activeUID(),filter)
+	item, err := s.db.WalkFor(s.activeUID(), filter)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "随机漫步查询失败")
 		return

@@ -3,8 +3,11 @@
  * 维护路由、认证用户、外观与阅读排版设置、三栏开关、海报/AI 伴读跨栏联动与全局 Toast。
  */
 import { create } from "zustand";
+import { usePlayerStore, resetPlayerAudioHealCache } from "./player";
+import { useReaderBridge } from "../components/reader/bridge";
 import {
   api,
+  setLearningUid,
   type Account,
   type AppInfo,
   type Category,
@@ -406,6 +409,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         api.me().catch(() => ({ loggedIn: false } as { loggedIn: boolean; user?: User })),
       ]);
       const loggedIn = Boolean(meRes?.loggedIn);
+      setLearningUid(meRes.user?.uidHazy ?? "");
       set({
         appInfo: info,
         loggedIn,
@@ -442,25 +446,26 @@ export const useAppStore = create<AppState>((set, get) => ({
       api.me().catch(() => ({ loggedIn: false }) as { loggedIn: boolean; user?: User }),
     ]);
     const loggedIn = Boolean(meRes?.loggedIn);
-    const reset =
-      get().user?.uidHazy !== meRes.user?.uidHazy || loggedIn !== get().loggedIn
-        ? {
-            bookPosition: undefined,
-            past: [],
-            future: [],
-            prevRoute: null,
-            searchVisit: undefined,
-            commandOpen: false,
-            focused: false,
-            aiSelectionDraft: null,
-            noteSelectionDraft: null,
-          }
-        : {};
+    const changed = get().user?.uidHazy !== meRes.user?.uidHazy || loggedIn !== get().loggedIn;
+    const reset: Partial<AppState> = changed ? {
+      route: { view: "catalog" }, activeCourseEnid: null, activeCourseKind: null, activeCourseFromCatalog: false,
+      bookPosition: undefined, past: [], future: [], prevRoute: null, searchVisit: undefined,
+      commandOpen: false, focused: false, aiSelectionDraft: null, noteSelectionDraft: null, posterDraft: null,
+      sidebarCollapsed: get().sidebarBeforeFocus ?? get().sidebarCollapsed, sidebarBeforeFocus: null,
+    } : {};
+    if (changed) {
+      const player = usePlayerStore.getState();
+      player.close();
+      player.clearQueue();
+      resetPlayerAudioHealCache();
+      useReaderBridge.setState({ detail: null, highlights: [], loading: false, focusReq: null });
+    }
     if (loggedIn) {
       const [accounts, counts] = await Promise.all([
         api.accounts().catch(() => []),
         api.libraryCounts().catch(() => []),
       ]);
+      setLearningUid(meRes.user?.uidHazy ?? "");
       set({
         appInfo: info,
         ...reset,
@@ -470,6 +475,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         libraryCounts: counts,
       });
     } else {
+      setLearningUid(meRes.user?.uidHazy ?? "");
       set({
         appInfo: info,
         ...reset,

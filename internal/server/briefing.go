@@ -58,7 +58,7 @@ func composeBriefing(f TodayFocus) string {
 func (s *Server) handleBriefing(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	date := now.Format("2006-01-02")
-	namespace := "daily_briefing:" + s.activeUID()
+	namespace := "daily_briefing_v2:" + s.activeUID()
 	var req struct {
 		Narrate bool `json:"narrate"`
 	}

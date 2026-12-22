@@ -59,7 +59,7 @@ func TestBriefingRefreshDropsScriptForOldReleases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.db.PutEntityCache("daily_briefing:"+s.activeUID(), date, string(cached), 0); err != nil {
+	if err := s.db.PutEntityCache("daily_briefing_v2:"+s.activeUID(), date, string(cached), 0); err != nil {
 		t.Fatal(err)
 	}
 	rec, out := doBrainJSON(t, s, "POST", "/api/today/briefings", map[string]bool{"narrate": false})

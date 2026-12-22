@@ -688,6 +688,10 @@ func (e *Engine) RunWithTransport(ctx context.Context, cfg Config, tr SyncTransp
 	}
 	defer sqlDB.Close()
 
+	scope, err := e.db.LearningScope()
+	if err != nil {
+		return res, err
+	}
 	state := e.loadPersistedState()
 	targetKey := configTargetKey(cfg)
 	if state.TargetKey != "" && state.TargetKey != targetKey {
@@ -715,13 +719,18 @@ func (e *Engine) RunWithTransport(ctx context.Context, cfg Config, tr SyncTransp
 			continue
 		}
 		activeCount++
-		ds := state.Domains[domain]
+		// 隔离远端文件和本地删除记录，避免把切换账号误判成删除全部笔记。
+		key := domain
+		if scope != "" && (domain == DomainHighlights || domain == DomainActions || domain == DomainReviews) {
+			key += "-" + SHA256Hex([]byte(scope))
+		}
+		ds := state.Domains[key]
 		if ds == nil {
 			ds = &domainSyncState{
 				Items:      map[string]itemSyncMeta{},
 				Tombstones: map[string]int64{},
 			}
-			state.Domains[domain] = ds
+			state.Domains[key] = ds
 		}
 		if ds.Items == nil {
 			ds.Items = map[string]itemSyncMeta{}
@@ -730,7 +739,7 @@ func (e *Engine) RunWithTransport(ctx context.Context, cfg Config, tr SyncTransp
 			ds.Tombstones = map[string]int64{}
 		}
 
-		dRes := e.syncDomain(ctx, tr, sqlDB, domain, ds, nowUnix, cfg.WebDAVPassword)
+		dRes := e.syncDomain(ctx, tr, sqlDB, domain, key+".json", ds, nowUnix, cfg.WebDAVPassword)
 		res.Domains[domain] = dRes
 		res.Pulled += dRes.Pulled
 		res.Pushed += dRes.Pushed
@@ -820,7 +829,7 @@ func (e *Engine) syncDomain(
 	ctx context.Context,
 	tr SyncTransport,
 	sqlDB *sql.DB,
-	domain string,
+	domain, relPath string,
 	ds *domainSyncState,
 	nowUnix int64,
 	secret string,
@@ -834,8 +843,6 @@ func (e *Engine) syncDomain(
 		res.Errors = append(res.Errors, "未知同步域："+domain)
 		return res
 	}
-
-	relPath := domain + ".json"
 
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -1350,9 +1357,10 @@ func (highlightsAdapter) ApplyLocal(_ *Engine, sqlDB *sql.DB, upserts []syncReco
 		if h.CreatedAt <= 0 {
 			h.CreatedAt = h.UpdatedAt
 		}
-		if _, err := tx.Exec(`INSERT INTO highlights(
+		result, err := tx.Exec(`INSERT INTO highlights(owner,
 id,product_enid,product_title,lesson_kind,lesson_enid,lesson_title,author,block_index,start_offset,end_offset,text,note,audio_time,color,is_quote,created_at,updated_at,metadata
-) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+)
+VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
  product_enid=excluded.product_enid,
  product_title=excluded.product_title,
@@ -1369,12 +1377,16 @@ ON CONFLICT(id) DO UPDATE SET
  color=excluded.color,
  is_quote=excluded.is_quote,metadata=excluded.metadata,
  created_at=excluded.created_at,
- updated_at=excluded.updated_at`,
+ updated_at=excluded.updated_at WHERE highlights.owner=excluded.owner`,
 			h.ID, h.ProductEnid, h.ProductTitle, h.LessonKind, h.LessonEnid, h.LessonTitle, h.Author,
 			h.BlockIndex, h.StartOffset, h.EndOffset, h.Text, h.Note, h.AudioTime, h.Color,
 			boolToInt(h.IsQuote), h.CreatedAt, h.UpdatedAt, h.Metadata(),
-		); err != nil {
+		)
+		if err != nil {
 			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return errors.New("同步记录与其他账号的本地记录冲突")
 		}
 		if _, err := tx.Exec(`DELETE FROM search_index WHERE doc_type='highlight' AND doc_id=?`, h.ID); err != nil {
 			return err
@@ -1386,10 +1398,10 @@ ON CONFLICT(id) DO UPDATE SET
 	}
 
 	for _, id := range deleteIDs {
-		if _, err := tx.Exec(`DELETE FROM highlights WHERE id=?`, id); err != nil {
+		if _, err := tx.Exec(`DELETE FROM highlights WHERE owner=(SELECT scope FROM learning_account) AND id=?`, id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM search_index WHERE doc_type='highlight' AND doc_id=?`, id); err != nil {
+		if _, err := tx.Exec(`DELETE FROM search_index WHERE doc_type='highlight' AND doc_id=? AND NOT EXISTS(SELECT 1 FROM highlights WHERE id=?)`, id, id); err != nil {
 			return err
 		}
 	}
@@ -1480,9 +1492,10 @@ func (actionsAdapter) ApplyLocal(_ *Engine, sqlDB *sql.DB, upserts []syncRecord,
 		if a.CreatedAt <= 0 {
 			a.CreatedAt = rec.UpdatedAt
 		}
-		if _, err := tx.Exec(`INSERT INTO action_items(
+		result, err := tx.Exec(`INSERT INTO action_items(owner,
 id,highlight_id,product_enid,product_title,lesson_kind,lesson_enid,lesson_title,text,status,due_date,created_at,completed_at
-) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+)
+VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
  highlight_id=excluded.highlight_id,
  product_enid=excluded.product_enid,
@@ -1494,16 +1507,20 @@ ON CONFLICT(id) DO UPDATE SET
  status=excluded.status,
  due_date=excluded.due_date,
  created_at=excluded.created_at,
- completed_at=excluded.completed_at`,
+ completed_at=excluded.completed_at WHERE action_items.owner=excluded.owner`,
 			a.ID, a.HighlightID, a.ProductEnid, a.ProductTitle, a.LessonKind, a.LessonEnid, a.LessonTitle,
 			a.Text, a.Status, a.DueDate, a.CreatedAt, a.CompletedAt,
-		); err != nil {
+		)
+		if err != nil {
 			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return errors.New("同步记录与其他账号的本地记录冲突")
 		}
 	}
 
 	for _, id := range deleteIDs {
-		if _, err := tx.Exec(`DELETE FROM action_items WHERE id=?`, id); err != nil {
+		if _, err := tx.Exec(`DELETE FROM action_items WHERE owner=(SELECT scope FROM learning_account) AND id=?`, id); err != nil {
 			return err
 		}
 	}
@@ -1608,13 +1625,14 @@ func (reviewsAdapter) ApplyLocal(_ *Engine, sqlDB *sql.DB, upserts []syncRecord,
 		if trimmed := strings.TrimSpace(c.SourceID); trimmed != "" {
 			srcID = trimmed
 			// 避免另一张不同 ID 的本地自动生成卡占用了同一 source_id 触发 UNIQUE 冲突
-			if _, err := tx.Exec(`DELETE FROM review_cards WHERE source_id=? AND id<>?`, trimmed, c.ID); err != nil {
+			if _, err := tx.Exec(`DELETE FROM review_cards WHERE owner=(SELECT scope FROM learning_account) AND source_id=? AND id<>?`, trimmed, c.ID); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`INSERT INTO review_cards(
+		result, err := tx.Exec(`INSERT INTO review_cards(owner,
 id,source_type,source_id,product_enid,product_title,lesson_kind,lesson_enid,lesson_title,author,block_index,audio_time,front,back,stability,difficulty,reps,lapses,state,due_at,last_review_at,created_at
-) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+)
+VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
  source_type=excluded.source_type,
  source_id=excluded.source_id,
@@ -1635,17 +1653,21 @@ ON CONFLICT(id) DO UPDATE SET
  state=excluded.state,
  due_at=excluded.due_at,
  last_review_at=excluded.last_review_at,
- created_at=excluded.created_at`,
+ created_at=excluded.created_at WHERE review_cards.owner=excluded.owner`,
 			c.ID, c.SourceType, srcID, c.ProductEnid, c.ProductTitle, c.LessonKind, c.LessonEnid, c.LessonTitle, c.Author,
 			c.BlockIndex, c.AudioTime, c.Front, c.Back, c.Stability, c.Difficulty, c.Reps, c.Lapses, c.State,
 			c.DueAt, c.LastReviewAt, c.CreatedAt,
-		); err != nil {
+		)
+		if err != nil {
 			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return errors.New("同步记录与其他账号的本地记录冲突")
 		}
 	}
 
 	for _, id := range deleteIDs {
-		if _, err := tx.Exec(`DELETE FROM review_cards WHERE id=?`, id); err != nil {
+		if _, err := tx.Exec(`DELETE FROM review_cards WHERE owner=(SELECT scope FROM learning_account) AND id=?`, id); err != nil {
 			return err
 		}
 	}

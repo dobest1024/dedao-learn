@@ -69,6 +69,9 @@ func (d *DB) ActivateLibrary(uid string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err = switchLearningAccount(tx, uid); err != nil {
+		return err
+	}
 	if _, err = tx.Exec(`UPDATE products SET in_library=0, remote_group='' WHERE in_library=1`); err != nil {
 		return err
 	}
@@ -406,4 +409,47 @@ func indexDoc(x execer, docType, docID, productEnid, title, body string) error {
 	}
 	_, err := x.Exec(`INSERT INTO search_index(doc_type,doc_id,product_enid,title,body) VALUES(?,?,?,?,?)`, docType, docID, productEnid, title, body)
 	return err
+}
+
+// 切换书房和本地学习数据使用同一事务。课程内容缓存共用，学习进度独立。
+// 未绑定的历史记录保留在原作用域，不猜测其归属，也不暴露给退出后的访客。
+func switchLearningAccount(tx *sql.Tx, uid string) error {
+	var old string
+	if err := tx.QueryRow(`SELECT scope FROM learning_account`).Scan(&old); err != nil {
+		return err
+	}
+	next := "guest"
+	if uid != "" {
+		next = "uid:" + uid
+	}
+	if next == old {
+		return nil
+	}
+
+	for _, q := range []string{
+		`DELETE FROM account_article_progress WHERE owner=?`,
+		`INSERT INTO account_article_progress SELECT ?,kind,enid,is_read,listen_position,last_studied_at FROM articles WHERE is_read<>0 OR listen_position<>0 OR last_studied_at<>0`,
+		`DELETE FROM account_product_progress WHERE owner=?`,
+		`INSERT INTO account_product_progress SELECT ?,enid,last_studied_at,progress FROM products WHERE last_studied_at<>0 OR progress<>0`,
+	} {
+		if _, err := tx.Exec(q, old); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE articles SET is_read=0,listen_position=0,last_studied_at=0 WHERE is_read<>0 OR listen_position<>0 OR last_studied_at<>0;
+		UPDATE products SET last_studied_at=0,progress=0 WHERE last_studied_at<>0 OR progress<>0`); err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`UPDATE articles AS a SET is_read=p.is_read,listen_position=p.listen_position,last_studied_at=p.last_studied_at
+		 FROM account_article_progress AS p WHERE p.owner=? AND a.kind=p.kind AND a.enid=p.enid`,
+		`UPDATE products AS p SET last_studied_at=s.last_studied_at,progress=s.progress
+		 FROM account_product_progress AS s WHERE s.owner=? AND p.enid=s.enid`,
+		`UPDATE learning_account SET scope=?`,
+	} {
+		if _, err := tx.Exec(q, next); err != nil {
+			return err
+		}
+	}
+	return nil
 }

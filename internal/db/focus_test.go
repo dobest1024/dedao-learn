@@ -108,3 +108,58 @@ func TestFindResumeLesson(t *testing.T) {
 		t.Fatalf("all read should yield nil, got %+v err=%v", r, err)
 	}
 }
+
+func TestLearningProgressFollowsAccount(t *testing.T) {
+	d := openTestDB(t)
+	switchTo := func(uid string) {
+		t.Helper()
+		if err := d.ActivateLibrary(uid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	switchTo("A")
+	if err := d.UpsertProduct(Product{Enid: "p", Category: "bauhinia", Kind: "course", Title: "课"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SyncCourseArticles("p", []ArticleRow{{Kind: "course", Enid: "l", Title: "第一讲"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SaveLessonProgress("course", "l", 111, 200, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordPulse("p", "l", "listen", 15); err != nil {
+		t.Fatal(err)
+	}
+	card := ReviewCard{SourceID: "same", Front: "question", Back: "A"}
+	if _, err := d.CreateReviewCard(card); err != nil {
+		t.Fatal(err)
+	}
+	switchTo("B")
+	if r, err := d.FindResumeLesson(); err != nil || r != nil {
+		t.Fatal(r, err)
+	}
+	if stats, err := d.Stats(); err != nil || stats.TotalSeconds != 0 {
+		t.Fatal(stats.TotalSeconds, err)
+	}
+	card.Back = "B"
+	if _, err := d.CreateReviewCard(card); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SaveLessonProgress("course", "l", 22, 200, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		uid      string
+		position float64
+	}{{"A", 111}, {"B", 22}, {"A", 111}} {
+		switchTo(c.uid)
+		r, err := d.FindResumeLesson()
+		if err != nil || r == nil || r.ListenPosition != c.position {
+			t.Fatal(c.uid, r, err)
+		}
+		due, err := d.ListDueReviewCards(3)
+		if err != nil || len(due.Cards) != 1 || due.Cards[0].Back != c.uid {
+			t.Fatal(c.uid, due, err)
+		}
+	}
+}

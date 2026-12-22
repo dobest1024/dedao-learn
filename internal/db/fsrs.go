@@ -293,10 +293,11 @@ func enqueueHighlightCardTx(tx execer, h Highlight, nowUnix int64) error {
 	if dueAt <= 0 {
 		dueAt = nowUnix
 	}
-	_, err := tx.Exec(`INSERT INTO review_cards(
+	_, err := tx.Exec(`INSERT INTO review_cards(owner,
 id,source_type,source_id,product_enid,product_title,lesson_kind,lesson_enid,lesson_title,author,block_index,audio_time,front,back,stability,difficulty,reps,lapses,state,due_at,last_review_at,created_at
-) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,5,0,0,0,?,0,?)
-ON CONFLICT(source_id) DO NOTHING`,
+)
+VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?,?,?,?,?,0,5,0,0,0,?,0,?)
+ON CONFLICT(owner,source_id) DO NOTHING`,
 		newReviewCardID(), "highlight", srcID,
 		h.ProductEnid, h.ProductTitle, nz(h.LessonKind, "course"), h.LessonEnid, h.LessonTitle, h.Author,
 		h.BlockIndex, h.AudioTime, front, back,
@@ -307,8 +308,13 @@ ON CONFLICT(source_id) DO NOTHING`,
 
 // SyncHighlightReviewCards 幂等将历史已有 highlights 中尚未入队的记录补录进 review_cards。
 func (d *DB) SyncHighlightReviewCards() (int, error) {
-	rows, err := d.sql.Query(`SELECT ` + highlightCols + ` FROM highlights h
-WHERE NOT EXISTS (SELECT 1 FROM review_cards r WHERE r.source_id = 'hl:' || h.id)`)
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT ` + highlightCols + ` FROM current_highlights h
+WHERE NOT EXISTS (SELECT 1 FROM current_review_cards r WHERE r.source_id = 'hl:' || h.id)`)
 	if err != nil {
 		return 0, err
 	}
@@ -328,11 +334,6 @@ WHERE NOT EXISTS (SELECT 1 FROM review_cards r WHERE r.source_id = 'hl:' || h.id
 	if len(missing) == 0 {
 		return 0, nil
 	}
-	tx, err := d.sql.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
 	nowUnix := d.now().Unix()
 	for _, h := range missing {
 		if err := enqueueHighlightCardTx(tx, h, nowUnix); err != nil {
@@ -379,10 +380,11 @@ func (d *DB) CreateReviewCard(c ReviewCard) (ReviewCard, error) {
 	if strings.TrimSpace(c.SourceID) != "" {
 		srcID = strings.TrimSpace(c.SourceID)
 	}
-	_, err := d.sql.Exec(`INSERT INTO review_cards(
+	_, err := d.sql.Exec(`INSERT INTO review_cards(owner,
 id,source_type,source_id,product_enid,product_title,lesson_kind,lesson_enid,lesson_title,author,block_index,audio_time,front,back,stability,difficulty,reps,lapses,state,due_at,last_review_at,created_at
-) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-ON CONFLICT(source_id) DO UPDATE SET
+)
+VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(owner,source_id) DO UPDATE SET
  front=excluded.front,
  back=excluded.back,
  product_title=CASE WHEN excluded.product_title<>'' THEN excluded.product_title ELSE review_cards.product_title END,
@@ -397,7 +399,7 @@ ON CONFLICT(source_id) DO UPDATE SET
 		return ReviewCard{}, err
 	}
 	if strings.TrimSpace(c.SourceID) != "" {
-		if existing, err := scanReviewCard(d.sql.QueryRow(`SELECT `+reviewCardCols+` FROM review_cards WHERE source_id=?`, strings.TrimSpace(c.SourceID))); err == nil {
+		if existing, err := scanReviewCard(d.sql.QueryRow(`SELECT `+reviewCardCols+` FROM current_review_cards WHERE source_id=?`, strings.TrimSpace(c.SourceID))); err == nil {
 			existing.IntervalPreviews = ComputeIntervalPreviews(existing, now)
 			return existing, nil
 		}
@@ -408,7 +410,7 @@ ON CONFLICT(source_id) DO UPDATE SET
 
 // GetReviewCard 获取单张复习卡。
 func (d *DB) GetReviewCard(id string) (ReviewCard, error) {
-	c, err := scanReviewCard(d.sql.QueryRow(`SELECT `+reviewCardCols+` FROM review_cards WHERE id=?`, id))
+	c, err := scanReviewCard(d.sql.QueryRow(`SELECT `+reviewCardCols+` FROM current_review_cards WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
 	}
@@ -432,11 +434,11 @@ func (d *DB) ListDueReviewCards(limit int) (ReviewDueResponse, error) {
 	startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
 
 	res := ReviewDueResponse{Cards: []ReviewCard{}}
-	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM review_cards`).Scan(&res.TotalCards)
-	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM review_cards WHERE due_at <= ?`, nowUnix).Scan(&res.DueCount)
-	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM review_cards WHERE last_review_at >= ?`, startOfDay).Scan(&res.ReviewedToday)
+	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM current_review_cards`).Scan(&res.TotalCards)
+	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM current_review_cards WHERE due_at <= ?`, nowUnix).Scan(&res.DueCount)
+	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM current_review_cards WHERE last_review_at >= ?`, startOfDay).Scan(&res.ReviewedToday)
 
-	rows, err := d.sql.Query(`SELECT `+reviewCardCols+` FROM review_cards WHERE due_at <= ? ORDER BY due_at ASC, created_at ASC LIMIT ?`, nowUnix, limit)
+	rows, err := d.sql.Query(`SELECT `+reviewCardCols+` FROM current_review_cards WHERE due_at <= ? ORDER BY due_at ASC, created_at ASC LIMIT ?`, nowUnix, limit)
 	if err != nil {
 		return res, err
 	}
@@ -460,9 +462,9 @@ func (d *DB) ListAllReviewCards(sourceType string, limit int) ([]ReviewCard, err
 	var rows *sql.Rows
 	var err error
 	if strings.TrimSpace(sourceType) != "" {
-		rows, err = d.sql.Query(`SELECT `+reviewCardCols+` FROM review_cards WHERE source_type=? ORDER BY created_at DESC LIMIT ?`, strings.TrimSpace(sourceType), limit)
+		rows, err = d.sql.Query(`SELECT `+reviewCardCols+` FROM current_review_cards WHERE source_type=? ORDER BY created_at DESC LIMIT ?`, strings.TrimSpace(sourceType), limit)
 	} else {
-		rows, err = d.sql.Query(`SELECT `+reviewCardCols+` FROM review_cards ORDER BY created_at DESC LIMIT ?`, limit)
+		rows, err = d.sql.Query(`SELECT `+reviewCardCols+` FROM current_review_cards ORDER BY created_at DESC LIMIT ?`, limit)
 	}
 	if err != nil {
 		return nil, err
@@ -492,7 +494,7 @@ func (d *DB) RateReviewCard(id string, rating int) (ReviewCard, error) {
 	nowUnix := now.Unix()
 	step := ScheduleFSRS(card, rating, now)
 
-	_, err = d.sql.Exec(`UPDATE review_cards SET stability=?, difficulty=?, reps=?, lapses=?, state=?, due_at=?, last_review_at=? WHERE id=?`,
+	_, err = d.sql.Exec(`UPDATE review_cards SET stability=?, difficulty=?, reps=?, lapses=?, state=?, due_at=?, last_review_at=? WHERE owner=(SELECT scope FROM learning_account) AND id=?`,
 		step.Stability, step.Difficulty, step.Reps, step.Lapses, step.State, step.DueAt, nowUnix, id)
 	if err != nil {
 		return ReviewCard{}, err

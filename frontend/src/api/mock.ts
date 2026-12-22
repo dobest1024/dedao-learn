@@ -4,6 +4,8 @@
  */
 import type {
   Account,
+  ActionItem,
+  ReviewCard,
   AiAgentInfo,
   AiImageArtifact,
   AiImageConfig,
@@ -659,7 +661,7 @@ function blocksFor(l: Lesson): Block[] {
 
 const COLORS: HighlightColor[] = ["amber", "celadon", "indigo", "crimson"];
 let hlSeq = 0;
-const highlights: Highlight[] = [];
+let highlights: Highlight[] = [];
 {
   const entries = [...lessonIndex.values()].slice(0, 40);
   entries.forEach(({ p, l }, i) => {
@@ -1213,8 +1215,31 @@ function buildMockSlides(title: string, sourceTitle: string, author?: string): C
   ];
 }
 
+// 演示环境也分开保存各账号的手动学习数据，便于验证切号。
+const mockLearning = new Map<string, {
+  highlights: Highlight[];
+  actions: ActionItem[];
+  reviewCards: ReviewCard[];
+  reviewedToday: number;
+}>();
+function switchMockLearning(uid: string) {
+  const active = loggedIn ? accounts.find((a) => a.active)?.uidHazy : "";
+  mockLearning.set(active || "", {
+    highlights, actions: mockState.actions, reviewCards: mockState.reviewCards,
+    reviewedToday: mockState.reviewedToday,
+  });
+  const data = mockLearning.get(uid);
+  highlights = data?.highlights ?? [];
+  mockState.actions = data?.actions ?? [];
+  mockState.reviewCards = data?.reviewCards ?? [];
+  mockState.reviewedToday = data?.reviewedToday ?? 0;
+}
+
 function me() {
-  return loggedIn ? { loggedIn: true, user } : { loggedIn: false };
+  const active = accounts.find((a) => a.active);
+  return loggedIn
+    ? { loggedIn: true, user: active ? { ...user, uidHazy: active.uidHazy, nickname: active.name } : user }
+    : { loggedIn: false };
 }
 
 function statsData(): Stats {
@@ -1301,12 +1326,15 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
       qrPolls++;
       return { status: "waiting" };
     case key === "POST /auth/cookie":
+      switchMockLearning(accounts.find((a) => a.active)?.uidHazy || "u_mock");
       loggedIn = true;
       return me();
     case key === "POST /auth/switch":
+      switchMockLearning(body.uidHazy);
       accounts = accounts.map((a) => ({ ...a, active: a.uidHazy === body?.uidHazy }));
       return me();
     case key === "POST /auth/logout":
+      switchMockLearning("");
       loggedIn = false;
       return me();
 

@@ -78,8 +78,8 @@ func (d *DB) CreateActionItem(a ActionItem) (ActionItem, error) {
 		a.LessonTitle = lt
 	}
 
-	_, err := d.sql.Exec(`INSERT INTO action_items(id,highlight_id,product_enid,product_title,lesson_kind,lesson_enid,lesson_title,text,status,due_date,created_at,completed_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := d.sql.Exec(`INSERT INTO action_items(owner,id,highlight_id,product_enid,product_title,lesson_kind,lesson_enid,lesson_title,text,status,due_date,created_at,completed_at)
+VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?,?,?,?)`,
 		a.ID, a.HighlightID, a.ProductEnid, a.ProductTitle, a.LessonKind, a.LessonEnid, a.LessonTitle, a.Text, a.Status, strings.TrimSpace(a.DueDate), a.CreatedAt, a.CompletedAt)
 	if err != nil {
 		return ActionItem{}, err
@@ -89,7 +89,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 
 // GetActionItem 查询单条行动项。
 func (d *DB) GetActionItem(id string) (ActionItem, error) {
-	a, err := scanActionItem(d.sql.QueryRow(`SELECT `+actionCols+` FROM action_items WHERE id=?`, id))
+	a, err := scanActionItem(d.sql.QueryRow(`SELECT `+actionCols+` FROM current_action_items WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, ErrNotFound
 	}
@@ -113,7 +113,7 @@ func (d *DB) ListActionItems(status, productEnid string) ([]ActionItem, error) {
 	if len(conds) > 0 {
 		where = " WHERE " + strings.Join(conds, " AND ")
 	}
-	rows, err := d.sql.Query(`SELECT `+actionCols+` FROM action_items`+where+` ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END, created_at DESC`, args...)
+	rows, err := d.sql.Query(`SELECT `+actionCols+` FROM current_action_items`+where+` ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END, created_at DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +157,7 @@ func (d *DB) UpdateActionItem(id string, p ActionItemPatch) (ActionItem, error) 
 		}
 		a.Status = st
 	}
-	_, err = d.sql.Exec(`UPDATE action_items SET text=?, status=?, due_date=?, completed_at=? WHERE id=?`,
+	_, err = d.sql.Exec(`UPDATE action_items SET text=?, status=?, due_date=?, completed_at=? WHERE owner=(SELECT scope FROM learning_account) AND id=?`,
 		a.Text, a.Status, a.DueDate, a.CompletedAt, id)
 	if err != nil {
 		return ActionItem{}, err
@@ -167,7 +167,7 @@ func (d *DB) UpdateActionItem(id string, p ActionItemPatch) (ActionItem, error) 
 
 // DeleteActionItem 删除行动项。
 func (d *DB) DeleteActionItem(id string) error {
-	res, err := d.sql.Exec(`DELETE FROM action_items WHERE id=?`, id)
+	res, err := d.sql.Exec(`DELETE FROM action_items WHERE owner=(SELECT scope FROM learning_account) AND id=?`, id)
 	if err != nil {
 		return err
 	}

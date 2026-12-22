@@ -181,8 +181,8 @@ func (d *DB) CreateHighlight(h Highlight) (Highlight, error) {
 		}
 	}
 
-	_, err = tx.Exec(`INSERT INTO highlights(id,product_enid,product_title,lesson_kind,lesson_enid,lesson_title,author,block_index,start_offset,end_offset,text,note,audio_time,color,is_quote,created_at,updated_at,metadata)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err = tx.Exec(`INSERT INTO highlights(owner,id,product_enid,product_title,lesson_kind,lesson_enid,lesson_title,author,block_index,start_offset,end_offset,text,note,audio_time,color,is_quote,created_at,updated_at,metadata)
+VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		h.ID, h.ProductEnid, h.ProductTitle, h.LessonKind, h.LessonEnid, h.LessonTitle, h.Author, h.BlockIndex, h.StartOffset, h.EndOffset, h.Text, h.Note, h.AudioTime, h.Color, b2i(h.IsQuote), h.CreatedAt, h.UpdatedAt, h.Metadata())
 	if err != nil {
 		return Highlight{}, err
@@ -201,7 +201,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 
 // GetHighlight 获取单条划线。
 func (d *DB) GetHighlight(id string) (Highlight, error) {
-	h, err := scanHighlight(d.sql.QueryRow(`SELECT `+highlightCols+` FROM highlights WHERE id=?`, id))
+	h, err := scanHighlight(d.sql.QueryRow(`SELECT `+highlightCols+` FROM current_highlights WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return h, ErrNotFound
 	}
@@ -215,7 +215,7 @@ func (d *DB) UpdateHighlight(id string, p HighlightPatch) (Highlight, error) {
 		return Highlight{}, err
 	}
 	defer tx.Rollback()
-	h, err := scanHighlight(tx.QueryRow(`SELECT `+highlightCols+` FROM highlights WHERE id=?`, id))
+	h, err := scanHighlight(tx.QueryRow(`SELECT `+highlightCols+` FROM current_highlights WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return h, ErrNotFound
 	}
@@ -241,14 +241,14 @@ func (d *DB) UpdateHighlight(id string, p HighlightPatch) (Highlight, error) {
 		return Highlight{}, err
 	}
 	h.UpdatedAt = d.now().Unix()
-	if _, err := tx.Exec(`UPDATE highlights SET note=?, color=?, is_quote=?, updated_at=?, block_index=?, start_offset=?,end_offset=?,metadata=? WHERE id=?`, h.Note, h.Color, b2i(h.IsQuote), h.UpdatedAt, h.BlockIndex, h.StartOffset, h.EndOffset, h.Metadata(), id); err != nil {
+	if _, err := tx.Exec(`UPDATE highlights SET note=?, color=?, is_quote=?, updated_at=?, block_index=?, start_offset=?,end_offset=?,metadata=? WHERE owner=(SELECT scope FROM learning_account) AND id=?`, h.Note, h.Color, b2i(h.IsQuote), h.UpdatedAt, h.BlockIndex, h.StartOffset, h.EndOffset, h.Metadata(), id); err != nil {
 		return Highlight{}, err
 	}
 	if err := indexDoc(tx, "highlight", h.ID, h.ProductEnid, h.LessonTitle, h.Text+"\n"+h.Note); err != nil {
 		return Highlight{}, err
 	}
 	front, back := buildHighlightCardFrontBack(h)
-	_, _ = tx.Exec(`UPDATE review_cards SET front=?, back=?,block_index=? WHERE source_id=?`, front, back, h.BlockIndex, "hl:"+h.ID)
+	_, _ = tx.Exec(`UPDATE review_cards SET front=?, back=?,block_index=? WHERE owner=(SELECT scope FROM learning_account) AND source_id=?`, front, back, h.BlockIndex, "hl:"+h.ID)
 	if err := tx.Commit(); err != nil {
 		return Highlight{}, err
 	}
@@ -262,7 +262,7 @@ func (d *DB) DeleteHighlight(id string) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`DELETE FROM highlights WHERE id=?`, id)
+	res, err := tx.Exec(`DELETE FROM highlights WHERE owner=(SELECT scope FROM learning_account) AND id=?`, id)
 	if err != nil {
 		return err
 	}
@@ -273,7 +273,7 @@ func (d *DB) DeleteHighlight(id string) error {
 	if _, err := tx.Exec(`DELETE FROM search_index WHERE doc_type='highlight' AND doc_id=?`, id); err != nil {
 		return err
 	}
-	_, _ = tx.Exec(`DELETE FROM review_cards WHERE source_id=?`, "hl:"+id)
+	_, _ = tx.Exec(`DELETE FROM review_cards WHERE owner=(SELECT scope FROM learning_account) AND source_id=?`, "hl:"+id)
 	return tx.Commit()
 }
 
@@ -303,7 +303,7 @@ func (d *DB) ListHighlights(f HighlightFilter) ([]Highlight, int, error) {
 		where = " WHERE " + strings.Join(conds, " AND ")
 	}
 	var total int
-	if err := d.sql.QueryRow(`SELECT COUNT(1) FROM highlights`+where, args...).Scan(&total); err != nil {
+	if err := d.sql.QueryRow(`SELECT COUNT(1) FROM current_highlights`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	limit := f.Limit
@@ -320,7 +320,7 @@ func (d *DB) ListHighlights(f HighlightFilter) ([]Highlight, int, error) {
 		orderBy = " ORDER BY block_index ASC, start_offset ASC, created_at ASC"
 	}
 	qargs := append(append([]any{}, args...), limit, offset)
-	rows, err := d.sql.Query(`SELECT `+highlightCols+` FROM highlights`+where+orderBy+` LIMIT ? OFFSET ?`, qargs...)
+	rows, err := d.sql.Query(`SELECT `+highlightCols+` FROM current_highlights`+where+orderBy+` LIMIT ? OFFSET ?`, qargs...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -340,9 +340,9 @@ func (d *DB) ListHighlights(f HighlightFilter) ([]Highlight, int, error) {
 func (d *DB) ExportHighlights(productEnid string) ([]Highlight, error) {
 	rows, err := func() (*sql.Rows, error) {
 		if productEnid != "" {
-			return d.sql.Query(`SELECT `+highlightCols+` FROM highlights WHERE product_enid=? ORDER BY lesson_enid, block_index, start_offset, created_at`, productEnid)
+			return d.sql.Query(`SELECT `+highlightCols+` FROM current_highlights WHERE product_enid=? ORDER BY lesson_enid, block_index, start_offset, created_at`, productEnid)
 		}
-		return d.sql.Query(`SELECT ` + highlightCols + ` FROM highlights ORDER BY product_enid, lesson_enid, block_index, start_offset, created_at`)
+		return d.sql.Query(`SELECT ` + highlightCols + ` FROM current_highlights ORDER BY product_enid, lesson_enid, block_index, start_offset, created_at`)
 	}()
 	if err != nil {
 		return nil, err

@@ -31,7 +31,7 @@ func (s *Server) registerSyncRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sync/config", s.handleGetSyncConfig)
 	mux.HandleFunc("PUT /api/sync/config", s.handlePutSyncConfig)
 	mux.HandleFunc("POST /api/sync/test", s.handleTestSync)
-	mux.HandleFunc("POST /api/sync/run", s.handleRunSync)
+	mux.HandleFunc("POST /api/sync/run", s.accountHandler(s.handleRunSync, false))
 	mux.HandleFunc("GET /api/sync/status", s.handleGetSyncStatus)
 }
 

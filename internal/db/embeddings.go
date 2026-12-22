@@ -74,7 +74,7 @@ func (d *DB) forEachEmbeddingSource(fn func(EmbeddingSource) bool) error {
 	}
 	queries := []q{
 		{"mental_model", `SELECT id, source_product_enid, name || char(10) || category || char(10) || summary || char(10) || boundaries || char(10) || pitfalls || char(10) || my_cases FROM mental_models`},
-		{"highlight", `SELECT id, product_enid, lesson_title || char(10) || text || char(10) || note FROM highlights`},
+		{"highlight", `SELECT id, product_enid, lesson_title || char(10) || text || char(10) || note FROM current_highlights`},
 		{"article", `SELECT kind || ':' || enid, product_enid, title || char(10) || substr(CASE WHEN TRIM(plain_text)<>'' THEN plain_text ELSE summary END, 1, 1600) FROM articles WHERE TRIM(plain_text)<>'' OR TRIM(summary)<>''`},
 		{"ebook_chapter", `SELECT enid || ':' || chapter_id, enid, chapter_title || char(10) || substr(plain_text, 1, 1600) FROM ebook_chapter_texts WHERE TRIM(plain_text)<>''`},
 	}

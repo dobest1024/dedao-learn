@@ -894,3 +894,49 @@ func TestLegacyNoteKeepsMetadataAndExplicitClearPropagates(t *testing.T) {
 		t.Fatalf("显式清空失败 %+v %v", got, err)
 	}
 }
+
+func TestSyncSeparatesLearningAccounts(t *testing.T) {
+	_, a, ea, _ := openTestDevice(t, time.Now())
+	_, b, eb, _ := openTestDevice(t, time.Now())
+	cfg := DefaultConfig()
+	cfg.Enabled, cfg.Mode, cfg.LocalFolderPath = true, ModeLocalFolder, t.TempDir()
+	run := func(d *db.DB, e *Engine, uid string, want int) {
+		t.Helper()
+		if err := d.ActivateLibrary(uid); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.SaveConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := e.Run(context.Background()); err != nil || r.Status != "ok" {
+			t.Fatal(err, r.Errors)
+		}
+		h, err := d.ExportHighlights("")
+		if err != nil || len(h) != want {
+			t.Fatal(uid, h, err)
+		}
+		actions, err := d.ListActionItems("all", "")
+		if err != nil || len(actions) != want {
+			t.Fatal(uid, actions, err)
+		}
+		cards, err := d.ListAllReviewCards("", -1)
+		if err != nil || len(cards) != want {
+			t.Fatal(uid, cards, err)
+		}
+	}
+	if err := a.ActivateLibrary("A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.CreateHighlight(db.Highlight{Text: "A", LessonEnid: "l"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.CreateActionItem(db.ActionItem{Text: "A"}); err != nil {
+		t.Fatal(err)
+	}
+	run(a, ea, "A", 1)
+	run(a, ea, "B", 0)
+	run(b, eb, "B", 0)
+	run(b, eb, "A", 1)
+	run(b, eb, "", 0)
+	run(a, ea, "A", 1)
+}

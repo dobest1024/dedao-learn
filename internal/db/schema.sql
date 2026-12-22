@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS elites (
 );
 
 CREATE TABLE IF NOT EXISTS highlights (
+    owner TEXT NOT NULL DEFAULT '',
     id TEXT PRIMARY KEY,
     product_enid TEXT NOT NULL DEFAULT '',
     product_title TEXT NOT NULL DEFAULT '',
@@ -86,6 +87,7 @@ CREATE INDEX IF NOT EXISTS idx_highlights_lesson ON highlights(lesson_kind, less
 CREATE INDEX IF NOT EXISTS idx_highlights_product ON highlights(product_enid, created_at);
 
 CREATE TABLE IF NOT EXISTS study_pulses (
+    owner TEXT NOT NULL DEFAULT '',
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     product_enid TEXT NOT NULL DEFAULT '',
     lesson_enid TEXT NOT NULL DEFAULT '',
@@ -166,9 +168,10 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
 );
 
 CREATE TABLE IF NOT EXISTS review_cards (
+    owner TEXT NOT NULL DEFAULT '',
     id TEXT PRIMARY KEY,
     source_type TEXT NOT NULL DEFAULT 'highlight',
-    source_id TEXT UNIQUE,
+    source_id TEXT,
     product_enid TEXT NOT NULL DEFAULT '',
     product_title TEXT NOT NULL DEFAULT '',
     lesson_kind TEXT NOT NULL DEFAULT 'course',
@@ -186,12 +189,14 @@ CREATE TABLE IF NOT EXISTS review_cards (
     state INTEGER NOT NULL DEFAULT 0,
     due_at INTEGER NOT NULL,
     last_review_at INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    UNIQUE(owner,source_id)
 );
 CREATE INDEX IF NOT EXISTS idx_review_cards_due ON review_cards(due_at, state);
 CREATE INDEX IF NOT EXISTS idx_review_cards_product ON review_cards(product_enid);
 
 CREATE TABLE IF NOT EXISTS action_items (
+    owner TEXT NOT NULL DEFAULT '',
     id TEXT PRIMARY KEY,
     highlight_id TEXT NOT NULL DEFAULT '',
     product_enid TEXT NOT NULL DEFAULT '',
@@ -331,4 +336,22 @@ CREATE TABLE IF NOT EXISTS walk_seen (
     uid TEXT NOT NULL,
     item TEXT NOT NULL,
     UNIQUE(uid,item)
+);
+
+
+-- 空作用域仅用于未启用账号的本地库和旧数据，访客独立于任何登录账号。
+CREATE TABLE IF NOT EXISTS learning_account (
+    id INTEGER PRIMARY KEY CHECK (id=1),
+    scope TEXT NOT NULL
+);
+INSERT OR IGNORE INTO learning_account VALUES(1,'');
+
+CREATE TABLE IF NOT EXISTS account_article_progress (
+    owner TEXT NOT NULL, kind TEXT NOT NULL, enid TEXT NOT NULL,
+    is_read INTEGER NOT NULL, listen_position REAL NOT NULL, last_studied_at INTEGER NOT NULL,
+    PRIMARY KEY(owner,kind,enid)
+);
+CREATE TABLE IF NOT EXISTS account_product_progress (
+    owner TEXT NOT NULL, enid TEXT NOT NULL, last_studied_at INTEGER NOT NULL, progress INTEGER NOT NULL,
+    PRIMARY KEY(owner,enid)
 );

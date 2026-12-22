@@ -385,14 +385,14 @@ func (d *DB) WalkFor(uid, filter string) (*WalkItem, error) {
 	var key, product, kind string
 	var id int64
 	err = tx.QueryRow(`WITH candidates AS (
- SELECT 'h:'||h.id AS k, h.rowid AS rid, 'highlight' AS kind,h.product_enid AS product,
+ SELECT 'h:'||h.id AS k, h.local_row AS rid, 'highlight' AS kind,h.product_enid AS product,
  COALESCE(r.last_review_at,0) AS reviewed
- FROM highlights h LEFT JOIN review_cards r ON r.source_id='hl:'||h.id
+ FROM current_highlights h LEFT JOIN current_review_cards r ON r.source_id='hl:'||h.id
  WHERE ?1 IN ('all','highlight') OR (?1='note' AND trim(h.note)<>'')
  UNION ALL
  SELECT 'e:'||e.kind||':'||e.enid||':'||e.idx,e.rowid,'elite',COALESCE(a.product_enid,''),0
  FROM elites e LEFT JOIN articles a ON a.kind=e.kind AND a.enid=e.enid
- WHERE ?1 IN ('all','elite')
+ WHERE ?1 IN ('all','elite') AND ((SELECT scope FROM learning_account)='' OR EXISTS (SELECT 1 FROM products WHERE enid=a.product_enid AND in_library=1))
 ), pool AS (
  SELECT c.*,coalesce(w.seq,0) AS seen FROM candidates c LEFT JOIN walk_seen w ON w.uid=?2 AND w.item=c.k
 ), choice AS (
@@ -408,7 +408,7 @@ ORDER BY seen,reviewed,random() LIMIT 1`, filter, uid).Scan(&key, &product, &kin
 	}
 	item := &WalkItem{Kind: kind}
 	if kind == "highlight" {
-		h, err := scanHighlight(tx.QueryRow(`SELECT `+highlightCols+` FROM highlights WHERE rowid=?`, id))
+		h, err := scanHighlight(tx.QueryRow(`SELECT `+highlightCols+` FROM current_highlights WHERE local_row=?`, id))
 		if err != nil {
 			return nil, err
 		}
@@ -481,7 +481,8 @@ func (d *DB) RecordPulse(productEnid, lessonEnid, modality string, seconds int) 
 	day := now.Format("2006-01-02")
 	hr := now.Hour()
 	ts := now.Unix()
-	if _, err := d.sql.Exec(`INSERT INTO study_pulses(product_enid,lesson_enid,modality,seconds,day_date,hour_of_day,created_at) VALUES(?,?,?,?,?,?,?)`,
+	if _, err := d.sql.Exec(`INSERT INTO study_pulses(owner,product_enid,lesson_enid,modality,seconds,day_date,hour_of_day,created_at)
+VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?)`,
 		productEnid, lessonEnid, modality, seconds, day, hr, ts); err != nil {
 		return err
 	}
@@ -497,7 +498,7 @@ func (d *DB) LastPulseTime(productEnid string) int64 {
 		return 0
 	}
 	var ts int64
-	_ = d.sql.QueryRow(`SELECT COALESCE(MAX(created_at), 0) FROM study_pulses WHERE product_enid=?`, productEnid).Scan(&ts)
+	_ = d.sql.QueryRow(`SELECT COALESCE(MAX(created_at), 0) FROM current_study_pulses WHERE product_enid=?`, productEnid).Scan(&ts)
 	return ts
 }
 
@@ -511,13 +512,13 @@ func (d *DB) Stats() (Stats, error) {
 		TopProducts: []TopProductStat{},
 	}
 
-	_ = d.sql.QueryRow(`SELECT COALESCE(SUM(seconds),0) FROM study_pulses`).Scan(&s.TotalSeconds)
+	_ = d.sql.QueryRow(`SELECT COALESCE(SUM(seconds),0) FROM current_study_pulses`).Scan(&s.TotalSeconds)
 	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM articles WHERE is_read=1`).Scan(&s.LessonsRead)
-	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM highlights`).Scan(&s.HighlightCount)
+	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM current_highlights`).Scan(&s.HighlightCount)
 
 	// 按天汇总
 	dayMap := map[string]int{}
-	if rows, err := d.sql.Query(`SELECT day_date, SUM(seconds) FROM study_pulses GROUP BY day_date`); err == nil {
+	if rows, err := d.sql.Query(`SELECT day_date, SUM(seconds) FROM current_study_pulses GROUP BY day_date`); err == nil {
 		for rows.Next() {
 			var dt string
 			var sec int
@@ -550,7 +551,7 @@ func (d *DB) Stats() (Stats, error) {
 	}
 
 	// 24 小时生物钟
-	if rows, err := d.sql.Query(`SELECT hour_of_day, SUM(seconds) FROM study_pulses GROUP BY hour_of_day`); err == nil {
+	if rows, err := d.sql.Query(`SELECT hour_of_day, SUM(seconds) FROM current_study_pulses GROUP BY hour_of_day`); err == nil {
 		for rows.Next() {
 			var hr, sec int
 			if err := rows.Scan(&hr, &sec); err == nil && hr >= 0 && hr < 24 {
@@ -561,7 +562,7 @@ func (d *DB) Stats() (Stats, error) {
 	}
 
 	// 模态分布
-	if rows, err := d.sql.Query(`SELECT modality, SUM(seconds) FROM study_pulses GROUP BY modality`); err == nil {
+	if rows, err := d.sql.Query(`SELECT modality, SUM(seconds) FROM current_study_pulses GROUP BY modality`); err == nil {
 		for rows.Next() {
 			var mod string
 			var sec int
@@ -590,13 +591,13 @@ func (d *DB) Stats() (Stats, error) {
     COALESCE(NULLIF(TRIM(p.alias_id), ''), ''),
     COALESCE((
         SELECT sp2.modality
-        FROM study_pulses sp2
+        FROM current_study_pulses sp2
         WHERE sp2.product_enid = sp.product_enid
         GROUP BY sp2.modality
         ORDER BY SUM(sp2.seconds) DESC, MAX(sp2.created_at) DESC
         LIMIT 1
     ), '')
-FROM study_pulses sp
+FROM current_study_pulses sp
 LEFT JOIN products p ON p.enid = sp.product_enid
 WHERE sp.product_enid <> ''
 GROUP BY sp.product_enid

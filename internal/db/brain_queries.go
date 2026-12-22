@@ -176,14 +176,14 @@ func (d *DB) CollectWeeklyMetrics() (WeeklyRawMetrics, error) {
 		RecommendedFinishUp: []WeeklyFinishUp{},
 	}
 
-	_ = d.sql.QueryRow(`SELECT COALESCE(SUM(seconds),0), COUNT(DISTINCT day_date) FROM study_pulses WHERE day_date >= ?`, sinceDate).
+	_ = d.sql.QueryRow(`SELECT COALESCE(SUM(seconds),0), COUNT(DISTINCT day_date) FROM current_study_pulses WHERE day_date >= ?`, sinceDate).
 		Scan(&m.TotalSeconds, &m.ActiveDays)
 
 	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM articles WHERE last_studied_at >= ?`, sinceUnix).Scan(&m.LessonsStudied)
-	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM highlights WHERE created_at >= ?`, sinceUnix).Scan(&m.HighlightsAdded)
-	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM highlights WHERE created_at >= ? AND TRIM(note) <> ''`, sinceUnix).Scan(&m.NotesAdded)
-	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM action_items WHERE status='done' AND completed_at >= ?`, sinceUnix).Scan(&m.ActionsCompleted)
-	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM action_items WHERE status='open'`).Scan(&m.ActionsOpen)
+	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM current_highlights WHERE created_at >= ?`, sinceUnix).Scan(&m.HighlightsAdded)
+	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM current_highlights WHERE created_at >= ? AND TRIM(note) <> ''`, sinceUnix).Scan(&m.NotesAdded)
+	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM current_action_items WHERE status='done' AND completed_at >= ?`, sinceUnix).Scan(&m.ActionsCompleted)
+	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM current_action_items WHERE status='open'`).Scan(&m.ActionsOpen)
 
 	if rows, err := d.sql.Query(`SELECT a.kind, a.enid, a.title, a.product_enid, COALESCE(p.title, '')
 FROM articles a LEFT JOIN products p ON p.enid = a.product_enid
@@ -198,7 +198,7 @@ ORDER BY a.last_studied_at DESC LIMIT 12`, sinceUnix); err == nil {
 		rows.Close()
 	}
 
-	if rows, err := d.sql.Query(`SELECT `+highlightCols+` FROM highlights WHERE created_at >= ? ORDER BY created_at DESC LIMIT 12`, sinceUnix); err == nil {
+	if rows, err := d.sql.Query(`SELECT `+highlightCols+` FROM current_highlights WHERE created_at >= ? ORDER BY created_at DESC LIMIT 12`, sinceUnix); err == nil {
 		for rows.Next() {
 			if h, err := scanHighlight(rows); err == nil {
 				m.RecentHighlights = append(m.RecentHighlights, h)

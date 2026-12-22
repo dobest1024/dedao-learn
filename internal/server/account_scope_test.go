@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -297,4 +298,55 @@ func TestBrainNotesV2AndHealTopProductStatV2(t *testing.T) {
 			t.Fatalf("ebook_note leaked after logout: %+v", h)
 		}
 	}
+}
+
+func TestLearningDataDoesNotCrossAccounts(t *testing.T) {
+	b := &accountBackend{autoRefreshMockBackend: newAutoRefreshMockBackend()}
+	s, err := New(Config{DataDir: t.TempDir(), Backend: b, DisableMCP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	call := func(method, path string, body any) string {
+		t.Helper()
+		rec, _ := doBrainJSON(t, s, method, path, body)
+		if rec.Code != 200 {
+			t.Fatal(path, rec.Code)
+		}
+		return rec.Body.String()
+	}
+	login := func(uid string) { call("POST", "/api/auth/switch", map[string]string{"uidHazy": uid}) }
+	login("u_auto_refresh")
+	h, err := s.db.CreateHighlight(db.Highlight{Text: "Account-A-Excerpt", LessonEnid: "l", LessonTitle: "A-Lesson", Note: "Account-A-Note"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.db.CreateActionItem(db.ActionItem{Text: "Account-A-Action"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		for _, path := range []string{"/api/today/briefings", "/api/today/focus", "/api/walk?filter=note", "/api/highlights", "/api/actions", "/api/review/due", "/api/search?q=Account-A"} {
+			if got := strings.Contains(call("GET", path, nil), "Account-A"); got != want {
+				t.Errorf("%s: got A data=%v, want %v", path, got, want)
+			}
+		}
+	}
+	check(true)
+	login("u_local")
+	check(false)
+	if rec, _ := doBrainJSON(t, s, "POST", "/api/actions?expectedUid=u_auto_refresh", map[string]string{"text": "stale"}); rec.Code != 409 {
+		t.Fatalf("stale account action: %d", rec.Code)
+	}
+	if _, err := s.db.UpdateHighlight(h.ID, db.HighlightPatch{}); !errors.Is(err, db.ErrNotFound) {
+		t.Fatal(err)
+	}
+	if err := s.db.DeleteActionItem(a.ID); !errors.Is(err, db.ErrNotFound) {
+		t.Fatal(err)
+	}
+	login("u_auto_refresh")
+	check(true)
+	call("POST", "/api/auth/logout", nil)
+	check(false)
 }

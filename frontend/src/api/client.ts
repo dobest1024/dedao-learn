@@ -1103,6 +1103,12 @@ function loadMock() {
   return mockModule;
 }
 
+// 切换与退出期间，延迟发出的学习请求必须由原账号处理。
+let learningUid: string | undefined;
+export function setLearningUid(uid: string) {
+  learningUid = uid;
+}
+
 async function request<T>(method: Method, path: string, body?: unknown): Promise<T> {
   if (isMock) {
     const m = await loadMock();
@@ -1112,6 +1118,10 @@ async function request<T>(method: Method, path: string, body?: unknown): Promise
       if (e instanceof ApiError) throw e;
       throw new ApiError("internal", (e as Error).message);
     }
+  }
+  if (learningUid !== undefined &&
+      /^\/api\/(?:highlights|actions|review|today|walk|study\/pulse|lesson\/[^/]+\/[^/]+\/progress|sync\/run)(?:[/?]|$)/.test(path)) {
+    path += (path.includes("?") ? "&" : "?") + "expectedUid=" + encodeURIComponent(learningUid);
   }
   await resolveBase();
   let res: Response;

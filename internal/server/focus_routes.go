@@ -22,7 +22,7 @@ type TodayFocus struct {
 
 func (s *Server) registerFocusRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/ai/feynman/followup", s.handleFeynmanFollowup)
-	mux.HandleFunc("GET /api/today/focus", s.handleTodayFocus)
+	mux.HandleFunc("GET /api/today/focus", s.accountHandler(s.handleTodayFocus, false))
 	mux.HandleFunc("GET /api/today/briefings", s.accountHandler(s.handleBriefing, false))
 	mux.HandleFunc("POST /api/today/briefings", s.accountHandler(s.handleBriefing, false))
 	mux.HandleFunc("POST /api/ai/discussion", s.handleDiscussion)

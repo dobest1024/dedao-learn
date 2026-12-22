@@ -425,3 +425,30 @@ func TestEntityCacheMigrationAndNonDestructiveSync(t *testing.T) {
 		t.Fatalf("expected full manuscript ContentCached=true via alias id, got %+v err=%v", fullByAlias.ToLesson(), err)
 	}
 }
+
+func TestLegacyReviewMigration(t *testing.T) {
+	dir := t.TempDir()
+	d, err := sql.Open("sqlite", filepath.Join(dir, "learn.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := strings.Index(schemaSQL, "CREATE TABLE IF NOT EXISTS review_cards (")
+	legacy := strings.SplitN(schemaSQL[start:], ");", 2)[0] + ");"
+	legacy = strings.Replace(legacy, "owner TEXT NOT NULL DEFAULT '',", "", 1)
+	legacy = strings.Replace(legacy, "UNIQUE(owner,source_id)", "UNIQUE(source_id)", 1)
+	if _, err = d.Exec(legacy + `INSERT INTO review_cards(id,source_id,front,due_at,created_at,reps) VALUES('orig','hl:old','原卡片',10,9,7)`); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	for i := 0; i < 2; i++ {
+		current, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := current.GetReviewCard("orig")
+		if err != nil || got.Reps != 7 || got.Front != "原卡片" || got.SourceID != "hl:old" {
+			t.Fatal(got, err)
+		}
+		current.Close()
+	}
+}

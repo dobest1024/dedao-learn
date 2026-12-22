@@ -80,13 +80,41 @@ func (d *DB) Now() time.Time { return d.now() }
 
 func (d *DB) migrate() error {
 	ctx := context.Background()
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// 旧复习表的 source_id 在全库唯一。按账号去重后，同一讲的重点可以各自复习。
+	var legacy int
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('review_cards'))
+		AND NOT EXISTS(SELECT 1 FROM pragma_table_info('review_cards') WHERE name='owner')`).Scan(&legacy)
+	if err != nil {
+		return err
+	}
+	if legacy != 0 {
+		if _, err = tx.Exec(`ALTER TABLE review_cards RENAME TO old_review_cards;
+			DROP INDEX IF EXISTS idx_review_cards_due;
+			DROP INDEX IF EXISTS idx_review_cards_product`); err != nil {
+			return err
+		}
+	}
 	for _, stmt := range splitSQL(schemaSQL) {
-		if _, err := d.sql.ExecContext(ctx, stmt); err != nil {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("%w: %s", err, firstLine(stmt))
+		}
+	}
+	if legacy != 0 {
+		if _, err = tx.Exec(`INSERT INTO review_cards SELECT '', * FROM old_review_cards;
+			DROP TABLE old_review_cards`); err != nil {
+			return err
 		}
 	}
 	// 增量幂等列迁移（兼容旧版 learn.db）
 	for _, alter := range []string{
+		`ALTER TABLE highlights ADD COLUMN owner TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE action_items ADD COLUMN owner TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE study_pulses ADD COLUMN owner TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE highlights ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'`,
 		`ALTER TABLE products ADD COLUMN in_library INTEGER NOT NULL DEFAULT 1`,
 		`ALTER TABLE products ADD COLUMN course_synced_at INTEGER NOT NULL DEFAULT 0`,
@@ -99,18 +127,23 @@ func (d *DB) migrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_articles_alias ON articles(audio_alias_id)`,
 		`CREATE TABLE IF NOT EXISTS entity_cache (namespace TEXT NOT NULL, cache_key TEXT NOT NULL, payload TEXT NOT NULL, auth_state INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY (namespace, cache_key))`,
 		`CREATE INDEX IF NOT EXISTS idx_entity_cache_ns ON entity_cache(namespace, updated_at)`,
-		`CREATE TABLE IF NOT EXISTS review_cards (id TEXT PRIMARY KEY, source_type TEXT NOT NULL DEFAULT 'highlight', source_id TEXT UNIQUE, product_enid TEXT NOT NULL DEFAULT '', product_title TEXT NOT NULL DEFAULT '', lesson_kind TEXT NOT NULL DEFAULT 'course', lesson_enid TEXT NOT NULL DEFAULT '', lesson_title TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '', block_index INTEGER NOT NULL DEFAULT 0, audio_time REAL NOT NULL DEFAULT -1, front TEXT NOT NULL DEFAULT '', back TEXT NOT NULL DEFAULT '', stability REAL NOT NULL DEFAULT 0, difficulty REAL NOT NULL DEFAULT 5, reps INTEGER NOT NULL DEFAULT 0, lapses INTEGER NOT NULL DEFAULT 0, state INTEGER NOT NULL DEFAULT 0, due_at INTEGER NOT NULL, last_review_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`,
-		`CREATE INDEX IF NOT EXISTS idx_review_cards_due ON review_cards(due_at, state)`,
-		`CREATE INDEX IF NOT EXISTS idx_review_cards_product ON review_cards(product_enid)`,
-		`CREATE TABLE IF NOT EXISTS action_items (id TEXT PRIMARY KEY, highlight_id TEXT NOT NULL DEFAULT '', product_enid TEXT NOT NULL DEFAULT '', product_title TEXT NOT NULL DEFAULT '', lesson_kind TEXT NOT NULL DEFAULT 'course', lesson_enid TEXT NOT NULL DEFAULT '', lesson_title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', due_date TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, completed_at INTEGER NOT NULL DEFAULT 0)`,
-		`CREATE INDEX IF NOT EXISTS idx_action_items_status ON action_items(status, created_at DESC)`,
-		`CREATE INDEX IF NOT EXISTS idx_action_items_product ON action_items(product_enid, created_at DESC)`,
 	} {
-		if _, err := d.sql.ExecContext(ctx, alter); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+		if _, err := tx.ExecContext(ctx, alter); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 			return fmt.Errorf("%w: %s", err, alter)
 		}
 	}
-	return nil
+	for _, table := range []string{"highlights", "review_cards", "action_items", "study_pulses"} {
+		if _, err = tx.Exec(`CREATE VIEW IF NOT EXISTS current_` + table + ` AS SELECT rowid AS local_row,* FROM ` + table + ` WHERE owner=(SELECT scope FROM learning_account)`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (d *DB) LearningScope() (string, error) {
+	var scope string
+	err := d.sql.QueryRow(`SELECT scope FROM learning_account`).Scan(&scope)
+	return scope, err
 }
 
 func splitSQL(s string) []string {

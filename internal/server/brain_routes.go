@@ -36,14 +36,14 @@ func (s *Server) registerBrainRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/mcp/token/rotate", s.handleMCPTokenRotate)
 
 	// 模块 5：FSRS 间隔复习、行动清单、费曼检验、大课导航图、每周认知复盘
-	mux.HandleFunc("GET /api/review/due", s.handleReviewDue)
-	mux.HandleFunc("POST /api/review/{id}/rate", s.handleReviewRate)
-	mux.HandleFunc("POST /api/review/cards", s.handleCreateReviewCard)
+	mux.HandleFunc("GET /api/review/due", s.accountHandler(s.handleReviewDue, false))
+	mux.HandleFunc("POST /api/review/{id}/rate", s.accountHandler(s.handleReviewRate, false))
+	mux.HandleFunc("POST /api/review/cards", s.accountHandler(s.handleCreateReviewCard, false))
 
-	mux.HandleFunc("GET /api/actions", s.handleListActions)
-	mux.HandleFunc("POST /api/actions", s.handleCreateAction)
-	mux.HandleFunc("PATCH /api/actions/{id}", s.handlePatchAction)
-	mux.HandleFunc("DELETE /api/actions/{id}", s.handleDeleteAction)
+	mux.HandleFunc("GET /api/actions", s.accountHandler(s.handleListActions, false))
+	mux.HandleFunc("POST /api/actions", s.accountHandler(s.handleCreateAction, false))
+	mux.HandleFunc("PATCH /api/actions/{id}", s.accountHandler(s.handlePatchAction, false))
+	mux.HandleFunc("DELETE /api/actions/{id}", s.accountHandler(s.handleDeleteAction, false))
 
 	mux.HandleFunc("POST /api/ai/feynman/quiz", s.handleFeynmanQuiz)
 	mux.HandleFunc("POST /api/ai/feynman/grade", s.handleFeynmanGrade)
