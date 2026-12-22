@@ -12,8 +12,6 @@ import (
 
 	"dedao-learn/internal/ai"
 	"dedao-learn/internal/sysutil"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 func sanitizeStudyPDFFilename(title string) string {
@@ -54,10 +52,7 @@ func (a *App) CancelRead() {
 }
 
 func (a *App) ReadClip(text string) (string, error) {
-	base := a.ctx
-	if base == nil {
-		base = context.Background()
-	}
+	base := a.getCtx()
 	ctx, cancel := context.WithCancel(base)
 	a.readMu.Lock()
 	prev := a.readCancel
@@ -86,15 +81,18 @@ func (a *App) SaveStudyPDF(title, encoded string) (bool, error) {
 	if err != nil || !bytes.HasPrefix(data, []byte("%PDF-")) {
 		return false, errors.New("PDF 内容无效")
 	}
-	ctx := a.ctx
-	if ctx == nil {
-		ctx = context.Background()
+	wailsApp := a.getApp()
+	if wailsApp == nil {
+		return false, errors.New("桌面窗口未就绪")
 	}
-	path, err := runtime.SaveFileDialog(ctx, runtime.SaveDialogOptions{
-		Title:           "导出学习资料",
-		DefaultFilename: sanitizeStudyPDFFilename(title),
-		Filters:         []runtime.FileFilter{{DisplayName: "A4 PDF", Pattern: "*.pdf"}},
-	})
+	dlg := wailsApp.Dialog.SaveFile().
+		SetMessage("导出学习资料").
+		SetFilename(sanitizeStudyPDFFilename(title)).
+		AddFilter("A4 PDF", "*.pdf")
+	if win := a.getWindow(); win != nil {
+		dlg.AttachToWindow(win)
+	}
+	path, err := dlg.PromptForSingleSelection()
 	if err != nil || path == "" {
 		return false, err
 	}

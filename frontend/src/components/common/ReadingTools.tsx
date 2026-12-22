@@ -4,6 +4,11 @@ import { useAppStore } from "../../stores/app";
 import { usePlayerStore } from "../../stores/player";
 import { saveStudyPdf } from "./studyPdf";
 import {
+  cancelDesktopRead,
+  hasDesktopReadClip,
+  readDesktopClip,
+} from "../../utils/desktopBridge";
+import {
   FileDown,
   Volume2,
   Pause,
@@ -64,10 +69,7 @@ let audio: HTMLAudioElement | undefined;
 let browserVoice: SpeechSynthesisUtterance | undefined;
 
 function cancelNativeRead() {
-  try {
-    const res = window.go?.main?.App?.CancelRead?.();
-    if (res && typeof res.catch === "function") void res.catch(() => {});
-  } catch {}
+  cancelDesktopRead();
 }
 
 function halt() {
@@ -87,7 +89,7 @@ function halt() {
 }
 
 // 桌面端只预合成下一段，避免句间等待；停止、切换账号时释放缓存。
-let buffered: { key: string; clip: Promise<string> } | undefined;
+let buffered: { key: string; clip: Promise<string | null> } | undefined;
 function stop() {
   buffered = undefined;
   halt();
@@ -170,11 +172,10 @@ async function play(index: number) {
       .toast("朗读失败，请检查系统中文语音和播放权限", "error");
   };
   try {
-    const read = window.go?.main?.App?.ReadClip;
-    if (read) {
+    if (hasDesktopReadClip()) {
       const base64 = await (buffered?.key === key + ":" + index
         ? buffered.clip
-        : read(lines[index]));
+        : readDesktopClip(lines[index]));
       if (!base64) throw Error("语音为空");
       if (id !== serial) return;
       const clip = new Audio("data:audio/wav;base64," + base64);
@@ -186,7 +187,7 @@ async function play(index: number) {
       if (id === serial && lines[index + 1]) {
         const entry = {
           key: key + ":" + (index + 1),
-          clip: read(lines[index + 1]),
+          clip: readDesktopClip(lines[index + 1]),
         };
         buffered = entry;
         void entry.clip.catch(() => {

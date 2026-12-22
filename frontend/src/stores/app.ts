@@ -21,6 +21,7 @@ import {
   type User,
 } from "../api/client";
 import { applyTheme, DEFAULT_COLOR_MODE, DEFAULT_THEME_ID, SIP_LAYOUT } from "../theme/tokens";
+import { isWailsRuntime } from "../utils/desktopBridge";
 
 export type RouteView =
   | "catalog"
@@ -257,11 +258,7 @@ function persistLocalAppearance(theme: ThemeId, colorMode: ColorMode) {
 }
 
 export function detectWailsHost(): boolean {
-  if (typeof window === "undefined") return false;
-  if (window.go?.main?.App) return true;
-  if (/wails/i.test(window.location.origin)) return true;
-  if (new URLSearchParams(window.location.search).get("wails") === "1") return true;
-  return false;
+  return isWailsRuntime();
 }
 
 export interface AppState {

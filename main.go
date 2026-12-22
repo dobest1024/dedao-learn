@@ -2,49 +2,59 @@ package main
 
 import (
 	"log"
+	"net/http"
+	"strings"
 
-	"github.com/wailsapp/wails/v2"
-	"github.com/wailsapp/wails/v2/pkg/options"
-	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
-	"github.com/wailsapp/wails/v2/pkg/options/mac"
-	"github.com/wailsapp/wails/v2/pkg/options/windows"
+	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"dedao-learn/frontend"
 )
 
 func main() {
 	app := NewApp()
+	apiHandler := app.Handler()
 
-	err := wails.Run(&options.App{
+	wailsApp := application.New(application.Options{
+		Name:        "DedaoSip",
+		Description: "细品得到个人课程深度学习与知识内化工作台",
+		Services: []application.Service{
+			application.NewService(app),
+		},
+		Assets: application.AssetOptions{
+			Handler: application.AssetFileServerFS(frontend.DistFS()),
+			Middleware: func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if strings.HasPrefix(r.URL.Path, "/api/") {
+						apiHandler.ServeHTTP(w, r)
+						return
+					}
+					next.ServeHTTP(w, r)
+				})
+			},
+		},
+		Mac: application.MacOptions{
+			ApplicationShouldTerminateAfterLastWindowClosed: true,
+		},
+		Windows: application.WindowsOptions{},
+	})
+
+	win := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            "细品得到",
 		Width:            1360,
 		Height:           860,
 		MinWidth:         1080,
 		MinHeight:        700,
-		BackgroundColour: &options.RGBA{R: 250, G: 249, B: 245, A: 255},
-		AssetServer: &assetserver.Options{
-			Assets:  frontend.DistFS(),
-			Handler: app.Handler(),
+		BackgroundColour: application.NewRGB(250, 249, 245),
+		Mac: application.MacWindow{
+			TitleBar: application.MacTitleBarHiddenInset,
 		},
-		OnStartup:  app.startup,
-		OnShutdown: app.shutdown,
-		Bind: []interface{}{
-			app,
-		},
-		Mac: &mac.Options{
-			TitleBar: mac.TitleBarHiddenInset(),
-			About: &mac.AboutInfo{
-				Title:   "细品得到 (DedaoSip)",
-				Message: "把买过的得到课程真正学进去、划下来、再遇见。",
-			},
-		},
-		Windows: &windows.Options{
-			WebviewIsTransparent: false,
-			WindowIsTranslucent:  false,
-			Theme:                windows.Light,
+		Windows: application.WindowsWindow{
+			Theme: application.Light,
 		},
 	})
-	if err != nil {
+	app.SetApplication(wailsApp, win)
+
+	if err := wailsApp.Run(); err != nil {
 		log.Fatalf("运行 Wails 应用失败: %v", err)
 	}
 }

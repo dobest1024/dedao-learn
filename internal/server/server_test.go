@@ -405,8 +405,8 @@ func TestHostOriginSSRFAndRevealSecurity(t *testing.T) {
 		}
 	}
 
-	// 3. Wails Origin 与 OPTIONS 预检应放行并附带 CORS 头
-	for _, okOrigin := range []string{"wails://wails", "http://wails.localhost"} {
+	// 3. Wails v3/v2 Origin（macOS/Linux wails://localhost、Windows http://wails.localhost、Android https://wails.localhost）与 OPTIONS 预检应放行并附带 CORS 头
+	for _, okOrigin := range []string{"wails://localhost", "wails://wails", "http://wails.localhost", "https://wails.localhost"} {
 		req, _ := http.NewRequest(http.MethodOptions, ts.URL+"/api/app/info", nil)
 		req.Header.Set("Origin", okOrigin)
 		r, err := http.DefaultClient.Do(req)

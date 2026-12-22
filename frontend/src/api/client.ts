@@ -1,9 +1,10 @@
 /**
  * 细品得到 · 前端 API 客户端（CONTRACT §4/§5）。
- * 所有请求经 request() 单点出入：浏览器模式 base=''，Wails 模式取 window.go.main.App.APIBase()。
+ * 所有请求经 request() 单点出入：浏览器模式 base=''，Wails 模式经 desktopBridge 获取内嵌服务地址。
  * `?mock=1` 时由 ./mock.ts 在前端内存里应答（便于离线开发与演示）。
  */
 
+import { getDesktopApiBase } from "../utils/desktopBridge";
 import type {
   AiImageArtifact,
   AiImageConfig,
@@ -1085,16 +1086,13 @@ if (isMock && typeof window !== "undefined") window.sessionStorage?.setItem("ded
 let apiBase = "";
 let basePromise: Promise<string> | null = null;
 
-/** 解析 API base：Wails 下由 Go 绑定提供随机端口地址，浏览器模式为空串（同源）。 */
+/** 解析 API base：Wails 下由 desktopBridge（Wails v3 Call / 测试 mock）提供随机端口地址，浏览器模式为空串（同源）。 */
 export function resolveBase(): Promise<string> {
   if (basePromise) return basePromise;
   basePromise = (async () => {
     try {
-      const fn = window.go?.main?.App?.APIBase;
-      if (fn) {
-        const v = await fn();
-        apiBase = (v || "").replace(/\/$/, "");
-      }
+      const v = await getDesktopApiBase();
+      apiBase = (v || "").replace(/\/$/, "");
     } catch {
       apiBase = "";
     }

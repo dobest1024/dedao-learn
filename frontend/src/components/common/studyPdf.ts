@@ -1,4 +1,8 @@
 // 使用系统字体绘制中文，生成离线可打印的 A4 页面。不解析来自笔记的 HTML。
+import {
+  hasDesktopSaveStudyPdf,
+  saveDesktopStudyPdf,
+} from "../../utils/desktopBridge";
 
 const NO_LINE_START = new Set(
   Array.from("，。！？、；：）》】”’」』〉〕〗〙〛.,!?;:)]}%‰…—"),
@@ -230,8 +234,13 @@ export async function saveStudyPdf(title: string, text: string) {
     canvas.height = 0;
   }
 
-  const save = window.go?.main?.App?.SaveStudyPDF;
-  if (save) return save(cleanTitle, await pdf.saveAsBase64());
+  if (hasDesktopSaveStudyPdf()) {
+    const saved = await saveDesktopStudyPdf(
+      cleanTitle,
+      await pdf.saveAsBase64(),
+    );
+    if (saved !== null) return saved;
+  }
   const url = URL.createObjectURL(
     new Blob([new Uint8Array(await pdf.save())], { type: "application/pdf" }),
   );

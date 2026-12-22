@@ -1,4 +1,5 @@
 /** 跨平台（macOS / Windows / Linux）检测与文案适配工具 */
+import { isWailsRuntime } from "./desktopBridge";
 
 interface NavigatorLike {
   platform?: string;
@@ -24,11 +25,7 @@ export function isWindowsPlatform(nav?: NavigatorLike): boolean {
 }
 
 export function detectWailsHost(): boolean {
-  if (typeof window === "undefined") return false;
-  if ((window as unknown as { go?: { main?: { App?: unknown } } }).go?.main?.App) return true;
-  if (/wails/i.test(window.location.origin)) return true;
-  if (new URLSearchParams(window.location.search).get("wails") === "1") return true;
-  return false;
+  return isWailsRuntime();
 }
 
 /** 仅 macOS Wails 桌面端需要为左上角红绿灯留出 84px 安全边距；Windows 窗口控制键在右上角 */

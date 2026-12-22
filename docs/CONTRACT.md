@@ -13,13 +13,13 @@
 
 ## 1. 技术栈与目录所有权
 
-Go 1.27 · module `dedao-learn` · Wails v2.12.0 · SQLite 用 `modernc.org/sqlite`（纯 Go，FTS5 trigram）· HTTP 用标准库 `net/http`（Go 1.22 路由模式）· 得到 HTTP 客户端用 `resty/v2`。
+Go 1.27 · module `dedao-learn` · Wails v3.0.0 · SQLite 用 `modernc.org/sqlite`（纯 Go，FTS5 trigram）· HTTP 用标准库 `net/http`（Go 1.22 路由模式）· 得到 HTTP 客户端用 `resty/v2`。
 前端：React 19 + TypeScript + Vite + `zustand` + `hls.js`，纯 CSS 变量（不用 Tailwind / UI 框架）。图标用 `lucide-react`。
 
 | 路径 | 所有者 |
 | --- | --- |
 | `internal/dedao/**`、`internal/config/**` | **dedao** |
-| `internal/db/**`、`internal/server/**`、`internal/ai/**`、`internal/cache/**`、`cmd/server/**`、`main.go`、`app.go`、`wails.json`、`frontend/embed.go`、`go.mod/go.sum` | **core** |
+| `internal/db/**`、`internal/server/**`、`internal/ai/**`、`internal/cache/**`、`cmd/server/**`、`main.go`、`app.go`、`reading.go`、`Makefile`、`build/darwin/Info.plist`、`frontend/embed.go`、`go.mod/go.sum` | **core** |
 | `frontend/**`（除 embed.go）中的：`package.json`、`vite.config.ts`、`index.html`、`src/main.tsx`、`src/App.tsx`、`src/api/**`、`src/stores/**`、`src/theme/**`、`src/styles/**`、`src/components/layout/**`、`src/components/auth/**`、`src/components/library/**`、`src/components/hub/**`（漫步/知识本/统计/搜索）、`src/components/settings/**`、`src/components/common/**` | **shell** |
 | `src/components/reader/**`、`src/components/player/**`、`src/components/companion/**`、`src/components/poster/**`、`src/components/ebook/**` | **reader** |
 
@@ -92,7 +92,7 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 ## 4. HTTP API（core 实现，前端调用）
 
 统一 JSON 包：成功 `{"ok":true,"data":...}`，失败 `{"ok":false,"error":{"code":"unauthorized|forbidden|rate_limited|captcha|not_found|bad_request|upstream|internal","message":"中文提示"}}`。
-所有字段 camelCase。时间戳为 Unix 秒。安全：只监听 127.0.0.1；校验 Host 为 127.0.0.1/localhost；带 Origin 的请求只允许同源与 `wails://wails`、`http://wails.localhost`。
+所有字段 camelCase。时间戳为 Unix 秒。安全：只监听 127.0.0.1；校验 Host 为 127.0.0.1/localhost；带 Origin 的请求只允许同源与 Wails 宿主（`wails://localhost`、`http://wails.localhost`、`https://wails.localhost` 及兼容 `wails://wails`）。
 
 **应用与认证**
 - `GET /api/app/info` → `{version, dataDir, loggedIn, ffmpeg:bool, aiConfigured:bool}`
@@ -308,7 +308,7 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 
 - 后端独立 web 模式：`go run ./cmd/server -addr 127.0.0.1:<port>`（内嵌 `frontend/dist`，`-dev` 时不嵌入只提供 API）。
 - 端口分配：core 自测 `5281`，shell/reader 前端开发 vite 用 `5173/5174`（vite 代理 `/api` → `127.0.0.1:5280`），集成验证 `5280`，verifier 用 `5290+`。
-- 桌面构建使用 `make desktop`，交叉构建 Windows 使用 `make desktop PLATFORM=windows/amd64`。macOS 最低版本为 13，需安装 Xcode 命令行工具。Wails 模式下 `main.go` 同时在 127.0.0.1 随机端口启动同一个 HTTP 服务，前端通过 `window.go.main.App.APIBase()`（Wails 绑定）拿到 base；浏览器模式 base 为 ''。
+- 桌面构建使用 `make desktop`，交叉构建 Windows 使用 `make desktop PLATFORM=windows/amd64`（纯 Go 无 CGO）。macOS 最低版本为 13，需安装 Xcode 命令行工具。Wails v3 模式下 `main.go` 将 `App` 注册为 Service 并在 127.0.0.1 随机端口启动同一个 HTTP 服务（同时经 AssetServer Middleware 转发 `/api/`），前端通过 `frontend/src/utils/desktopBridge.ts` 按需动态加载 `@wailsio/runtime` 调用 `Call.ByName("main.App.<Method>", ...)`（并保留 `window.go.main.App` 兼容单测 mock）；浏览器模式 base 为 ''。
 
 ## 7. 提交规范
 

@@ -31,7 +31,7 @@ func isAllowedOrigin(origin, reqHost string, devMode bool) bool {
 	if origin == "" {
 		return true
 	}
-	if origin == "wails://wails" {
+	if origin == "wails://wails" || origin == "wails://localhost" {
 		return true
 	}
 	if origin == "http://"+reqHost {
