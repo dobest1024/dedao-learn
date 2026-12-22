@@ -1,3 +1,4 @@
+import { useLearningSession, type ChatTurn } from "../../stores/learningSession";
 import {
   ArrowUpRight,
   BookmarkPlus,
@@ -97,19 +98,6 @@ export interface CompanionPanelProps {
   onClose?: () => void;
 }
 
-interface ChatTurn {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  questionForReply?: string;
-  selection?: string;
-  modelLabel?: string;
-  streaming?: boolean;
-  sources?: ChatSourceRef[];
-  imageArtifact?: AiImageArtifact;
-  videoArtifact?: AiVideoJob;
-}
-
 const QUICK_PROMPTS = [
   "提炼核心论点与逻辑链",
   "找出最反常识的 3 个洞察",
@@ -127,11 +115,6 @@ const QUICK_PROMPT_EXPANSIONS: Record<string, string> = {
   画一张逻辑流程图:
     "请为当前内容画一张清晰的逻辑流程图，严格使用 ```mermaid 围栏代码块输出。",
 };
-
-// 会话级内存缓存（切换标签或章节不丢失已生成的导读与多轮对话）
-const guideCache = new Map<string, string>();
-const chatCache = new Map<string, ChatTurn[]>();
-const threadIdCache = new Map<string, string>();
 
 function threadMessagesToTurns(thread: AiThread): ChatTurn[] {
   const msgs = Array.isArray(thread.messages) ? thread.messages : [];
@@ -493,8 +476,18 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   activeThreadIdRef.current = activeThreadId;
   const userTouchedThreadRef = useRef(false);
   const historyPopoverWrapRef = useRef<HTMLDivElement | null>(null);
-  const [quotedSelection, setQuotedSelection] = useState<string>("");
-  const [question, setQuestion] = useState("");
+  const { drafts, guideCache, chatCache, threadIdCache } = useLearningSession();
+  const draftKey = JSON.stringify([contextKey, activeThreadId]);
+  const [, refreshDraft] = useState(0);
+  const { question = "", selection: quotedSelection = "" } = drafts.get(draftKey) ?? {};
+  const changeDraft = (patch: Partial<{ question: string; selection: string }>) => {
+    const draft = { question: "", selection: "", ...drafts.get(draftKey), ...patch };
+    if (draft.question || draft.selection) drafts.set(draftKey, draft);
+    else drafts.delete(draftKey);
+    refreshDraft(n => n + 1);
+  };
+  const setQuestion = (value: string) => changeDraft({ question: value });
+  const setQuotedSelection = (value: string) => changeDraft({ selection: value });
   const scopedSlashPrompts = useMemo(() => {
     const scope = targetKind === "ebook" ? "ebook" : targetKind === "odob" ? "odob" : "course";
     const raw = question.startsWith("/") ? question.slice(1).trim().toLowerCase() : "";
@@ -544,6 +537,8 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   });
   const [videoOptsHydrated, setVideoOptsHydrated] = useState(false);
   const [runningVideoJob, setRunningVideoJob] = useState<AiVideoJob | null>(null);
+  const [mediaError, setMediaError] = useState(false);
+  const [mediaRetry, setMediaRetry] = useState(0);
   const [mediaHistory, setMediaHistory] = useState<ChatTurn[]>([]);
   const [showMedia, setShowMedia] = useState(false);
   const conversationEpoch = useRef(0);
@@ -588,7 +583,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     setGuideError(null);
     setGuideSavedNote(false);
     setHistoryOpen(false);
-    userTouchedThreadRef.current = false;
+    userTouchedThreadRef.current = drafts.has(JSON.stringify([contextKey, null]));
     setGuideText(contextKey ? guideCache.get(contextKey) || "" : "");
 
     const cachedTurns = contextKey ? chatCache.get(contextKey) : undefined;
@@ -625,6 +620,8 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
       alive = false;
       guideAbortRef.current?.abort();
       guideAbortRef.current = null;
+      mediaEpoch.current++;
+      stopVideoPoll();
       leaveConversation();
     };
   }, [contextKey, threadKind, isEbook, stopVideoPoll]);
@@ -710,12 +707,12 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   // 接收来自正文或电子书选文的「问 AI」草稿
   useEffect(() => {
     if (!aiSelectionDraft) return;
-    setQuotedSelection(aiSelectionDraft.selection);
-    if (aiSelectionDraft.question) {
-      setQuestion(aiSelectionDraft.question);
-    }
+    userTouchedThreadRef.current = true;
+    const key = JSON.stringify([contextKey, activeThreadIdRef.current]);
+    drafts.set(key, { question: aiSelectionDraft.question || drafts.get(key)?.question || "", selection: aiSelectionDraft.selection });
+    refreshDraft(n => n + 1);
     clearAiSelectionDraft();
-    window.setTimeout(() => chatInputRef.current?.focus(), 40);
+    if (!document.querySelector('[aria-modal="true"]')) chatInputRef.current?.focus();
   }, [aiSelectionDraft, clearAiSelectionDraft]);
 
   // 接收来自电子书选文的「记笔记」草稿
@@ -881,6 +878,12 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
             if (contextKeyRef.current !== meta.key) return;
             setThreads((prev) => [created, ...prev.filter((x) => x.id !== created.id)]);
             if (chatAbortRef.current !== meta.request) return;
+            const unsavedKey = JSON.stringify([meta.key, null]);
+            const pending = drafts.get(unsavedKey);
+            if (pending) {
+              drafts.set(JSON.stringify([meta.key, created.id]), pending);
+              drafts.delete(unsavedKey);
+            }
             threadIdCache.set(meta.key, created.id);
             setActiveThreadId(created.id);
             activeThreadIdRef.current = created.id;
@@ -895,6 +898,8 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
 
   // 开启新对话（清空当前消息并解除旧线程绑定）
   const handleStartNewThread = useCallback(() => {
+    drafts.delete(JSON.stringify([contextKey, null]));
+    refreshDraft(n => n + 1);
     leaveConversation();
     userTouchedThreadRef.current = true;
     setChatBusy(false);
@@ -946,6 +951,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
         toast("删除会话失败", "error");
         return;
       }
+      drafts.delete(JSON.stringify([contextKey, threadId]));
       setThreads((prev) => prev.filter((x) => x.id !== threadId));
       if (activeThreadIdRef.current === threadId) {
         leaveConversation();
@@ -1076,6 +1082,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
       });
     } catch (e) {
       if (chatAbortRef.current !== ctrl) return;
+      if (!overrideQuestion && !drafts.has(draftKey)) changeDraft({ question: q, selection: sel || "" });
       const aborted = (e as Error).name === "AbortError";
       setTurns((cur) => {
         const fin = cur.map((t) =>
@@ -1441,15 +1448,19 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   useEffect(() => {
     if (!contextKey) return;
     let alive = true;
+    setMediaError(false);
+    const mediaFailed = () => { if (alive) setMediaError(true); };
     void api.aiImageList?.(contextKey).then(({ images }) => {
       if (!alive) return;
+      if (!Array.isArray(images) || images.some(item => !item?.id)) return mediaFailed();
       setMediaHistory(prev => [...prev, ...images.filter(img => !prev.some(t => t.imageArtifact?.id === img.id)).map((img): ChatTurn => ({
         id: "img-" + img.id, role: "assistant", content: img.title || "视觉图解",
         imageArtifact: { ...img, url: apiUrl(img.url) },
       }))]);
-    }).catch(() => {});
+    }).catch(mediaFailed);
     void api.aiVideoList?.(contextKey).then(({ videos }) => {
       if (!alive) return;
+      if (!Array.isArray(videos) || videos.some(item => !item?.id)) return mediaFailed();
       setMediaHistory(prev => [...prev, ...videos.filter(v => v.status === "done" && !prev.some(t => t.videoArtifact?.id === v.id)).map((v): ChatTurn => ({
         id: "vid-" + v.id, role: "assistant", content: v.title, videoArtifact: normalizeVideoJobUrls(v),
       }))]);
@@ -1458,9 +1469,9 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
         setRunningVideoJob(normalizeVideoJobUrls(pending));
         watchVideo(pending.id, contextKey);
       }
-    }).catch(() => {});
-    return () => { alive = false; mediaEpoch.current++; stopVideoPoll(); };
-  }, [contextKey, stopVideoPoll]);
+    }).catch(mediaFailed);
+    return () => { alive = false; };
+  }, [contextKey, mediaRetry]);
 
   const handleReuseVideo = async (req: VideoReuseReq) => {
     const epoch = mediaEpoch.current;
@@ -1781,6 +1792,11 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
               </div>
             ) : null}
 
+            {mediaError && (
+              <button type="button" className="dd-chat-thread-btn" onClick={() => setMediaRetry(n => n + 1)}>
+                媒体历史加载失败，点击重试
+              </button>
+            )}
             {mediaHistory.length > 0 && (
               <div style={{ maxHeight: "45%", overflowY: "auto", padding: "4px 12px" }}>
                 <button type="button" className="dd-chat-thread-btn" data-testid="ai-media-history"
@@ -2148,7 +2164,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                   rows={2}
                   placeholder={`围绕《${itemTitle}》提问（Enter 发送，Shift+Enter 换行）…`}
                   value={question}
-                  onChange={(e) => setQuestion(e.target.value)}
+                  onChange={(e) => { userTouchedThreadRef.current = true; setQuestion(e.target.value); }}
                   onKeyDown={(e) => {
                     if (
                       e.key === "Enter" &&

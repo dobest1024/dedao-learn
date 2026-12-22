@@ -1,3 +1,4 @@
+import { useLearningSession } from "../../stores/learningSession";
 import {
   ArrowLeft,
   Brain,
@@ -57,6 +58,8 @@ export interface LessonViewProps {
   enid?: string;
   /** 该讲所属课程有可用的课程目录中栏（无论当前是否收起） */
   hasOutlinePane?: boolean;
+  outlineHidden?: boolean;
+  onToggleOutline?: () => void;
   /** 所属课程是否在已购书房（用于顶栏返回目标判定） */
   courseInLibrary?: boolean | null;
   /** 所属课程分类（bauhinia | odob | ebook） */
@@ -156,9 +159,11 @@ export function LessonView(props: LessonViewProps) {
   const loggedIn = useAppStore((s) => s.loggedIn);
   const activeCourseEnid = useAppStore((s) => s.activeCourseEnid);
   const activeCourseKind = useAppStore((s) => s.activeCourseKind);
-  const outlineCollapsed = useAppStore((s) => s.outlineCollapsed);
+  const savedCollapsed = useAppStore((s) => s.outlineCollapsed);
+  const outlineCollapsed = props.outlineHidden ?? savedCollapsed;
   const toggleOutline = useAppStore((s) => s.toggleOutline);
   const navigate = useAppStore((s) => s.navigate);
+  const focused = useAppStore(s => s.focused);
   const goBack = useAppStore((s) => s.goBack);
   const setLoginModalOpen = useAppStore((s) => s.setLoginModalOpen);
   const settings = useAppStore((s) => s.settings);
@@ -270,7 +275,7 @@ export function LessonView(props: LessonViewProps) {
         readMarkedRef.current = Boolean(d.lesson.isRead);
         setDownloadState(d.lesson.audioCached ? "cached" : "idle");
         if (!hasExisting) {
-          scrollRef.current?.scrollTo({ top: 0 });
+          scrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
         }
         lastReadActivityRef.current = Date.now();
         if (refresh) {
@@ -356,6 +361,29 @@ export function LessonView(props: LessonViewProps) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [lightbox]);
+
+  const { positions } = useLearningSession();
+  const positionKey = kind + ":" + enid;
+  // 仅离开当前讲时记录段落锚点，不在每次滚动时遍历正文。
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    if (!root || loading || !detail || loadedKeyRef.current !== positionKey) return;
+    const saved = positions.get(positionKey);
+    if (saved && route.blockIndex == null && !route.highlightId) {
+      const anchor = saved.block && root.querySelector<HTMLElement>('[data-block="' + saved.block + '"]');
+      const top = anchor
+        ? root.scrollTop + anchor.getBoundingClientRect().top - root.getBoundingClientRect().top - (saved.offset ?? 0)
+        : saved.top;
+      root.scrollTo({ top, behavior: "instant" });
+    }
+    return () => {
+      const top = root.scrollTop;
+      const edge = root.getBoundingClientRect().top;
+      const block = top > 0 ? Array.from(root.querySelectorAll<HTMLElement>("[data-block]"))
+        .find(node => node.getBoundingClientRect().bottom > edge) : undefined;
+      positions.set(positionKey, { top, block: block?.dataset.block, offset: block && block.getBoundingClientRect().top - edge });
+    };
+  }, [loading, positionKey, positions, Boolean(detail)]);
 
   // 路由跳入定位（如从漫步/搜索/知识本带 blockIndex 跳回原讲）
   const flashAndScrollBlock = useCallback((blockIdx: number) => {
@@ -996,7 +1024,8 @@ export function LessonView(props: LessonViewProps) {
       }}
     >
       {/* 48px 统一顶栏 */}
-      <header className="sip-topbar dd-lesson-topbar wails-drag">
+      <header className="sip-topbar dd-lesson-topbar wails-drag" style={focused ? {paddingLeft: 88} : undefined}>
+        <button className="sip-btn sip-btn--ghost sip-btn--icon wails-no-drag" title={focused ? "退出专注 (Esc)" : "专注阅读 (F)"} aria-pressed={focused} onClick={() => useAppStore.getState().toggleFocus()}>{focused ? "↙" : "⛶"}</button>
         <nav className="dd-breadcrumb wails-no-drag" aria-label="课程面包屑">
           {route.fromWalk ? (
             <button
@@ -1115,7 +1144,7 @@ export function LessonView(props: LessonViewProps) {
               className={`sip-btn sip-btn--ghost sip-btn--icon ${outlineCollapsed ? "" : "is-active"}`}
               title={outlineCollapsed ? "展开课程目录" : "收起课程目录"}
               aria-label={outlineCollapsed ? "展开课程目录" : "收起课程目录"}
-              onClick={toggleOutline}
+              onClick={props.onToggleOutline ?? toggleOutline}
             >
               {outlineCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
             </button>

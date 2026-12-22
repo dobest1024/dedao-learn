@@ -1,3 +1,4 @@
+import { useLearningSession } from "../../stores/learningSession";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   BookOpen,
@@ -49,11 +50,16 @@ export function LibraryView({ category }: { category: Category }) {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
 
-  const [query, setQuery] = useState("");
+  const { library } = useLearningSession();
+  const saved = library.get(category);
+  const listRef = React.useRef<HTMLDivElement>(null);
+  const anchor = React.useRef(saved?.anchor);
+  const scroll = React.useRef(saved?.scroll ?? 0);
+  const [query, setQuery] = useState(saved?.query ?? "");
   const [viewMode, setViewMode] = useState<ViewMode>(readSavedViewMode);
-  const [groupBy, setGroupBy] = useState<GroupByMode>("none");
-  const [selectedGroup, setSelectedGroup] = useState<string>("__all__");
-  const [statusFilter, setStatusFilter] = useState<"all" | "updating" | "finished">("all");
+  const [groupBy, setGroupBy] = useState<GroupByMode>(saved?.groupBy ?? "none");
+  const [selectedGroup, setSelectedGroup] = useState<string>(saved?.selectedGroup ?? "__all__");
+  const [statusFilter, setStatusFilter] = useState<"all" | "updating" | "finished">(saved?.status ?? "all");
 
   // 自定义分组编辑弹窗
   const [editingGroupProduct, setEditingGroupProduct] = useState<Product | null>(null);
@@ -81,10 +87,24 @@ export function LibraryView({ category }: { category: Category }) {
   );
 
   useEffect(() => {
-    setSelectedGroup("__all__");
-    setStatusFilter("all");
     void load(false);
   }, [category, load, libraryVersion]);
+
+  React.useLayoutEffect(() => {
+    const list = listRef.current;
+    if (loading || !list) return;
+    list.scrollTop = scroll.current;
+    if (anchor.current) {
+      const card = Array.from(list.querySelectorAll<HTMLElement>("[data-product]"))
+        .find(el => el.dataset.product === anchor.current);
+      card?.scrollIntoView({ block: "nearest" });
+      anchor.current = undefined;
+    }
+  }, [loading]);
+
+  React.useLayoutEffect(() => () => {
+    library.set(category, { query, groupBy, selectedGroup, status: statusFilter, scroll: scroll.current, anchor: anchor.current });
+  }, [library, category, query, groupBy, selectedGroup, statusFilter]);
 
   const changeViewMode = (m: ViewMode) => {
     setViewMode(m);
@@ -130,6 +150,13 @@ export function LibraryView({ category }: { category: Category }) {
       custom: [...custom].sort(),
     };
   }, [items]);
+
+  useEffect(() => {
+    if (loading || !items.length || selectedGroup === "__all__") return;
+    const valid = items.some(p => selectedGroup === "__pinned__" ? p.pinned :
+      selectedGroup === "custom:" + p.customGroup || selectedGroup === "remote:" + p.remoteGroup);
+    if (!valid) setSelectedGroup("__all__");
+  }, [loading, items, selectedGroup]);
 
   // 过滤 + 置顶优先排序
   const filtered = useMemo(() => {
@@ -183,6 +210,7 @@ export function LibraryView({ category }: { category: Category }) {
   }, [filtered, groupBy]);
 
   const openProduct = (p: Product) => {
+    anchor.current = p.enid;
     navigate(
       buildContentRoute({
         enid: p.enid,
@@ -196,7 +224,7 @@ export function LibraryView({ category }: { category: Category }) {
   return (
     <div style={{ flex: 1, minWidth: 0, height: "100%", display: "flex", flexDirection: "column", background: "var(--paper)" }}>
       {/* 48px 顶栏 */}
-      <header className="sip-topbar wails-drag">
+      <header className="sip-topbar wails-drag" style={{ whiteSpace: "nowrap", flexWrap: "wrap", height: "auto", minHeight: 48, gap: 6, paddingBlock: 6 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           {(["bauhinia", "odob", "ebook"] as Category[]).map((cat) => {
             const active = category === cat;
@@ -238,7 +266,7 @@ export function LibraryView({ category }: { category: Category }) {
               onChange={(e) => setQuery(e.target.value)}
               placeholder={`搜索${CATEGORY_META[category].label}…`}
               className="sip-input"
-              style={{ height: 28, width: 196, paddingLeft: 28, paddingRight: query ? 24 : 10 }}
+              style={{ height: 28, width: "clamp(124px, calc(100vw - 950px), 196px)", paddingLeft: 28, paddingRight: query ? 24 : 10 }}
             />
             {query && (
               <button
@@ -254,7 +282,8 @@ export function LibraryView({ category }: { category: Category }) {
 
           {/* 分组聚合切换 */}
           <Popover
-            align="end"
+            focusFirst
+      align="end"
             width={200}
             trigger={
               <Button variant="secondary" size="md" active={groupBy !== "none"} icon={<FolderTree size={13.5} />}>
@@ -444,7 +473,8 @@ export function LibraryView({ category }: { category: Category }) {
       )}
 
       {/* 内容列表区 */}
-      <div style={{ flex: 1, overflowY: "auto", padding: "20px 24px 36px" }}>
+      <div ref={listRef} onScroll={e => { scroll.current = e.currentTarget.scrollTop; }}
+        style={{ flex: 1, overflowY: "auto", padding: "20px 24px 36px" }}>
         {loading ? (
           <div style={{ padding: "60px 0", display: "flex", justifyContent: "center" }}>
             <Spinner label={`正在加载${CATEGORY_META[category].label}…`} />
@@ -585,9 +615,9 @@ export function LibraryView({ category }: { category: Category }) {
             placeholder="例如：本月精读 / 经济学专题 / 睡前听书"
             className="sip-input"
             style={{ width: "100%", height: 34 }}
-            autoFocus
+            data-initial-focus
             onKeyDown={(e) => {
-              if (e.key === "Enter") void handleSaveCustomGroup();
+              if (!e.nativeEvent.isComposing && e.key === "Enter") void handleSaveCustomGroup();
             }}
           />
           {allGroups.custom.length > 0 && (
@@ -664,6 +694,7 @@ function ProductActionMenu({
 }) {
   return (
     <Popover
+      focusFirst
       align="end"
       width={168}
       trigger={
@@ -742,7 +773,7 @@ function ProductGridCard({
     return (
       <div
         data-testid={`product-card-${product.enid}`}
-        onClick={onOpen}
+        data-product={product.enid} onClick={onOpen}
         style={{
           cursor: "pointer",
           display: "flex",
@@ -786,7 +817,10 @@ function ProductGridCard({
               }}
             >
               {product.pinned ? "📌 " : ""}
-              {product.title}
+              <button type="button" onClick={e => { e.stopPropagation(); onOpen(); }}
+                style={{ font: "inherit", color: "inherit", maxWidth: "100%", textAlign: "left", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", verticalAlign: "top" }}>
+                {product.title}
+              </button>
             </div>
             <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>{product.author}</div>
           </div>
@@ -799,7 +833,7 @@ function ProductGridCard({
   return (
     <div
       data-testid={`product-card-${product.enid}`}
-      onClick={onOpen}
+      data-product={product.enid} onClick={onOpen}
       style={{
         cursor: "pointer",
         display: "flex",
@@ -852,7 +886,10 @@ function ProductGridCard({
                 overflow: "hidden",
               }}
             >
-              {product.title}
+              <button type="button" onClick={e => { e.stopPropagation(); onOpen(); }}
+                style={{ font: "inherit", color: "inherit", maxWidth: "100%", textAlign: "left", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", verticalAlign: "top" }}>
+                {product.title}
+              </button>
             </div>
             <ProductActionMenu product={product} onTogglePin={onTogglePin} onEditGroup={onEditGroup} />
           </div>
@@ -913,7 +950,7 @@ function ProductListRow({
   return (
     <div
       data-testid={`product-row-${product.enid}`}
-      onClick={onOpen}
+      data-product={product.enid} onClick={onOpen}
       style={{
         cursor: "pointer",
         display: "flex",
@@ -953,7 +990,10 @@ function ProductListRow({
                 whiteSpace: "nowrap",
               }}
             >
-              {product.title}
+              <button type="button" onClick={e => { e.stopPropagation(); onOpen(); }}
+                style={{ font: "inherit", color: "inherit", maxWidth: "100%", textAlign: "left", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", verticalAlign: "top" }}>
+                {product.title}
+              </button>
             </span>
           </div>
           <div

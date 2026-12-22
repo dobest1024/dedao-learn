@@ -1118,7 +1118,7 @@ let mockImageConfig: AiImageConfig = {
     { id: "siliconflow", name: "硅基流动", hasKey: false, ready: false },
   ],
 };
-const mockImages: AiImageArtifact[] = [];
+const mockImages: (AiImageArtifact & { targetKey: string })[] = [];
 
 let mockVideoConfig: AiVideoConfig = {
   modelProvider: "follow_chat",
@@ -1925,11 +1925,11 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
         height: 450,
         createdAt: now(),
       };
-      mockImages.unshift(art);
+      mockImages.unshift({ ...art, targetKey: body?.targetKey || '' });
       return art;
     }
     case seg[0] === "ai" && seg[1] === "image" && seg[2] === "list" && method === "GET":
-      return { list: [...mockImages] };
+      return { images: mockImages.filter(img => img.targetKey === (q.get("targetKey") || "")) };
 
     case seg[0] === "ai" && seg[1] === "video" && seg[2] === "config" && method === "GET":
       return { ...mockVideoConfig };
@@ -1984,7 +1984,7 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
       return { ...entry.job };
     }
     case seg[0] === "ai" && seg[1] === "video" && seg[2] === "list" && method === "GET":
-      return { list: Array.from(mockVideoJobs.values()).map((x) => x.job) };
+      return { videos: Array.from(mockVideoJobs.values(), x => x.job).filter(job => !q.get("targetKey") || job.targetKey === q.get("targetKey")) };
     case seg[0] === "ai" && seg[1] === "video" && seg[2] === "jobs" && seg[3] && method === "DELETE":
       mockVideoJobs.delete(seg[3]);
       return { deleted: true };
@@ -2743,9 +2743,8 @@ function mockLearnHandle(method: string, seg: string[], q: URLSearchParams, body
       return mockBatch;
     }
     if (method === "DELETE") {
-      const status = { ...mockBatch, status: "idle" };
       mockBatch = { status: "idle", currentEnid: "", doneProducts: 0, totalProducts: 0, cachedLessons: 0, totalLessons: 0, items: [] };
-      return { stopped: true, status };
+      return { stopped: true, status: mockBatch };
     }
     return mockBatch;
   }

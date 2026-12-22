@@ -473,3 +473,10 @@
   justify-content: flex-end;
   gap: 6px;
 }
+
+/* 播放控件跟随实际阅读栏宽度，目录和伴读都可独立拖动。 */
+.dd-player-card { container-type: inline-size; }
+@container (max-width: 458px) {
+  .dd-player-main { flex-wrap: wrap; }
+  .dd-player-controls { width: 100%; justify-content: space-between; flex-wrap: wrap; }
+}

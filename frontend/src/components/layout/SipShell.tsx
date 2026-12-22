@@ -20,6 +20,8 @@ import { HomeView } from "../library/HomeView";
 import { LibraryView } from "../library/LibraryView";
 import { AiMemoryDialog } from "../settings/AiMemoryDialog";
 import { SettingsView } from "../settings/SettingsView";
+import { LearningSession, createLearningSession } from "../../stores/learningSession";
+import { useReadingOutline } from "../common/useReadingOutline";
 import { Sidebar } from "./Sidebar";
 
 // 通过 Vite eager glob 动态接入模块导出（精确匹配组件文件并显式排除 *.test.tsx / *.spec.tsx，防止测试代码与 vitest 打入生产包）
@@ -54,6 +56,8 @@ const LessonViewComp = pickExport<{
   kind: LessonKind;
   enid: string;
   hasOutlinePane?: boolean;
+  outlineHidden?: boolean;
+  onToggleOutline?: () => void;
   courseInLibrary?: boolean | null;
   courseCategory?: Category | null;
 }>(
@@ -83,7 +87,9 @@ function PlaceholderStage({ title, desc }: { title: string; desc: string }) {
  * - 底部全局持久 MiniPlayer + 全局浮层（⌘K CommandModal、PosterModal）
  */
 export function SipShell() {
+  const [session] = useState(createLearningSession);
   const route = useAppStore((s) => s.route);
+  const focused = useAppStore(s => s.focused);
   const loggedIn = useAppStore((s) => s.loggedIn);
   const activeCourseEnid = useAppStore((s) => s.activeCourseEnid);
   const activeCourseKind = useAppStore((s) => s.activeCourseKind);
@@ -112,6 +118,24 @@ export function SipShell() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
+      const s = useAppStore.getState();
+      const input = (e.target as HTMLElement)?.closest?.("input,textarea,select,[contenteditable=true]");
+      const overlay = document.querySelector('[aria-modal="true"],[role="dialog"],.dd-lightbox,.sip-popover');
+      if (!input && !overlay && !e.defaultPrevented && !e.isComposing) {
+        if ((mod && ["[","]"].includes(e.key)) || (e.altKey && ["ArrowLeft","ArrowRight"].includes(e.key))) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (e.key === "[" || e.key === "ArrowLeft") { if (s.past.length) s.goBack(); }
+          else s.goForward();
+          return;
+        }
+        if (!mod && !e.altKey && ["lesson","ebookReader"].includes(s.route.view) &&
+            (e.key.toLowerCase() === "f" || (s.focused && e.key === "Escape"))) {
+          e.preventDefault();
+          s.toggleFocus();
+          return;
+        }
+      }
       if (!mod) {
         if (!e.altKey && e.key === "?") {
           const target = e.target as HTMLElement | null;
@@ -170,7 +194,8 @@ export function SipShell() {
     (route.view === "course" || route.view === "lesson") &&
     Boolean(outlineCourseEnid) &&
     !isSingleOdobLesson;
-  const middleCollapsed = showMiddleColumn && route.view === "lesson" && outlineCollapsed;
+  const outline = useReadingOutline(middleWidth, route.enid || "", showMiddleColumn && route.view === "lesson");
+  const middleCollapsed = focused || (outline.overlay ? !outline.open : route.view === "lesson" && outlineCollapsed);
 
   // 活动与作品中心「跳回原讲 / 原书」统一跳转
   const handleActivityJump = (target: ActivityJumpTarget) => {
@@ -250,6 +275,7 @@ export function SipShell() {
   };
 
   return (
+    <LearningSession.Provider value={session}>
     <div
       data-testid="sip-shell"
       style={{
@@ -263,19 +289,25 @@ export function SipShell() {
       }}
     >
       {/* 上半主工作区：左栏 + 可选中栏 + 右主区 + 可选伴读栏 */}
-      <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "row", overflow: "hidden" }}>
-        <Sidebar />
+      <div style={{ position: "relative", flex: 1, minHeight: 0, display: "flex", flexDirection: "row", overflow: "hidden" }}>
+        {!focused && <Sidebar />}
 
         {showMiddleColumn && outlineCourseEnid && (
           <>
+            {!focused && outline.overlay && outline.open && (
+              <button type="button" aria-label="关闭目录遮罩" onClick={() => outline.setOpen(false)}
+                style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,.18)", zIndex: 30 }} />
+            )}
             <CourseOutlinePane
+              overlay={outline.overlay}
+              onSelected={() => outline.setOpen(false)}
               courseEnid={outlineCourseEnid}
               activeLessonEnid={route.view === "lesson" ? route.enid : undefined}
               width={middleWidth}
               collapsed={middleCollapsed}
               onLoaded={setCourseDetail}
             />
-            {middleCollapsed ? null : (
+            {middleCollapsed || outline.overlay ? null : (
             <Splitter
               testId="splitter-middle"
               value={middleWidth}
@@ -302,7 +334,7 @@ export function SipShell() {
 
           {route.view === "library" &&
             (loggedIn ? (
-              <LibraryView category={route.category || "bauhinia"} />
+              <LibraryView key={route.category} category={route.category || "bauhinia"} />
             ) : (
               <LoginView
                 inShell
@@ -328,6 +360,8 @@ export function SipShell() {
                     kind={route.kind || "course"}
                     enid={route.enid || ""}
                     hasOutlinePane={showMiddleColumn}
+                    outlineHidden={middleCollapsed}
+                    onToggleOutline={outline.overlay ? () => outline.setOpen(!outline.open) : undefined}
                     courseInLibrary={matchingCourseDetail ? Boolean(matchingCourseDetail.product.inLibrary) : null}
                     courseCategory={matchingCourseDetail?.product.category ?? null}
                   />
@@ -335,7 +369,7 @@ export function SipShell() {
                   <PlaceholderStage title="文稿阅读器加载中" desc="正在接入 LessonView 组件…" />
                 )}
               </div>
-              {companionOpen &&
+              {!focused && companionOpen &&
                 (CompanionPanelComp ? (
                   <CompanionPanelComp />
                 ) : (
@@ -466,5 +500,6 @@ export function SipShell() {
         />
       </Dialog>
     </div>
+    </LearningSession.Provider>
   );
 }

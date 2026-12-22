@@ -1,3 +1,4 @@
+import { useModalFocus } from "../common/useModalFocus";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -80,6 +81,14 @@ export function CommandModal() {
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  const runResult = (item: ActionEntry, index: number) => {
+    if (query.trim() && !query.trim().startsWith(">")) {
+      useAppStore.setState({ searchVisit: { query, index } });
+    }
+    item.run();
+    useAppStore.setState({ searchVisit: undefined });
+  };
+
   const close = () => {
     setOpen(false);
     setQuery("");
@@ -88,13 +97,13 @@ export function CommandModal() {
     setActiveIdx(0);
   };
 
+  const modalRef = useModalFocus(open, close);
   useEffect(() => {
     if (open) {
-      setQuery("");
+      setQuery(useAppStore.getState().searchVisit?.query ?? "");
       setResults(null);
       setCatalogHits([]);
       setActiveIdx(0);
-      requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [open]);
 
@@ -120,7 +129,9 @@ export function CommandModal() {
         if (!cancelled) {
           setResults(localRes);
           setCatalogHits(catRes.list || []);
-          setActiveIdx(0);
+          const restored = useAppStore.getState().searchVisit;
+          setActiveIdx(restored?.query.trim() === rawTrimmed ? restored.index : 0);
+          useAppStore.setState({ searchVisit: undefined });
         }
       } finally {
         if (!cancelled) setSearching(false);
@@ -244,7 +255,7 @@ export function CommandModal() {
         icon: <Shuffle size={14} />,
         run: () => {
           close();
-          navigate({ view: "walk" });
+          navigate({ view: "walk", tab: "random" });
         },
       },
       {
@@ -568,6 +579,9 @@ export function CommandModal() {
 
   return createPortal(
     <div
+      ref={modalRef}
+      tabIndex={-1}
+      aria-label="搜索与命令"
       role="dialog"
       aria-modal="true"
       data-testid="command-modal"
@@ -616,6 +630,7 @@ export function CommandModal() {
         >
           <Search size={16} style={{ color: "var(--muted)", flexShrink: 0 }} />
           <input
+            data-initial-focus
             ref={inputRef}
             type="text"
             data-testid="command-input"
@@ -625,10 +640,8 @@ export function CommandModal() {
               setActiveIdx(0);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                close();
-              } else if (e.key === "ArrowDown") {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "ArrowDown") {
                 e.preventDefault();
                 if (entries.length) setActiveIdx((i) => (i + 1) % entries.length);
               } else if (e.key === "ArrowUp") {
@@ -636,7 +649,7 @@ export function CommandModal() {
                 if (entries.length) setActiveIdx((i) => (i - 1 + entries.length) % entries.length);
               } else if (e.key === "Enter" && entries[activeIdx]) {
                 e.preventDefault();
-                entries[activeIdx].run();
+                runResult(entries[activeIdx], activeIdx);
               }
             }}
             placeholder="搜索官方全库课程/听书/电子书、本地文稿与划线，或输入 > 筛选命令…"
@@ -688,7 +701,8 @@ export function CommandModal() {
                       key={item.id}
                       type="button"
                       onMouseEnter={() => setActiveIdx(flatIndex)}
-                      onClick={item.run}
+                      onClick={() => runResult(item,flatIndex)}
+                      ref={node => { if (node && selected) node.scrollIntoView?.({ block: "nearest" }); }}
                       style={{
                         width: "100%",
                         flexShrink: 0,

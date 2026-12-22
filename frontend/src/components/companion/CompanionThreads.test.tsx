@@ -8,6 +8,7 @@ import {
   type BrainConnection,
   type LessonDetail,
 } from "../../api/client";
+import { createLearningSession, LearningSession } from "../../stores/learningSession";
 import { useAiStore } from "../../stores/ai";
 import { useAppStore } from "../../stores/app";
 import { useReaderBridge } from "../reader/bridge";
@@ -95,6 +96,59 @@ describe("CompanionPanel AI threads persistence & ebook connections", () => {
     await act(async () => generate().click());
     await flush();
     expect(container.textContent).toContain("完整导读");
+  });
+
+  it("restores drafts on reopening the panel but isolates the next account", async () => {
+    vi.spyOn(api, "aiThreads").mockResolvedValue({ threads: [] });
+    useReaderBridge.setState({ detail: makeLessonDetail("shared"), highlights: [] });
+    const session = createLearningSession();
+    const renderPanel = async (value: typeof session) => {
+      await act(async () => root.render(
+        <LearningSession.Provider value={value}><CompanionPanel /></LearningSession.Provider>,
+      ));
+      return container.querySelector<HTMLTextAreaElement>('[data-testid="ai-chat-input"]')!;
+    };
+    const input = await renderPanel(session);
+    await act(async () => setTextareaValue(input, "我的问题"));
+    await act(async () => root.render(null));
+    expect((await renderPanel(session)).value).toBe("我的问题");
+    await act(async () => root.render(null));
+    expect((await renderPanel(createLearningSession())).value).toBe("");
+  });
+
+  it("keeps unsent questions per lesson and clears only the current new conversation", async () => {
+    vi.spyOn(api, "aiThreads").mockResolvedValue({ threads: [] });
+    const switchTo = async (id: string) => {
+      await act(async () => {
+        useReaderBridge.setState({ detail: makeLessonDetail(id), highlights: [] });
+        root.render(<CompanionPanel />);
+      });
+      return container.querySelector<HTMLTextAreaElement>('[data-testid="ai-chat-input"]')!;
+    };
+    const a = await switchTo("draft-a");
+    await act(async () => setTextareaValue(a, "问题 A"));
+    const b = await switchTo("draft-b");
+    expect(b.value).toBe("");
+    await act(async () => setTextareaValue(b, "问题 B"));
+    expect((await switchTo("draft-a")).value).toBe("问题 A");
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="ai-new-thread-btn"]')!.click());
+    expect((await switchTo("draft-b")).value).toBe("问题 B");
+    expect((await switchTo("draft-a")).value).toBe("");
+  });
+
+  it("survives malformed media and retries without losing the current question", async () => {
+    vi.spyOn(api, "aiThreads").mockResolvedValue({ threads: [] });
+    vi.mocked(api.aiImageList).mockResolvedValueOnce({ images: [null as never] });
+    vi.mocked(api.aiVideoList).mockRejectedValueOnce(new Error("offline"));
+    useReaderBridge.setState({ detail: makeLessonDetail("retry"), highlights: [] });
+    await act(async () => root.render(<CompanionPanel />));
+    const input = container.querySelector<HTMLTextAreaElement>('[data-testid="ai-chat-input"]')!;
+    await act(async () => setTextareaValue(input, "保留"));
+    const retry = Array.from(container.querySelectorAll("button")).find(b => b.textContent?.includes("媒体历史加载失败"));
+    await act(async () => retry!.click());
+    expect(container.textContent).not.toContain("媒体历史加载失败");
+    expect(input.value).toBe("保留");
+    expect(api.aiVideoList).toHaveBeenCalledTimes(2);
   });
 
   it("discards late media history and restores the original lesson's images and video", async () => {

@@ -35,6 +35,13 @@ export type RouteView =
   | "ebookReader"
   | "settings";
 
+interface Visit {
+  route: AppRoute;
+  companionTab: CompanionTab;
+  companionOpen: boolean;
+  search?: { query: string; index: number };
+}
+
 export interface AppRoute {
   view: RouteView;
   /** library 分类：bauhinia | odob | ebook */
@@ -60,6 +67,7 @@ export interface AppRoute {
   tab?: string;
   /** ebookReader 直达指定章节（电子书章节引用 / 关联旧知 / ⌘K 命中） */
   chapterId?: string;
+  bookPosition?: { top: number; page: number };
   /** topics 视图直达指定专题 */
   topicId?: string;
 }
@@ -262,6 +270,13 @@ export interface AppState {
 
   route: AppRoute;
   prevRoute: AppRoute | null;
+  past: Visit[];
+  future: Visit[];
+  bookPosition?: { enid: string; chapterId: string; top: number; page: number };
+  searchVisit?: Visit["search"];
+  focused: boolean;
+  toggleFocus: () => void;
+  goForward: () => void;
   /** 当前中栏驻留的课程 enid（进入单讲后仍保留中栏章节流） */
   activeCourseEnid: string | null;
   activeCourseKind: ProductKind | null;
@@ -298,7 +313,7 @@ export interface AppState {
   bootstrap: () => Promise<void>;
   refreshAuth: () => Promise<void>;
   refreshLibraryCounts: (refresh?: boolean) => Promise<void>;
-  navigate: (next: AppRoute) => void;
+  navigate: (next: AppRoute, direction?: "back" | "forward") => void;
   goBack: () => void;
 
   setSidebarCollapsed: (collapsed: boolean) => void;
@@ -348,6 +363,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   route: { view: "catalog" },
   prevRoute: null,
+  past: [], future: [], focused: false,
+  toggleFocus: () => set(s => ({ focused: !s.focused })) ,
   activeCourseEnid: null,
   activeCourseKind: null,
   activeCourseFromCatalog: false,
@@ -425,6 +442,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       api.me().catch(() => ({ loggedIn: false } as { loggedIn: boolean; user?: User })),
     ]);
     const loggedIn = Boolean(meRes?.loggedIn);
+    if (get().user?.uidHazy !== meRes.user?.uidHazy || loggedIn !== get().loggedIn) {
+      set({ bookPosition: undefined, past: [], future: [], prevRoute: null, searchVisit: undefined, commandOpen: false, focused: false });
+    }
     if (loggedIn) {
       const [accounts, counts] = await Promise.all([
         api.accounts().catch(() => []),
@@ -455,7 +475,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch {}
   },
 
-  navigate: (next) => {
+  navigate: (next, direction?: "back" | "forward") => {
     const state = get();
     const prev = state.route;
     let nextActiveCourse = state.activeCourseEnid;
@@ -507,8 +527,27 @@ export const useAppStore = create<AppState>((set, get) => ({
       focusPatch.sidebarBeforeFocus = null;
     }
 
+    const current: Visit = {
+      route: prev.view === "ebookReader" && state.bookPosition && state.bookPosition.enid === prev.enid
+        ? { ...prev, chapterId: state.bookPosition.chapterId, bookPosition: state.bookPosition } : prev, companionTab: state.companionTab, companionOpen: state.companionOpen,
+      search: state.searchVisit,
+    };
+    const visit = direction === "back" ? state.past.at(-1) : direction === "forward" ? state.future.at(-1) : undefined;
+    const same = !direction && !state.searchVisit && JSON.stringify(prev) === JSON.stringify(normalizedNext);
+    const past = direction === "back" ? state.past.slice(0, -1)
+      : same ? state.past : [...state.past.slice(-31), current];
+    const future = direction === "forward" ? state.future.slice(0,-1)
+      : direction === "back" ? [...state.future.slice(-31), current] : same ? state.future : [];
+    if (visit && normalizedNext.view === "lesson") {
+      // 回访优先恢复离开时的阅读位置，避免旧引用再次抢占滚动。
+      delete normalizedNext.blockIndex;
+      delete normalizedNext.highlightId;
+    }
     set({
-      prevRoute: prev,
+      bookPosition: undefined, past, future, prevRoute: past.at(-1)?.route ?? null,
+      searchVisit: visit?.search, commandOpen: !!visit?.search,
+      focused: willRead && state.focused,
+      ...(visit && { companionTab: visit.companionTab, companionOpen: visit.companionOpen }),
       route: normalizedNext,
       activeCourseEnid: nextActiveCourse,
       activeCourseKind: nextActiveKind,
@@ -519,14 +558,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   goBack: () => {
     const state = get();
-    const prev = state.prevRoute;
-    const target: AppRoute = prev || { view: "catalog" };
-    const focusPatch: Partial<AppState> = {};
-    if (!isReadingView(target.view) && state.sidebarBeforeFocus !== null) {
-      focusPatch.sidebarCollapsed = state.sidebarBeforeFocus;
-      focusPatch.sidebarBeforeFocus = null;
-    }
-    set({ route: target, prevRoute: null, ...focusPatch });
+    state.navigate(state.past.at(-1)?.route ?? { view: "catalog" }, "back");
+  },
+  goForward: () => {
+    const state = get();
+    const target = state.future.at(-1);
+    if (target) state.navigate(target.route, "forward");
   },
 
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),

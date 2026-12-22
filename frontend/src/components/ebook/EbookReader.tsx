@@ -14,6 +14,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { useReadingOutline } from "../common/useReadingOutline";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
@@ -251,7 +252,8 @@ export function EbookReader(props: EbookReaderProps) {
   const route = useAppStore((s) => s.route);
   const loggedIn = useAppStore((s) => s.loggedIn);
   const globalReaderWidth = useAppStore((s) => s.settings.readerWidth);
-  const companionOpen = useAppStore((s) => s.companionOpen);
+  const focused = useAppStore(s => s.focused);
+  const companionOpen = useAppStore((s) => !s.focused && s.companionOpen);
   const toggleCompanion = useAppStore((s) => s.toggleCompanion);
   const openCompanionConnections = useAppStore((s) => s.openCompanionConnections);
   const askAiWithSelection = useAppStore((s) => s.askAiWithSelection);
@@ -324,12 +326,14 @@ export function EbookReader(props: EbookReaderProps) {
     ff: prefs.fontFamily,
   }));
 
-  const [tocOpen, setTocOpen] = useState(true);
+  const [chapterIdx, setChapterIdx] = useState(0);
+  const [tocVisible, setTocVisible] = useState(true);
+  const outline = useReadingOutline(tocWidth, enid + ":" + chapterIdx);
+  const tocOpen = !focused && (outline.overlay ? outline.open : tocVisible);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const [info, setInfo] = useState<EbookInfo | null>(null);
   const [chapters, setChapters] = useState<EbookChapter[]>([]);
-  const [chapterIdx, setChapterIdx] = useState(0);
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
 
   const [pages, setPages] = useState<EbookPage[]>([]);
@@ -795,6 +799,24 @@ export function EbookReader(props: EbookReaderProps) {
     void fetchChunk(0, token);
   }, [loadingInfo, dims, activeChapterId, debouncedLayout, fetchChunk]);
 
+  const pendingPosition = useRef(route.bookPosition);
+  useEffect(() => { pendingPosition.current = route.bookPosition; }, [route]);
+  useEffect(() => {
+    if (!firstChunkReady || !activeChapterId || !pages.length || loadingInfo) return;
+    const saved = pendingPosition.current;
+    const stage = stageRef.current;
+    if (saved && stage && activeChapterId === targetChapterId) {
+      if ((saved.page >= pages.length || saved.top > stage.scrollHeight - stage.clientHeight) && !isEnd) {
+        void drainCachedChunks(sessionTokenRef.current);
+      }
+      stage.scrollTop = saved.top;
+      const cursor = Math.min(saved.page, pages.length - 1);
+      setPageCursor(cursor);
+      if (isEnd || (cursor === saved.page && stage.scrollTop >= saved.top - 1)) pendingPosition.current = undefined;
+    }
+    useAppStore.setState({ bookPosition: { enid, chapterId: activeChapterId, top: stage?.scrollTop || 0, page: pageCursor } });
+  }, [firstChunkReady, pages.length, pageCursor, loadingInfo, isEnd, enid, activeChapterId, targetChapterId, drainCachedChunks]);
+
   // 当前章首屏 index=0 就绪后，自动静默启动/重定向后端全书环形缓存（组件卸载时不强杀，保留后台继续缓存）
   useEffect(() => {
     if (!firstChunkReady || loadingInfo || !enid || !dims || chapters.length === 0 || error) {
@@ -1159,7 +1181,8 @@ export function EbookReader(props: EbookReaderProps) {
   return (
     <div className="dd-ebook-reader" data-testid="ebook-reader">
       {/* 48px 顶栏 */}
-      <header className="sip-topbar wails-drag">
+      <header className="sip-topbar wails-drag" style={focused ? {paddingLeft: 88} : undefined}>
+        <button className="sip-btn sip-btn--ghost sip-btn--icon wails-no-drag" title={focused ? "退出专注 (Esc)" : "专注阅读 (F)"} aria-pressed={focused} onClick={() => useAppStore.getState().toggleFocus()}>{focused ? "↙" : "⛶"}</button>
         <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }} className="wails-no-drag">
           {fromEbookDetail ? (
             <>
@@ -1208,7 +1231,7 @@ export function EbookReader(props: EbookReaderProps) {
             className={`sip-btn sip-btn--ghost sip-btn--icon ${tocOpen ? "is-active" : ""}`}
             title={tocOpen ? "收起目录" : "展开目录"}
             aria-label="切换目录"
-            onClick={() => setTocOpen((v) => !v)}
+            onClick={() => outline.overlay ? outline.setOpen(!outline.open) : setTocVisible(v => !v)}
           >
             <List size={15} />
           </button>
@@ -1489,10 +1512,12 @@ export function EbookReader(props: EbookReaderProps) {
         {/* 左侧章节目录 + Splitter 可拖拽调宽（200px ~ 440px，默认 268px） */}
         {tocOpen ? (
           <>
+            {outline.overlay && <button type="button" aria-label="关闭目录遮罩" onClick={() => outline.setOpen(false)}
+              style={{ position: "absolute", inset: 0, zIndex: 30, background: "rgba(0,0,0,.18)" }} />}
             <aside
               className="dd-ebook-toc"
               data-testid="ebook-toc"
-              style={{ width: tocWidth, minWidth: tocWidth, maxWidth: tocWidth }}
+              style={{ width: tocWidth, minWidth: tocWidth, maxWidth: tocWidth, position: outline.overlay ? "absolute" : undefined, zIndex: outline.overlay ? 31 : undefined }}
             >
               <div className="dd-ebook-toc-head">
                 <span>章节目录（{chapters.length}）</span>
@@ -1574,7 +1599,7 @@ export function EbookReader(props: EbookReaderProps) {
                 )}
               </div>
             </aside>
-            <Splitter
+            {!outline.overlay && <Splitter
               testId="ebook-toc-splitter"
               value={tocWidth}
               min={EBOOK_TOC_MIN_W}
@@ -1583,7 +1608,7 @@ export function EbookReader(props: EbookReaderProps) {
               edge="right"
               onChange={setTocWidth}
               onCommit={(w) => setPrefs((p) => ({ ...p, tocWidth: w }))}
-            />
+            />}
           </>
         ) : null}
 
@@ -1600,6 +1625,7 @@ export function EbookReader(props: EbookReaderProps) {
             inspectSvgSelection();
           }}
           onScroll={(e) => {
+            if (firstChunkReady) useAppStore.setState({ bookPosition: { enid, chapterId: activeChapterId, top: e.currentTarget.scrollTop, page: pageCursor } });
             lastActivityRef.current = Date.now();
             if (toolbarTarget) setToolbarTarget(null);
             if (prefs.pageMode !== "scroll" || loadingPages || isEnd || error || nextIndex <= 0) {

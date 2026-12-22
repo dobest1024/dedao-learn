@@ -30,6 +30,15 @@ import { formatShortcut, isMacWails } from "../../utils/platform";
 import { AccountSwitcher } from "../auth/AccountSwitcher";
 import { BrandMark, Popover } from "../common";
 
+function HistoryButtons() {
+  const back = useAppStore(s => s.past.length > 0);
+  const forward = useAppStore(s => s.future.length > 0);
+  return <div style={{ display: "flex", justifyContent: "center", gap: 4 }}>
+    <button className="sip-btn sip-btn--ghost sip-btn--icon" disabled={!back} title="后退 (Alt + ←)" onClick={() => useAppStore.getState().goBack()}>←</button>
+    <button className="sip-btn sip-btn--ghost sip-btn--icon" disabled={!forward} title="前进 (Alt + →)" onClick={() => useAppStore.getState().goForward()}>→</button>
+  </div>;
+}
+
 export function Sidebar() {
   const route = useAppStore((s) => s.route);
   const loggedIn = useAppStore((s) => s.loggedIn);
@@ -281,7 +290,7 @@ export function Sidebar() {
               );
             })}
           </div>
-
+          <HistoryButtons />
           <div style={{ fontSize: 11.5, fontWeight: 600, color: "var(--muted)", marginTop: 2 }}>五套东方主题</div>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             {SIP_THEMES.map((t) => {
@@ -551,6 +560,7 @@ export function Sidebar() {
         </button>
       </div>
 
+      <HistoryButtons />
       {/* 快捷搜索触发条 */}
       <div style={{ padding: "10px 10px 4px" }}>
         <button

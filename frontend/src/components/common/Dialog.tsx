@@ -1,4 +1,5 @@
-import React, { useEffect } from "react";
+import React from "react";
+import { useModalFocus } from "./useModalFocus";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
@@ -32,22 +33,15 @@ export function Dialog({
   noPadding = false,
   children,
 }: DialogProps) {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, busy, onClose]);
+  const modalRef = useModalFocus(open, () => { if (!busy) onClose(); });
 
   if (!open || typeof document === "undefined") return null;
 
   return createPortal(
     <div
+      ref={modalRef}
+      tabIndex={-1}
+      aria-label={typeof title === "string" ? title : undefined}
       role="dialog"
       aria-modal="true"
       onMouseDown={(e) => {

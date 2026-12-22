@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 export interface PopoverProps {
   /** 触发元素（点击切换开合） */
   trigger: React.ReactNode;
+  focusFirst?: boolean;
   /** 受控开关（可选，不传则内部自管理） */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -16,6 +17,7 @@ export interface PopoverProps {
 
 export function Popover({
   trigger,
+  focusFirst,
   open: controlledOpen,
   onOpenChange,
   align = "end",
@@ -71,13 +73,17 @@ export function Popover({
 
   useEffect(() => {
     if (!open) return;
+    if (focusFirst) panelRef.current?.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
     const onDown = (e: MouseEvent) => {
       const t = e.target as Node;
       if (panelRef.current?.contains(t) || anchorRef.current?.contains(t)) return;
       setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape" && !e.isComposing) {
+        setOpen(false);
+        if (focusFirst) anchorRef.current?.querySelector("button")?.focus();
+      }
     };
     document.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
@@ -106,6 +112,7 @@ export function Popover({
         createPortal(
           <div
             ref={panelRef}
+            onClick={e => e.stopPropagation()}
             role="dialog"
             style={{
               position: "fixed",

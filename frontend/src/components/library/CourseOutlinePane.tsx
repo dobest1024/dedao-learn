@@ -35,6 +35,8 @@ export interface CourseOutlinePaneProps {
   width: number;
   /** 阅读页收起目录：保持挂载继续加载课程元信息，仅隐藏 */
   collapsed?: boolean;
+  overlay?: boolean;
+  onSelected?: () => void;
   onLoaded?: (detail: CourseDetail) => void;
 }
 
@@ -47,6 +49,8 @@ export function CourseOutlinePane({
   activeLessonEnid,
   width,
   collapsed = false,
+  overlay,
+  onSelected,
   onLoaded,
 }: CourseOutlinePaneProps) {
   const route = useAppStore((s) => s.route);
@@ -280,6 +284,7 @@ export function CourseOutlinePane({
   });
 
   const openLesson = (l: Lesson) => {
+    onSelected?.();
     navigate({
       view: "lesson",
       kind: l.kind,
@@ -296,6 +301,7 @@ export function CourseOutlinePane({
       aria-hidden={collapsed || undefined}
       style={{
         width,
+        ...(overlay ? { position: "absolute", left: 0, top: 0, zIndex: 31 } as const : {}),
         flexShrink: 0,
         height: "100%",
         background: "var(--list)",
