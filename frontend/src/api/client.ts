@@ -124,6 +124,8 @@ export interface BrainAskReq {
 }
 
 export interface BrainConnection {
+  memory?: string;
+  studiedAt?: number;
   id: string;
   /** ebook = 电子书章节（lessonEnid 为 chapterId）；ebook_note = 电子书云端书摘 */
   kind: "highlight" | "article" | "elite" | "ebook" | "ebook_note" | string;

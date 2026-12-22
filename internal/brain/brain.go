@@ -14,6 +14,8 @@ import (
 
 // Connection 无感知识关联结果（GET /api/brain/connections）。
 type Connection struct {
+	Memory       string   `json:"memory"`
+	StudiedAt    int64    `json:"studiedAt,omitempty"`
 	ID           string   `json:"id"`
 	Kind         string   `json:"kind"` // "highlight" | "article" | "elite" | "ebook" | "ebook_note"
 	ProductEnid  string   `json:"productEnid"`
@@ -485,7 +487,24 @@ func FindConnections(d *db.DB, kind, enid, text string, limit int) ([]Connection
 		if isLongDocKind(r.doc.kind) {
 			quote = extractRelevantSnippet(r.doc.searchText, r.matchedTerms, 180)
 		}
+		memory := "延伸阅读"
+		var studiedAt int64
+		switch r.doc.kind {
+		case "highlight", "ebook_note":
+			memory = "我的划线"
+			if r.doc.note != "" || r.doc.blockIndex < 0 {
+				memory = "我的笔记"
+			}
+		case "mental_model":
+			memory = "我的思维模型"
+		default:
+			if ok, at := d.StudyEvidence(r.doc.productEnid, r.doc.lessonKind, r.doc.lessonEnid); ok {
+				memory = "曾经学过"
+				studiedAt = at
+			}
+		}
 		out = append(out, Connection{
+			Memory: memory, StudiedAt: studiedAt,
 			ID:           r.doc.id,
 			Kind:         r.doc.kind,
 			ProductEnid:  r.doc.productEnid,

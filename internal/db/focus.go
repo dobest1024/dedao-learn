@@ -103,3 +103,15 @@ func (d *DB) FindResumeLesson() (*ResumeLesson, error) {
 	}
 	return nil, nil
 }
+
+// StudyEvidence 不以缓存时间推断学习经历。
+func (d *DB) StudyEvidence(product, kind, lesson string) (bool, int64) {
+	var at int64
+	var read bool
+	if kind != "ebook" {
+		_ = d.sql.QueryRow(`SELECT is_read OR listen_position>0,last_studied_at FROM articles WHERE kind=? AND enid=? AND product_enid=?`, kind, lesson, product).Scan(&read, &at)
+	}
+	var pulse int64
+	_ = d.sql.QueryRow(`SELECT COALESCE(MAX(created_at),0) FROM study_pulses WHERE product_enid=? AND lesson_enid=? AND seconds>0`, product, lesson).Scan(&pulse)
+	return read || pulse > 0, max(at, pulse)
+}

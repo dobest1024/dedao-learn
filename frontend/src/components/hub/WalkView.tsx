@@ -152,11 +152,15 @@ export function WalkView() {
 
   const current: WalkItem | null = cursor >= 0 && cursor < history.length ? history[cursor] : null;
 
+  const walkRequest=React.useRef(0);
   const drawNext = useCallback(
     async (targetFilter: WalkFilter, resetHistory = false) => {
+      const request=++walkRequest.current;
       setLoading(true);
+      if(resetHistory){setHistory([]);setCursor(-1);}
       try {
         const item = await api.walk(targetFilter);
+        if(request!==walkRequest.current)return;
         if (!item) {
           if (resetHistory) {
             setHistory([]);
@@ -173,9 +177,9 @@ export function WalkView() {
           setCursor(nextIdx);
         }
       } catch (e) {
-        toast((e as Error).message || "抽取漫步内容失败", "error");
+        if(request===walkRequest.current) toast((e as Error).message || "抽取漫步内容失败", "error");
       } finally {
-        setLoading(false);
+        if(request===walkRequest.current)setLoading(false);
       }
     },
     [cursor, toast],
@@ -185,6 +189,7 @@ export function WalkView() {
     if (mode === "random") {
       void drawNext(filter, true);
     }
+    return ()=>{walkRequest.current++;};
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, filter]);
 
@@ -255,6 +260,35 @@ export function WalkView() {
     }
     return null;
   })();
+
+  const [saving,setSaving]=useState(false);
+  const [topics,setTopics]=useState<{id:string;title:string}[]>([]);
+  async function keep(mode:"action"|"review"|"topics"|"topic",id="") {
+    if(!resolved||saving)return;
+    const {productEnid,productTitle,lessonKind,lessonEnid,lessonTitle,text,note,highlightId}=resolved;
+    const source={productEnid,productTitle,lessonKind,lessonEnid,lessonTitle};
+    setSaving(true);
+    try {
+      if(mode==="topics") {
+        const list=(await api.topics()).topics;
+        setTopics(list);
+        if(!list.length)toast("请先在专题研究中新建专题","info");
+        return;
+      }
+      if(mode==="topic") {
+        await api.addTopicSources(id,[{productEnid,lessonKind,lessonEnid,sourceKind:highlightId?"highlight":"lesson",author:resolved.author,title:lessonTitle,snippet:[text,note].filter(Boolean).join("\n")}]);
+        setTopics([]);
+      } else if(mode==="review") {
+        if(highlightId){toast("这条划线已自动加入间隔复习","info");return;}
+        await api.createReviewCard({...source,sourceId:["walk",lessonKind,lessonEnid,text].join(":"),sourceType:"manual",front:"回忆《"+lessonTitle+"》中的重点",back:text});
+      } else {
+        const action=window.prompt("把这个想法转成一件可以做的事",note||text)?.trim();
+        if(!action)return;
+        await api.createAction({...source,highlightId,text:action});
+      }
+      toast("已保存","success");
+    } catch(e){toast((e as Error).message,"error");}finally{setSaving(false);}
+  }
 
   // ─── 金句电台状态 ───
   const [radioItems, setRadioItems] = useState<Highlight[]>([]);
@@ -659,7 +693,13 @@ export function WalkView() {
                 animation: "sip-fade-in 160ms ease-out",
               }}
             >
-              <div style={{ fontSize: 13, fontWeight: 600, color: "var(--accent)" }}>{resolved.badge}</div>
+              <div style={{display:"flex",gap:6,alignItems:"center",flexWrap:"wrap"}}>
+                <strong style={{color:"var(--accent)",marginRight:"auto",fontSize:13}}>{resolved.badge}</strong>
+                <Button variant="ghost" size="sm" disabled={saving} onClick={()=>keep("review")}>{resolved.highlightId?"已入复习":"加入复习"}</Button>
+                <Button variant="ghost" size="sm" disabled={saving} onClick={()=>keep("action")}>转行动</Button>
+                <Button variant="ghost" size="sm" disabled={saving} onClick={()=>keep("topics")}>加入专题</Button>
+                {!!topics.length && <select className="sip-input" value="" disabled={saving} onChange={e=>keep("topic",e.target.value)}><option value="" disabled>选择专题</option>{topics.map(t=><option key={t.id} value={t.id}>{t.title}</option>)}</select>}
+              </div>
 
               <div
                 style={{

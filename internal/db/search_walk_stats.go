@@ -3,7 +3,6 @@ package db
 import (
 	"database/sql"
 	"html"
-	"math/rand/v2"
 	"strings"
 	"unicode/utf8"
 )
@@ -374,78 +373,59 @@ type WalkItem struct {
 }
 
 // Walk 随机返回一条划线/笔记/课程划重点；无内容时返回 (nil, nil)。
-func (d *DB) Walk(filter string) (*WalkItem, error) {
-	switch filter {
-	case "highlight":
-		return d.walkHighlight(false)
-	case "note":
-		return d.walkHighlight(true)
-	case "elite":
-		return d.walkElite()
-	default: // "all"
-		var hc, ec int
-		_ = d.sql.QueryRow(`SELECT COUNT(1) FROM highlights`).Scan(&hc)
-		_ = d.sql.QueryRow(`SELECT COUNT(1) FROM elites`).Scan(&ec)
-		tot := hc + ec
-		if tot == 0 {
-			return nil, nil
-		}
-		if rand.IntN(tot) < hc {
-			return d.walkHighlightAt(false, rand.IntN(hc))
-		}
-		return d.walkEliteAt(rand.IntN(ec))
-	}
-}
+func (d *DB) Walk(filter string) (*WalkItem, error) { return d.WalkFor("", filter) }
 
-func (d *DB) walkHighlight(onlyWithNote bool) (*WalkItem, error) {
-	where := ""
-	if onlyWithNote {
-		where = ` WHERE TRIM(note) <> ''`
-	}
-	var cnt int
-	if err := d.sql.QueryRow(`SELECT COUNT(1) FROM highlights` + where).Scan(&cnt); err != nil || cnt == 0 {
-		return nil, err
-	}
-	return d.walkHighlightAt(onlyWithNote, rand.IntN(cnt))
-}
-
-func (d *DB) walkHighlightAt(onlyWithNote bool, offset int) (*WalkItem, error) {
-	where := ""
-	if onlyWithNote {
-		where = ` WHERE TRIM(note) <> ''`
-	}
-	h, err := scanHighlight(d.sql.QueryRow(`SELECT `+highlightCols+` FROM highlights`+where+` LIMIT 1 OFFSET ?`, offset))
+// 先在课程之间轮换，再从该课挑久未回看的片段。独立记录漫步顺序，绝不修改 FSRS 评分或已读状态。
+func (d *DB) WalkFor(uid, filter string) (*WalkItem, error) {
+	tx, err := d.sql.Begin()
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
-		}
 		return nil, err
 	}
-	return &WalkItem{Kind: "highlight", Highlight: &h}, nil
-}
-
-func (d *DB) walkElite() (*WalkItem, error) {
-	var cnt int
-	if err := d.sql.QueryRow(`SELECT COUNT(1) FROM elites`).Scan(&cnt); err != nil || cnt == 0 {
-		return nil, err
+	defer tx.Rollback()
+	var key, product, kind string
+	var id int64
+	err = tx.QueryRow(`WITH candidates AS (
+ SELECT 'h:'||h.id AS k, h.rowid AS rid, 'highlight' AS kind,h.product_enid AS product,
+ COALESCE(r.last_review_at,0) AS reviewed
+ FROM highlights h LEFT JOIN review_cards r ON r.source_id='hl:'||h.id
+ WHERE ?1 IN ('all','highlight') OR (?1='note' AND trim(h.note)<>'')
+ UNION ALL
+ SELECT 'e:'||e.kind||':'||e.enid||':'||e.idx,e.rowid,'elite',COALESCE(a.product_enid,''),0
+ FROM elites e LEFT JOIN articles a ON a.kind=e.kind AND a.enid=e.enid
+ WHERE ?1 IN ('all','elite')
+), pool AS (
+ SELECT c.*,coalesce(w.seq,0) AS seen FROM candidates c LEFT JOIN walk_seen w ON w.uid=?2 AND w.item=c.k
+), choice AS (
+ SELECT product FROM pool GROUP BY product ORDER BY max(seen),random() LIMIT 1
+)
+SELECT k,product,kind,rid FROM pool WHERE product=(SELECT product FROM choice)
+ORDER BY seen,reviewed,random() LIMIT 1`, filter, uid).Scan(&key, &product, &kind, &id)
+	if err == sql.ErrNoRows {
+		return nil, nil
 	}
-	return d.walkEliteAt(rand.IntN(cnt))
-}
-
-func (d *DB) walkEliteAt(offset int) (*WalkItem, error) {
-	var e Elite
-	err := d.sql.QueryRow(`SELECT e.text, e.enid, e.kind, COALESCE(a.title,''), COALESCE(a.product_enid,''), COALESCE(p.title,''), COALESCE(p.author,'')
-FROM elites e
-LEFT JOIN articles a ON a.kind=e.kind AND a.enid=e.enid
-LEFT JOIN products p ON p.enid=a.product_enid
-LIMIT 1 OFFSET ?`, offset).Scan(&e.Text, &e.LessonEnid, &e.LessonKind, &e.LessonTitle, &e.ProductEnid, &e.ProductTitle, &e.Author)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
-		}
 		return nil, err
 	}
-	return &WalkItem{Kind: "elite", Elite: &e}, nil
+	item := &WalkItem{Kind: kind}
+	if kind == "highlight" {
+		h, err := scanHighlight(tx.QueryRow(`SELECT `+highlightCols+` FROM highlights WHERE rowid=?`, id))
+		if err != nil {
+			return nil, err
+		}
+		item.Highlight = &h
+	} else {
+		e := Elite{ProductEnid: product}
+		err = tx.QueryRow(`SELECT e.text,e.enid,e.kind,COALESCE(a.title,''),COALESCE(p.title,''),COALESCE(p.author,'') FROM elites e
+ LEFT JOIN articles a ON a.kind=e.kind AND a.enid=e.enid LEFT JOIN products p ON p.enid=a.product_enid WHERE e.rowid=?`, id).Scan(&e.Text, &e.LessonEnid, &e.LessonKind, &e.LessonTitle, &e.ProductTitle, &e.Author)
+		if err != nil {
+			return nil, err
+		}
+		item.Elite = &e
+	}
+	if _, err = tx.Exec(`INSERT OR REPLACE INTO walk_seen(uid,item) VALUES(?,?)`, uid, key); err != nil {
+		return nil, err
+	}
+	return item, tx.Commit()
 }
 
 // ---------- 学习心跳与统计 ----------

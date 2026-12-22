@@ -2107,7 +2107,7 @@ func (s *Server) handleWalk(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "不支持的漫步筛选类型")
 		return
 	}
-	item, err := s.db.Walk(filter)
+	item, err := s.db.WalkFor(s.activeUID(),filter)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "随机漫步查询失败")
 		return

@@ -323,3 +323,10 @@ CREATE TABLE IF NOT EXISTS activity_history (
     updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_activity_history_updated ON activity_history(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS walk_seen (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid TEXT NOT NULL,
+    item TEXT NOT NULL,
+    UNIQUE(uid,item)
+);

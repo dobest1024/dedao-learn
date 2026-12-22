@@ -361,6 +361,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
       setConnections([]);
       return;
     }
+    setConnections([]);
     let alive = true;
     void api
       .brainConnections({ kind: targetKind, enid: targetId, limit: 6 })
@@ -1185,7 +1186,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   const handleCompareConnection = (c: BrainConnection) => {
     const titleText = [c.productTitle, c.lessonTitle].filter(Boolean).join(" · ") || "之前学过的内容";
     const quoteText = (c.quote || "").trim().slice(0, 120);
-    const comparePrompt = `请结合我之前学过的《${titleText}》摘录“${quoteText}”与当前这一讲做观点对照：有哪些共识、补充与分歧？`;
+    const comparePrompt = `请先用一句话给出关联理由，并判断属于相互印证、观点冲突、认知演进、补充还是仅有主题重合。不要假设我读过延伸材料。请结合《${titleText}》摘录“${quoteText}”与当前这一讲做观点对照：有哪些共识、补充与分歧？`;
     void sendChat(comparePrompt);
   };
 
@@ -2054,13 +2055,17 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                                 <span style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0, overflow: "hidden" }}>
                                   {isEbookConn ? <BookOpen size={11} style={{ flexShrink: 0, color: "var(--muted)" }} /> : null}
                                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                    {labelParts.join(" · ")}
+                                    {c.memory || "相关资料"} · {labelParts.join(" · ")}
                                   </span>
                                 </span>
                                 <ArrowUpRight size={11.5} style={{ flexShrink: 0, color: "var(--accent)" }} />
                               </div>
                               <div style={{ fontSize: 12, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                                 {c.quote}
+                              </div>
+                              <div style={{fontSize:11,color:"var(--muted)",whiteSpace:"normal"}}>
+                                {c.studiedAt ? new Date(c.studiedAt*1000).toLocaleDateString()+" · " : ""}
+                                {c.note || c.matchedTerms?.slice(0,3).join(" · ")}
                               </div>
                             </button>
                             <button

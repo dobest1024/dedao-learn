@@ -208,7 +208,8 @@ export function LessonView(props: LessonViewProps) {
   const [lightbox, setLightbox] = useState<{ url: string; legend?: string } | null>(null);
   const [toolbarTarget, setToolbarTarget] = useState<ToolbarTarget | null>(null);
   const [flashingBlock, setFlashingBlock] = useState<number | null>(null);
-  const [connectionsCount, setConnectionsCount] = useState<number>(0);
+  const [related,setRelated]=useState<import("../../api/client").BrainConnection[]>([]);
+  const connectionsCount = related.length;
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const articleBodyRef = useRef<HTMLDivElement | null>(null);
@@ -942,17 +943,18 @@ export function LessonView(props: LessonViewProps) {
   // 顶栏「记忆闪电 · N」：轻量查询关联旧知数量，数量为 0 时隐藏
   useEffect(() => {
     if (!detail?.lesson.enid) {
-      setConnectionsCount(0);
+      setRelated([]);
       return;
     }
+    setRelated([]);
     let alive = true;
     void api
       .brainConnections({ kind: detail.lesson.kind, enid: detail.lesson.enid, limit: 6 })
       .then((res) => {
-        if (alive) setConnectionsCount(Array.isArray(res?.connections) ? res.connections.length : 0);
+        if (alive) setRelated(res.connections || []);
       })
       .catch(() => {
-        if (alive) setConnectionsCount(0);
+        if (alive) setRelated([]);
       });
     return () => {
       alive = false;
@@ -1755,6 +1757,15 @@ export function LessonView(props: LessonViewProps) {
               {detail.blocks.map((b, idx) => renderBlock(b, idx))}
               <div ref={bottomSentinelRef} style={{ height: 1, width: "100%" }} aria-hidden="true" />
             </article>
+
+            {related.length>0 && <section style={{padding:"16px 0",borderTop:"1px solid var(--border)"}}>
+              <strong>关联记忆与延伸</strong>
+              {related.slice(0,3).map(c=><button className="sip-btn sip-btn--ghost" style={{display:"block",textAlign:"left",height:"auto",whiteSpace:"normal",padding:"10px 0",width:"100%"}} key={c.id}
+                onClick={()=>{if(focused)useAppStore.getState().toggleFocus();openCompanionConnections();}}>
+                <span style={{fontSize:12,color:"var(--accent)"}}>{c.memory || "相关资料"} · {c.productTitle} · {c.lessonTitle}</span>
+                <div style={{fontSize:13,lineHeight:1.7}}>{c.quote.slice(0,108)}</div>
+              </button>)}
+            </section>}
 
             {/* 文末底栏 */}
             <footer className="dd-article-foot">

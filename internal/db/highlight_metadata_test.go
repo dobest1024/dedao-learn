@@ -21,3 +21,25 @@ func TestHighlightMetadata(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestWalkBalancesCourses(t *testing.T) {
+	d := openTestDB(t)
+	for _, p := range []string{"a", "a", "a", "b"} {
+		if _, err := d.CreateHighlight(Highlight{Text: p, ProductEnid: p, LessonEnid: p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := ""
+	seen := map[string]bool{}
+	for i := 0; i < 6; i++ {
+		w, err := d.WalkFor("user", "highlight")
+		if err != nil || w == nil || w.Highlight.ProductEnid == last {
+			t.Fatal(i, w, err)
+		}
+		last = w.Highlight.ProductEnid
+		seen[w.Highlight.ID] = true
+	}
+	if len(seen) != 4 {
+		t.Fatal(seen)
+	}
+}
