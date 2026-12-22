@@ -23,6 +23,9 @@ type TodayFocus struct {
 func (s *Server) registerFocusRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/ai/feynman/followup", s.handleFeynmanFollowup)
 	mux.HandleFunc("GET /api/today/focus", s.handleTodayFocus)
+	mux.HandleFunc("GET /api/today/briefings", s.accountHandler(s.handleBriefing, false))
+	mux.HandleFunc("POST /api/today/briefings", s.accountHandler(s.handleBriefing, false))
+	mux.HandleFunc("POST /api/ai/discussion", s.handleDiscussion)
 }
 
 // POST /api/ai/feynman/followup
@@ -59,6 +62,10 @@ func (s *Server) handleFeynmanFollowup(w http.ResponseWriter, r *http.Request) {
 
 // GET /api/today/focus
 func (s *Server) handleTodayFocus(w http.ResponseWriter, _ *http.Request) {
+	writeOK(w, s.todayFocus())
+}
+
+func (s *Server) todayFocus() TodayFocus {
 	out := TodayFocus{
 		DueCardsPreview: []db.ReviewCard{},
 		OpenActionsTop:  []db.ActionItem{},
@@ -89,5 +96,5 @@ func (s *Server) handleTodayFocus(w http.ResponseWriter, _ *http.Request) {
 	}
 	out.MentalModelCount = s.db.CountMentalModels()
 	out.TopicCount = s.db.CountStudyTopics()
-	writeOK(w, out)
+	return out
 }

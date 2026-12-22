@@ -115,3 +115,23 @@ func (d *DB) StudyEvidence(product, kind, lesson string) (bool, int64) {
 	_ = d.sql.QueryRow(`SELECT COALESCE(MAX(created_at),0) FROM study_pulses WHERE product_enid=? AND lesson_enid=? AND seconds>0`, product, lesson).Scan(&pulse)
 	return read || pulse > 0, max(at, pulse)
 }
+
+// RecentReleases 只汇总本地已同步目录中仍在书房、近期学习过且有新讲的课程。
+func (d *DB) RecentReleases(since, now int64) ([]ResumeLesson, error) {
+	rows, err := d.sql.Query(`SELECT p.enid,p.title,a.kind,a.enid,a.title FROM articles a JOIN products p ON p.enid=a.product_enid
+ WHERE p.in_library=1 AND (p.is_pinned=1 OR p.last_studied_at>0) AND a.publish_time BETWEEN ? AND ? AND a.is_read=0 AND a.seq>=0
+ ORDER BY a.publish_time DESC LIMIT 5`, since, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ResumeLesson{}
+	for rows.Next() {
+		var a ResumeLesson
+		if err := rows.Scan(&a.ProductEnid, &a.ProductTitle, &a.LessonKind, &a.LessonEnid, &a.LessonTitle); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}

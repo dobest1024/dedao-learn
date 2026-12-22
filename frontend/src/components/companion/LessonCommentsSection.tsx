@@ -1,3 +1,4 @@
+import { DiscussionSummary } from "./DiscussionSummary";
 import {
   BookmarkPlus,
   Check,
@@ -116,6 +117,7 @@ export interface LessonCommentsSectionProps {
   productTitle: string;
   lessonTitle: string;
   active: boolean;
+  onSaveSummary?: (text: string, reference: string) => void;
   onSaveQuote: (c: Comment) => void;
   onOpenPoster: (c: Comment) => void;
 }
@@ -131,6 +133,7 @@ function CommentSession({
   productTitle,
   lessonTitle,
   active,
+  onSaveSummary,
   onSaveQuote,
   onOpenPoster,
 }: LessonCommentsSectionProps) {
@@ -1073,6 +1076,9 @@ function CommentSession({
           </div>
         </div>
 
+        {!loading && comments.length>0 && <DiscussionSummary
+          key={JSON.stringify([tab,sort,onlyReplied,comments.map(c=>[c.id,c.content,c.reply,c.isPrivate])])}
+          comments={comments} title={lessonTitle} onSaveSummary={onSaveSummary} />}
         {loading && comments.length === 0 ? (
           <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--muted)" }}>
             <Loader2 size={14} style={{ animation: "sip-spin 0.9s linear infinite" }} /> 正在拉取留言…

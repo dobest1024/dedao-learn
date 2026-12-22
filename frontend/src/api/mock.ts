@@ -1272,6 +1272,13 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
   if (learned !== MOCK_UNHANDLED) return learned;
 
   switch (true) {
+    case key === "GET /today/briefings" || key === "POST /today/briefings": {
+      const focus=mockLearnHandle("GET",["today","focus"],q,{}) as {resumeLesson:unknown};
+      return {list:[{date:new Date().toLocaleDateString("sv-SE"),text:"回顾昨天的笔记，试着用一句话解释机会成本。",script:body?.narrate?"早上好。今天的练习是思考一个取舍。如果你把一个小时用来阅读，就放弃了哪些选择？":"",resume:focus.resumeLesson,updates:[]}]};
+    }
+    case key === "POST /ai/discussion": {
+      return {points:[{category:"学员观点",text:body.comments[0].content.slice(0,90),sources:[1]}]};
+    }
     case key === "GET /app/info":
       return {
         version: "0.1.0-mock",

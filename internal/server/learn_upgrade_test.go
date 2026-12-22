@@ -41,6 +41,10 @@ func newLearnMockLLM(t *testing.T) (*httptest.Server, *int) {
 			}
 			reply := "AI回复"
 			switch {
+			case strings.Contains(sys, "中文早报"):
+				reply = "今天先复习经济学。"
+			case strings.Contains(sys, "提炼课程留言"):
+				reply = `[{"category":"作者解答","text":"作者补充","sources":[1]}]`
 			case strings.Contains(sys, "思维模型提炼师"):
 				reply = `{"candidates":[{"name":"复利效应","category":"投资","summary":"收益再投入带来指数增长","boundaries":"需要长期稳定回报","pitfalls":"忽视回撤","myCases":""},{"name":"安全边际","category":"投资","summary":"留足犯错空间","boundaries":"估值可靠时","pitfalls":"过度保守","myCases":""}]}`
 			case strings.Contains(sys, "知识架构师"):

@@ -2888,6 +2888,9 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                 productTitle={productTitle}
                 lessonTitle={itemTitle}
                 active={companionOpen && tab === "notes" && !isEbook}
+                onSaveSummary={(text, note) =>
+                  void persistHighlightRecord({ text, note, blockIndex: -1, successToast: "已保存讨论摘要与留言出处" })
+                }
                 onSaveQuote={(c: Comment) =>
                   void persistHighlightRecord({
                     text: c.content,

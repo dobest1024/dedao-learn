@@ -430,6 +430,15 @@ export interface CommentTopicRef {
 /** 0 未关注 | 1 已关注 | 2 粉丝 | 3 互关 */
 export type FollowState = 0 | 1 | 2 | 3;
 
+export interface DailyBriefing {
+  date:string;
+  text:string;
+  script:string;
+  resume:TodayFocus["resumeLesson"];
+  updates:NonNullable<TodayFocus["resumeLesson"]>[];
+}
+export interface DiscussionPoint {category:string;text:string;sources:number[]}
+
 export interface Comment {
   /** note_id_hazy */
   id: string;
@@ -1779,6 +1788,10 @@ export const api = {
 
   // 苏格拉底追问 · 今日学习台
   feynmanFollowup: (body: FeynmanFollowupReq) => post<FeynmanFollowupResp>("/api/ai/feynman/followup", body),
+  briefings: (narrate?:boolean) => narrate===undefined ? get<{list:DailyBriefing[]}>("/api/today/briefings") :
+    post<{list:DailyBriefing[]}>("/api/today/briefings",{narrate}),
+  summarizeComments: (title:string,comments:Pick<Comment,"content"|"reply">[]) =>
+    post<{points:DiscussionPoint[]}>("/api/ai/discussion",{title,comments}),
   todayFocus: () => get<TodayFocus>("/api/today/focus"),
 
   // 混合语义向量检索

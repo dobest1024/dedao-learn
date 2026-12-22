@@ -1,3 +1,4 @@
+import { BriefingCard } from "../hub/BriefingCard";
 import React, { useCallback, useEffect, useState } from "react";
 import { ArrowRight, BookOpen, Clock, Flame, GraduationCap, Headphones, Play, RefreshCw, Shuffle } from "lucide-react";
 import { api, imgUrl, type Category, type RecentItem } from "../../api/client";
@@ -163,6 +164,7 @@ export function HomeView() {
         <div style={{ maxWidth: 960, margin: "0 auto", display: "flex", flexDirection: "column", gap: 28 }}>
           {/* 今日 5 分钟学习台 */}
           <TodayFocusCard />
+          <BriefingCard />
 
           {/* 三类书房概览入口 */}
           <section
