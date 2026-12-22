@@ -37,6 +37,7 @@ import { type Anchor } from "../reader/offsets";
 import { SelectionToolbar, type ToolbarTarget } from "../reader/SelectionToolbar";
 import "../reader/reader.css";
 import { sanitizeEbookSvg } from "./svgSanitize";
+import { captureAnchor, locateHighlights } from "../reader/relocate";
 import { extractEbookPagesText } from "./svgText";
 import "./ebook.css";
 
@@ -975,6 +976,30 @@ export function EbookReader(props: EbookReaderProps) {
   }, [prefs.pageMode, turnPage]);
 
   const currentPage = useMemo(() => pages[pageCursor] || null, [pages, pageCursor]);
+  const [bookMark, setBookMark] = useState<Highlight|null>(null);
+  const [rebinding,setRebinding] = useState(false);
+  useEffect(()=>{
+    let alive=true;
+    setBookMark(null);
+    setRebinding(false);
+    if(route.highlightId && activeChapterId && activeChapterId === targetChapterId) {
+      void api.highlights({lesson:activeChapterId,limit:1000}).then(r=>{
+        const item = r.list.find(h=>h.id===route.highlightId && h.productEnid===enid && h.lessonKind==="ebook" && h.blockIndex>=0);
+        if(alive && item) setBookMark(item);
+      }).catch(()=>{if(alive) toast("书摘定位失败","error");});
+    }
+    return ()=>{alive=false;};
+  },[enid,activeChapterId,targetChapterId,route.highlightId,toast]);
+  const located = useMemo(()=> bookMark && pages.length ? locateHighlights(pages.map(p=>({text:extractEbookPagesText([p])})),
+    [{...bookMark,startOffset:bookMark.anchor?.startOffset??-1,endOffset:bookMark.anchor?.endOffset??0}]).found[0] : undefined,[bookMark,pages]);
+  useEffect(()=>{
+    if(!bookMark || !firstChunkReady || rebinding) return;
+    if(!located){ if(!isEnd) void drainCachedChunks(sessionTokenRef.current); return; }
+    setPageCursor(located.blockIndex);
+    const page=stageRef.current?.querySelectorAll<HTMLElement>(".dd-svg-page")[located.blockIndex];
+    page?.scrollIntoView?.({block:"center"});
+    page?.animate?.([{outline:"2px solid var(--accent)"},{outline:"2px solid transparent"}],1600);
+  },[located?.blockIndex,bookMark,firstChunkReady,rebinding,isEnd,drainCachedChunks]);
   const chapterContextText = useMemo(() => extractEbookPagesText(pages), [pages]);
 
   const doneChapterIdSet = useMemo(() => {
@@ -1037,6 +1062,21 @@ export function EbookReader(props: EbookReaderProps) {
     if (!stage.contains(range.commonAncestorContainer)) {
       return;
     }
+    const host = (range.startContainer.parentElement?.closest(".dd-svg-page"));
+    const index = prefs.pageMode==="page" ? pageCursor : Array.from(stage.querySelectorAll(".dd-svg-page")).findIndex(node=>node===host);
+    const source = pages[index] ? extractEbookPagesText([pages[index]]) : "";
+    const at = source.indexOf(text);
+    const start = at>=0 ? Array.from(source.slice(0,at)).length : 0;
+    const anchor = {blockIndex:Math.max(0,index),startOffset:start,endOffset:start+Array.from(text).length,text};
+    if(rebinding && bookMark) {
+      sel.removeAllRanges();
+      if(window.confirm("重新绑定此书摘到「"+text.slice(0,60)+"」？")) {
+        void api.updateHighlight(bookMark.id,{anchor:captureAnchor(source,anchor)}).then(updated=>{
+          if (activeChapterRef.current?.chapterId===updated.lessonEnid) {setBookMark(updated); setRebinding(false);bumpHighlights();}
+        }).catch(e=>toast(e.message,"error"));
+      }
+      return;
+    }
     const rawRect = range.getBoundingClientRect();
     const fallbackEl =
       range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
@@ -1052,15 +1092,10 @@ export function EbookReader(props: EbookReaderProps) {
         : { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width };
     setToolbarTarget({
       mode: "selection",
-      anchor: {
-        blockIndex: pageCursor,
-        startOffset: range.startOffset,
-        endOffset: range.endOffset,
-        text: text.slice(0, 600),
-      },
+      anchor,
       rect: safeRect,
     });
-  }, [pageCursor]);
+  }, [pageCursor,pages,bookMark,rebinding,prefs.pageMode,bumpHighlights,toast]);
 
   useEffect(() => {
     const onSelectionChange = () => {
@@ -1130,6 +1165,7 @@ export function EbookReader(props: EbookReaderProps) {
           startOffset: opts.anchor.startOffset,
           endOffset: opts.anchor.endOffset,
           text: opts.anchor.text,
+          anchor: captureAnchor(pages[opts.anchor.blockIndex]?extractEbookPagesText([pages[opts.anchor.blockIndex]]):"",opts.anchor),
           note: opts.note,
           audioTime: -1,
           color: opts.color,
@@ -1144,7 +1180,7 @@ export function EbookReader(props: EbookReaderProps) {
         return null;
       }
     },
-    [enid, info?.title, info?.author, chapterIdx, bumpHighlights, toast],
+    [enid, info?.title, info?.author, chapterIdx, pages, bumpHighlights, toast],
   );
 
   const handleUpdateEbookHighlight = useCallback(
@@ -1507,6 +1543,11 @@ export function EbookReader(props: EbookReaderProps) {
           </button>
         </div>
       </header>
+      {bookMark && <div style={{padding:"6px 18px",fontSize:12,background:"var(--list)"}}>
+        {located ? "已定位至第 "+(located.blockIndex+1)+" 页" : "已加载书页中未能唯一定位"} · {bookMark.text.slice(0,60)}
+        <button className="sip-btn sip-btn--ghost sip-btn--sm" onClick={()=>setRebinding(!rebinding)}>{rebinding?"请重新划选文字 · 取消":"重新绑定"}</button>
+        <button className="sip-btn sip-btn--ghost sip-btn--sm" onClick={()=>setBookMark(null)}>关闭</button>
+      </div>}
 
       <div className="dd-ebook-workspace">
         {/* 左侧章节目录 + Splitter 可拖拽调宽（200px ~ 440px，默认 268px） */}

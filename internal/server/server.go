@@ -1966,20 +1966,22 @@ func (s *Server) handleListHighlights(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateHighlight(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ProductEnid  string   `json:"productEnid"`
-		ProductTitle string   `json:"productTitle"`
-		LessonEnid   string   `json:"lessonEnid"`
-		LessonKind   string   `json:"lessonKind"`
-		LessonTitle  string   `json:"lessonTitle"`
-		Author       string   `json:"author"`
-		BlockIndex   int      `json:"blockIndex"`
-		StartOffset  int      `json:"startOffset"`
-		EndOffset    int      `json:"endOffset"`
-		Text         string   `json:"text"`
-		Note         string   `json:"note"`
-		AudioTime    *float64 `json:"audioTime"`
-		Color        string   `json:"color"`
-		IsQuote      bool     `json:"isQuote"`
+		ProductEnid  string              `json:"productEnid"`
+		ProductTitle string              `json:"productTitle"`
+		LessonEnid   string              `json:"lessonEnid"`
+		LessonKind   string              `json:"lessonKind"`
+		LessonTitle  string              `json:"lessonTitle"`
+		Author       string              `json:"author"`
+		BlockIndex   int                 `json:"blockIndex"`
+		StartOffset  int                 `json:"startOffset"`
+		EndOffset    int                 `json:"endOffset"`
+		Text         string              `json:"text"`
+		Note         string              `json:"note"`
+		AudioTime    *float64            `json:"audioTime"`
+		Color        string              `json:"color"`
+		IsQuote      bool                `json:"isQuote"`
+		Tags         []string            `json:"tags"`
+		Anchor       *db.HighlightAnchor `json:"anchor"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "bad_request", "无效的划线请求")
@@ -2032,7 +2034,7 @@ func (s *Server) handleCreateHighlight(w http.ResponseWriter, r *http.Request) {
 		Note:         req.Note,
 		AudioTime:    audioTime,
 		Color:        req.Color,
-		IsQuote:      req.IsQuote,
+		IsQuote:      req.IsQuote, Tags: req.Tags, Anchor: req.Anchor,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "创建划线失败")

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -12,24 +13,35 @@ import (
 )
 
 // Highlight 划线与笔记（CONTRACT §4）。
+type HighlightAnchor struct {
+	BlockIndex  int    `json:"blockIndex"`
+	StartOffset int    `json:"startOffset"`
+	EndOffset   int    `json:"endOffset"`
+	Exact       string `json:"exact"`
+	Before      string `json:"before"`
+	After       string `json:"after"`
+}
+
 type Highlight struct {
-	ID           string  `json:"id"`
-	ProductEnid  string  `json:"productEnid"`
-	ProductTitle string  `json:"productTitle"`
-	LessonEnid   string  `json:"lessonEnid"`
-	LessonKind   string  `json:"lessonKind"`
-	LessonTitle  string  `json:"lessonTitle"`
-	Author       string  `json:"author"`
-	BlockIndex   int     `json:"blockIndex"`
-	StartOffset  int     `json:"startOffset"`
-	EndOffset    int     `json:"endOffset"`
-	Text         string  `json:"text"`
-	Note         string  `json:"note"`
-	AudioTime    float64 `json:"audioTime"`
-	Color        string  `json:"color"`
-	IsQuote      bool    `json:"isQuote"`
-	CreatedAt    int64   `json:"createdAt"`
-	UpdatedAt    int64   `json:"updatedAt"`
+	Tags         []string         `json:"tags,omitempty"`
+	Anchor       *HighlightAnchor `json:"anchor,omitempty"`
+	ID           string           `json:"id"`
+	ProductEnid  string           `json:"productEnid"`
+	ProductTitle string           `json:"productTitle"`
+	LessonEnid   string           `json:"lessonEnid"`
+	LessonKind   string           `json:"lessonKind"`
+	LessonTitle  string           `json:"lessonTitle"`
+	Author       string           `json:"author"`
+	BlockIndex   int              `json:"blockIndex"`
+	StartOffset  int              `json:"startOffset"`
+	EndOffset    int              `json:"endOffset"`
+	Text         string           `json:"text"`
+	Note         string           `json:"note"`
+	AudioTime    float64          `json:"audioTime"`
+	Color        string           `json:"color"`
+	IsQuote      bool             `json:"isQuote"`
+	CreatedAt    int64            `json:"createdAt"`
+	UpdatedAt    int64            `json:"updatedAt"`
 }
 
 // HighlightFilter 查询条件。
@@ -44,17 +56,63 @@ type HighlightFilter struct {
 
 // HighlightPatch 更新字段。
 type HighlightPatch struct {
-	Note    *string `json:"note"`
-	Color   *string `json:"color"`
-	IsQuote *bool   `json:"isQuote"`
+	Tags    *[]string        `json:"tags"`
+	Anchor  *HighlightAnchor `json:"anchor"`
+	Note    *string          `json:"note"`
+	Color   *string          `json:"color"`
+	IsQuote *bool            `json:"isQuote"`
 }
 
-const highlightCols = `id,product_enid,product_title,lesson_enid,lesson_kind,lesson_title,author,block_index,start_offset,end_offset,text,note,audio_time,color,is_quote,created_at,updated_at`
+func (h Highlight) Metadata() string {
+	raw, _ := json.Marshal(struct {
+		Tags   []string         `json:"tags,omitempty"`
+		Anchor *HighlightAnchor `json:"anchor,omitempty"`
+	}{h.Tags, h.Anchor})
+	return string(raw)
+}
+
+func (h *Highlight) normalizeMetadata() error {
+	seen := map[string]bool{}
+	tags := []string{}
+	for _, tag := range h.Tags {
+		tag = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(tag), "#"))
+		if tag == "" || seen[tag] {
+			continue
+		}
+		if len([]rune(tag)) > 32 || len(tags) >= 20 {
+			return errors.New("标签超出限制")
+		}
+		tags = append(tags, tag)
+		seen[tag] = true
+	}
+	h.Tags = tags
+	if a := h.Anchor; a != nil {
+		if a.BlockIndex < 0 || a.StartOffset < 0 || a.EndOffset <= a.StartOffset || strings.TrimSpace(a.Exact) == "" ||
+			len(a.Before) > 512 || len(a.After) > 512 {
+			return errors.New("无效的划线定位")
+		}
+		h.BlockIndex, h.StartOffset, h.EndOffset = a.BlockIndex, a.StartOffset, a.EndOffset
+	}
+	return nil
+}
+
+const highlightCols = `id,product_enid,product_title,lesson_enid,lesson_kind,lesson_title,author,block_index,start_offset,end_offset,text,note,audio_time,color,is_quote,created_at,updated_at,metadata`
 
 func scanHighlight(sc interface{ Scan(...any) error }) (Highlight, error) {
 	var h Highlight
 	var iq int
-	err := sc.Scan(&h.ID, &h.ProductEnid, &h.ProductTitle, &h.LessonEnid, &h.LessonKind, &h.LessonTitle, &h.Author, &h.BlockIndex, &h.StartOffset, &h.EndOffset, &h.Text, &h.Note, &h.AudioTime, &h.Color, &iq, &h.CreatedAt, &h.UpdatedAt)
+	var meta string
+	err := sc.Scan(&h.ID, &h.ProductEnid, &h.ProductTitle, &h.LessonEnid, &h.LessonKind, &h.LessonTitle, &h.Author, &h.BlockIndex, &h.StartOffset, &h.EndOffset, &h.Text, &h.Note, &h.AudioTime, &h.Color, &iq, &h.CreatedAt, &h.UpdatedAt, &meta)
+	if err == nil && meta != "" {
+		var m struct {
+			Tags   []string
+			Anchor *HighlightAnchor
+		}
+		if err = json.Unmarshal([]byte(meta), &m); err == nil {
+			h.Tags = m.Tags
+			h.Anchor = m.Anchor
+		}
+	}
 	h.IsQuote = iq == 1
 	return h, err
 }
@@ -76,6 +134,9 @@ func ValidHighlightColor(c string) bool {
 
 // CreateHighlight 新建划线并写入 FTS5 索引。
 func (d *DB) CreateHighlight(h Highlight) (Highlight, error) {
+	if err := h.normalizeMetadata(); err != nil {
+		return Highlight{}, err
+	}
 	if h.ID == "" {
 		h.ID = newID()
 	}
@@ -120,9 +181,9 @@ func (d *DB) CreateHighlight(h Highlight) (Highlight, error) {
 		}
 	}
 
-	_, err = tx.Exec(`INSERT INTO highlights(id,product_enid,product_title,lesson_kind,lesson_enid,lesson_title,author,block_index,start_offset,end_offset,text,note,audio_time,color,is_quote,created_at,updated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		h.ID, h.ProductEnid, h.ProductTitle, h.LessonKind, h.LessonEnid, h.LessonTitle, h.Author, h.BlockIndex, h.StartOffset, h.EndOffset, h.Text, h.Note, h.AudioTime, h.Color, b2i(h.IsQuote), h.CreatedAt, h.UpdatedAt)
+	_, err = tx.Exec(`INSERT INTO highlights(id,product_enid,product_title,lesson_kind,lesson_enid,lesson_title,author,block_index,start_offset,end_offset,text,note,audio_time,color,is_quote,created_at,updated_at,metadata)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		h.ID, h.ProductEnid, h.ProductTitle, h.LessonKind, h.LessonEnid, h.LessonTitle, h.Author, h.BlockIndex, h.StartOffset, h.EndOffset, h.Text, h.Note, h.AudioTime, h.Color, b2i(h.IsQuote), h.CreatedAt, h.UpdatedAt, h.Metadata())
 	if err != nil {
 		return Highlight{}, err
 	}
@@ -149,7 +210,15 @@ func (d *DB) GetHighlight(id string) (Highlight, error) {
 
 // UpdateHighlight 更新划线笔记、颜色、金句标记并同步 FTS5。
 func (d *DB) UpdateHighlight(id string, p HighlightPatch) (Highlight, error) {
-	h, err := d.GetHighlight(id)
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return Highlight{}, err
+	}
+	defer tx.Rollback()
+	h, err := scanHighlight(tx.QueryRow(`SELECT `+highlightCols+` FROM highlights WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return h, ErrNotFound
+	}
 	if err != nil {
 		return h, err
 	}
@@ -162,21 +231,24 @@ func (d *DB) UpdateHighlight(id string, p HighlightPatch) (Highlight, error) {
 	if p.IsQuote != nil {
 		h.IsQuote = *p.IsQuote
 	}
-	h.UpdatedAt = d.now().Unix()
-
-	tx, err := d.sql.Begin()
-	if err != nil {
+	if p.Tags != nil {
+		h.Tags = *p.Tags
+	}
+	if p.Anchor != nil {
+		h.Anchor = p.Anchor
+	}
+	if err := h.normalizeMetadata(); err != nil {
 		return Highlight{}, err
 	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE highlights SET note=?, color=?, is_quote=?, updated_at=? WHERE id=?`, h.Note, h.Color, b2i(h.IsQuote), h.UpdatedAt, id); err != nil {
+	h.UpdatedAt = d.now().Unix()
+	if _, err := tx.Exec(`UPDATE highlights SET note=?, color=?, is_quote=?, updated_at=?, block_index=?, start_offset=?,end_offset=?,metadata=? WHERE id=?`, h.Note, h.Color, b2i(h.IsQuote), h.UpdatedAt, h.BlockIndex, h.StartOffset, h.EndOffset, h.Metadata(), id); err != nil {
 		return Highlight{}, err
 	}
 	if err := indexDoc(tx, "highlight", h.ID, h.ProductEnid, h.LessonTitle, h.Text+"\n"+h.Note); err != nil {
 		return Highlight{}, err
 	}
 	front, back := buildHighlightCardFrontBack(h)
-	_, _ = tx.Exec(`UPDATE review_cards SET front=?, back=? WHERE source_id=?`, front, back, "hl:"+h.ID)
+	_, _ = tx.Exec(`UPDATE review_cards SET front=?, back=?,block_index=? WHERE source_id=?`, front, back, h.BlockIndex, "hl:"+h.ID)
 	if err := tx.Commit(); err != nil {
 		return Highlight{}, err
 	}

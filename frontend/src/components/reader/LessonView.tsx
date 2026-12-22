@@ -49,6 +49,7 @@ import { FeynmanDrawer } from "../companion/FeynmanDrawer";
 import { CompanionPlayer } from "../player/CompanionPlayer";
 import { useReaderBridge } from "./bridge";
 import { computeEffectiveReaderWidth } from "./readingLayout";
+import { captureAnchor, locateHighlights, nearestBlock } from "./relocate";
 import { rangeToAnchor, segmentRuns, type Anchor } from "./offsets";
 import { SelectionToolbar, type ToolbarTarget } from "./SelectionToolbar";
 import "./reader.css";
@@ -183,7 +184,10 @@ export function LessonView(props: LessonViewProps) {
   const fromCatalog = Boolean(route.fromCatalog);
 
   const detail = useReaderBridge((s) => s.detail);
-  const highlights = useReaderBridge((s) => s.highlights);
+  const rawHighlights = useReaderBridge((s) => s.highlights);
+  const { found: highlights, missing } = useMemo(() => locateHighlights(detail?.blocks || [], rawHighlights), [detail, rawHighlights]);
+  const [repairId, setRepairId] = useState("");
+  const repair = missing.find(h => h.id === repairId);
   const focusReq = useReaderBridge((s) => s.focusReq);
   const setBridgeDetail = useReaderBridge((s) => s.setDetail);
   const setBridgeHighlights = useReaderBridge((s) => s.setHighlights);
@@ -400,7 +404,7 @@ export function LessonView(props: LessonViewProps) {
 
   useEffect(() => {
     if (loading || !detail) return;
-    if (typeof route.blockIndex === "number") {
+    if (!route.highlightId && typeof route.blockIndex === "number") {
       const t = window.setTimeout(() => flashAndScrollBlock(route.blockIndex!), 100);
       return () => window.clearTimeout(t);
     }
@@ -416,7 +420,8 @@ export function LessonView(props: LessonViewProps) {
   // 伴读栏点击某条划线 → 滚动定位
   useEffect(() => {
     if (!focusReq || !detail) return;
-    flashAndScrollBlock(focusReq.blockIndex);
+    const block = focusReq.highlightId ? highlights.find(h=>h.id===focusReq.highlightId)?.blockIndex : focusReq.blockIndex;
+    if (block != null) flashAndScrollBlock(block);
   }, [focusReq, detail, flashAndScrollBlock]);
 
   // 滚动活跃阅读：每 15 秒上报一次 modality:"read" 脉冲
@@ -527,6 +532,18 @@ export function LessonView(props: LessonViewProps) {
       setToolbarTarget((prev) => (prev?.mode === "selection" ? null : prev));
       return;
     }
+    if (repair) {
+      sel.removeAllRanges();
+      if (window.confirm("将原笔记重新关联到「" + anchor.text.slice(0,80) + "」？原摘录会保留。")) {
+        const context = captureAnchor(detail.blocks[anchor.blockIndex].text || "", anchor);
+        void api.updateHighlight(repair.id,{ anchor: context }).then(h => {
+          if (useReaderBridge.getState().detail === detail) upsertBridgeHighlight(h);
+          bumpHighlights();
+          setRepairId("");
+        }).catch(e => toast(e.message,"error"));
+      }
+      return;
+    }
     const r = range.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) return;
     setToolbarTarget({
@@ -534,7 +551,7 @@ export function LessonView(props: LessonViewProps) {
       anchor,
       rect: { top: r.top, bottom: r.bottom, left: r.left, width: r.width },
     });
-  }, [detail]);
+  }, [detail,repair,upsertBridgeHighlight,bumpHighlights,toast]);
 
   const handleOpenExistingHighlight = useCallback(
     (e: React.MouseEvent<HTMLElement>, hl: Highlight, openNoteInitially = false) => {
@@ -591,6 +608,7 @@ export function LessonView(props: LessonViewProps) {
           blockIndex: opts.anchor.blockIndex,
           startOffset: opts.anchor.startOffset,
           endOffset: opts.anchor.endOffset,
+          anchor: captureAnchor(detail.blocks[opts.anchor.blockIndex].text || "",opts.anchor),
           text: opts.anchor.text,
           note: opts.note,
           audioTime: opts.audioTime,
@@ -1654,6 +1672,18 @@ export function LessonView(props: LessonViewProps) {
 
             {/* 顶部固定伴听播放器 + 可选视频 */}
             <CompanionPlayer detail={detail} />
+            {missing.length > 0 && <details open={!!repair || !!missing.find(h=>h.id===route.highlightId)} style={{fontSize:13,marginBottom:16}}>
+              <summary style={{cursor:"pointer"}}>有 {missing.length} 条划线待重新定位 · 原笔记已保留</summary>
+              {missing.map(h => <div key={h.id} style={{marginBlock:8}}>
+                {h.text.slice(0,100)} <button className="sip-btn sip-btn--secondary sip-btn--sm" onClick={()=>{
+                  if (repair === h) {setRepairId("");return;}
+                  setRepairId(h.id);
+                  const i=nearestBlock(detail.blocks,h.anchor?.exact || h.text);
+                  if(i>=0) flashAndScrollBlock(i);
+                  toast("请在正文重新划选对应文字，确认后绑定","info");
+                }}>{repair === h ? "取消重新绑定" : "重新绑定"}</button>
+              </div>)}
+            </details>}
 
             {/* 未购/未登录听书仅返回公开音频导读提纲时的温润纸感提示卡 */}
             {detail.isSummaryFallback ? (

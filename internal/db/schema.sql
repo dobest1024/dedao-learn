@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS highlights (
     note TEXT NOT NULL DEFAULT '',
     audio_time REAL NOT NULL DEFAULT -1,
     color TEXT NOT NULL DEFAULT 'amber',
+    metadata TEXT NOT NULL DEFAULT '{}',
     is_quote INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL

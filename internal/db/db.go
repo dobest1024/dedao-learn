@@ -87,6 +87,7 @@ func (d *DB) migrate() error {
 	}
 	// 增量幂等列迁移（兼容旧版 learn.db）
 	for _, alter := range []string{
+		`ALTER TABLE highlights ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'`,
 		`ALTER TABLE products ADD COLUMN in_library INTEGER NOT NULL DEFAULT 1`,
 		`ALTER TABLE products ADD COLUMN course_synced_at INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE articles ADD COLUMN is_free_try INTEGER NOT NULL DEFAULT 0`,

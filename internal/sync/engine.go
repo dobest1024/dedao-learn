@@ -1313,8 +1313,8 @@ func (highlightsAdapter) ApplyLocal(_ *Engine, sqlDB *sql.DB, upserts []syncReco
 			h.CreatedAt = h.UpdatedAt
 		}
 		if _, err := tx.Exec(`INSERT INTO highlights(
-id,product_enid,product_title,lesson_kind,lesson_enid,lesson_title,author,block_index,start_offset,end_offset,text,note,audio_time,color,is_quote,created_at,updated_at
-) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+id,product_enid,product_title,lesson_kind,lesson_enid,lesson_title,author,block_index,start_offset,end_offset,text,note,audio_time,color,is_quote,created_at,updated_at,metadata
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
  product_enid=excluded.product_enid,
  product_title=excluded.product_title,
@@ -1329,12 +1329,12 @@ ON CONFLICT(id) DO UPDATE SET
  note=excluded.note,
  audio_time=excluded.audio_time,
  color=excluded.color,
- is_quote=excluded.is_quote,
+ is_quote=excluded.is_quote,metadata=excluded.metadata,
  created_at=excluded.created_at,
  updated_at=excluded.updated_at`,
 			h.ID, h.ProductEnid, h.ProductTitle, h.LessonKind, h.LessonEnid, h.LessonTitle, h.Author,
 			h.BlockIndex, h.StartOffset, h.EndOffset, h.Text, h.Note, h.AudioTime, h.Color,
-			boolToInt(h.IsQuote), h.CreatedAt, h.UpdatedAt,
+			boolToInt(h.IsQuote), h.CreatedAt, h.UpdatedAt, h.Metadata(),
 		); err != nil {
 			return err
 		}

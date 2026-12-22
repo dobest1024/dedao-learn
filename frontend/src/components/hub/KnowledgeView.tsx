@@ -1,3 +1,4 @@
+import { TagEditor } from "./TagEditor";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   BarChart3,
@@ -106,15 +107,24 @@ export function KnowledgeView() {
     }
   }, [toast]);
 
+  const [tag, setTag] = useState("");
+  const tags = useMemo(()=>[...new Set(allHighlights.flatMap(h=>h.tags || []))].sort(),[allHighlights]);
+  const request = React.useRef(0);
   const load = useCallback(async () => {
+    const id = ++request.current;
     setLoading(true);
     try {
-      const res = await api.highlights({ limit: 500 });
-      setAllHighlights(res.list || []);
+      const list: Highlight[] = [];
+      while (id === request.current) {
+        const res = await api.highlights({limit:500,offset:list.length});
+        list.push(...(res.list || []));
+        if (!res.list?.length || !res.total || list.length >= res.total) break;
+      }
+      if (id === request.current) setAllHighlights(list);
     } catch (e) {
       toast((e as Error).message || "加载知识本失败", "error");
     } finally {
-      setLoading(false);
+      if(id === request.current) setLoading(false);
     }
   }, [toast]);
 
@@ -173,15 +183,16 @@ export function KnowledgeView() {
   const visible = useMemo(() => {
     const kw = query.trim().toLowerCase();
     return allHighlights.filter((h) => {
+      if(tag && !h.tags?.includes(tag)) return false;
       if (productFilter && h.productEnid !== productFilter) return false;
       if (colorFilter && h.color !== colorFilter) return false;
       if (kw) {
-        const hay = `${h.text} ${h.note} ${h.productTitle} ${h.lessonTitle} ${h.author}`.toLowerCase();
+        const hay = (h.tags || []).join(" ") + " " + `${h.text} ${h.note} ${h.productTitle} ${h.lessonTitle} ${h.author}`.toLowerCase();
         if (!hay.includes(kw)) return false;
       }
       return true;
     });
-  }, [allHighlights, productFilter, colorFilter, query]);
+  }, [allHighlights, productFilter, colorFilter, query,tag]);
 
   const handleSaveNote = async (h: Highlight) => {
     setSavingNote(true);
@@ -485,6 +496,10 @@ export function KnowledgeView() {
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <select className="sip-input" aria-label="按标签筛选" value={tag} onChange={e=>setTag(e.target.value)} style={{height:28,maxWidth:160}}>
+            <option value="">全部标签</option>
+            {Array.from(new Set([...tags,...(tag?[tag]:[])])).map(t=><option value={t} key={t}>#{t}</option>)}
+          </select>
           <select
             value={productFilter}
             onChange={(e) => setProductFilter(e.target.value)}
@@ -625,7 +640,7 @@ export function KnowledgeView() {
                           navigate({
                             view: "ebookReader",
                             enid: h.productEnid,
-                            chapterId: ebookChapterId(h),
+                            chapterId: ebookChapterId(h), highlightId:h.id,
                           });
                           return;
                         }
@@ -697,6 +712,7 @@ export function KnowledgeView() {
                     </div>
                   </div>
 
+                  <TagEditor item={h} tags={tags} filter={setTag} />
                   {/* 原文（细包边纸卡，不用粗左竖线） */}
                   <div
                     style={{

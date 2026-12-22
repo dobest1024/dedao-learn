@@ -521,7 +521,18 @@ export interface Download {
 
 export type HighlightKind = LessonKind | "ebook";
 
+export interface HighlightAnchor {
+  blockIndex: number;
+  startOffset: number;
+  endOffset: number;
+  exact: string;
+  before: string;
+  after: string;
+}
+
 export interface Highlight {
+  tags?: string[];
+  anchor?: HighlightAnchor;
   id: string;
   productEnid: string;
   productTitle: string;
@@ -1553,7 +1564,7 @@ export const api = {
   // 划线与笔记
   highlights: (q: HighlightQuery = {}) => get<HighlightPage>(`/api/highlights${qs(q as Record<string, unknown>)}`),
   createHighlight: (h: NewHighlight) => post<Highlight>("/api/highlights", h),
-  updateHighlight: (id: string, body: { note?: string; color?: HighlightColor; isQuote?: boolean }) =>
+  updateHighlight: (id: string, body: { tags?: string[]; anchor?: HighlightAnchor; note?: string; color?: HighlightColor; isQuote?: boolean }) =>
     patch<Highlight>(`/api/highlights/${enc(id)}`, body),
   deleteHighlight: (id: string) => del<{}>(`/api/highlights/${enc(id)}`),
   exportMarkdownUrl: (product?: string) => apiUrl(`/api/export/markdown${qs({ product })}`),
