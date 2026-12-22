@@ -1337,6 +1337,41 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
       switchMockLearning("");
       loggedIn = false;
       return me();
+    case key === "GET /account/legacy-data":
+      return {
+        hasLegacy: false,
+        canClaim: false,
+        counts: {
+          highlights: 0,
+          reviewCards: 0,
+          actionItems: 0,
+          studyPulses: 0,
+          topics: 0,
+          mentalModels: 0,
+          aiThreads: 0,
+          activities: 0,
+          articleProgress: 0,
+          productProgress: 0,
+          hasMemory: false,
+        },
+      };
+    case key === "POST /account/claim-legacy":
+      return {
+        backupPath: "~/.dedao-learn/backups/legacy-mock.db",
+        claimed: {
+          highlights: 0,
+          reviewCards: 0,
+          actionItems: 0,
+          studyPulses: 0,
+          topics: 0,
+          mentalModels: 0,
+          aiThreads: 0,
+          activities: 0,
+          articleProgress: 0,
+          productProgress: 0,
+          memoryClaimed: false,
+        },
+      };
 
     case key === "GET /library/counts":
       return (["bauhinia", "odob", "ebook"] as Category[]).map((c) => ({

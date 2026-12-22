@@ -1,4 +1,5 @@
 import { BriefingCard } from "../hub/BriefingCard";
+import { LegacyClaimBanner } from "../settings/LegacyClaimBanner";
 import React, { useCallback, useEffect, useState } from "react";
 import { ArrowRight, BookOpen, Clock, Flame, GraduationCap, Headphones, Play, RefreshCw, Shuffle } from "lucide-react";
 import { api, imgUrl, type Category, type RecentItem } from "../../api/client";
@@ -41,6 +42,7 @@ export function HomeView() {
   const [recent, setRecent] = useState<RecentItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [claimVersion, setClaimVersion] = useState(0);
 
   const load = useCallback(
     async (refresh = false) => {
@@ -162,9 +164,15 @@ export function HomeView() {
 
       <div style={{ flex: 1, overflowY: "auto", padding: "24px 28px 36px" }}>
         <div style={{ maxWidth: 960, margin: "0 auto", display: "flex", flexDirection: "column", gap: 28 }}>
+          <LegacyClaimBanner
+            onClaimed={() => {
+              setClaimVersion((v) => v + 1);
+              void load(false);
+            }}
+          />
           {/* 今日 5 分钟学习台 */}
-          <TodayFocusCard />
-          <BriefingCard />
+          <TodayFocusCard key={`focus-${claimVersion}`} />
+          <BriefingCard key={`briefing-${claimVersion}`} />
 
           {/* 三类书房概览入口 */}
           <section

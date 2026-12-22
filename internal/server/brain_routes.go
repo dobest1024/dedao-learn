@@ -20,13 +20,13 @@ const quickPromptsSettingsKey = "ai_quick_prompts_v1"
 
 func (s *Server) registerBrainRoutes(mux *http.ServeMux) {
 	// 模块 1：AI 阅读记忆（MEMORY.md）与自定义快捷指令
-	mux.HandleFunc("GET /api/ai/memory", s.handleGetAIMemory)
-	mux.HandleFunc("PUT /api/ai/memory", s.handlePutAIMemory)
+	mux.HandleFunc("GET /api/ai/memory", s.accountHandler(s.handleGetAIMemory, false))
+	mux.HandleFunc("PUT /api/ai/memory", s.accountHandler(s.handlePutAIMemory, false))
 	mux.HandleFunc("GET /api/ai/quick-prompts", s.handleGetQuickPrompts)
 	mux.HandleFunc("PUT /api/ai/quick-prompts", s.handlePutQuickPrompts)
 
 	// 模块 2：无感知识关联与「问我的整个书房」
-	mux.HandleFunc("GET /api/brain/connections", s.handleBrainConnections)
+	mux.HandleFunc("GET /api/brain/connections", s.accountHandler(s.handleBrainConnections, false))
 	mux.HandleFunc("POST /api/brain/ask", s.handleBrainAsk)
 
 	// 模块 3：内嵌 Loopback MCP 管理接口
@@ -160,8 +160,14 @@ func (s *Server) handleBrainAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	citations, err := brain.RetrieveForAsk(s.db, q, req.ProductEnids, 10)
-	if err != nil {
+	var expectedUID string
+	var citations []brain.AskCitation
+	if err := s.withAccountReadLock(func() error {
+		expectedUID = s.activeUID()
+		var rErr error
+		citations, rErr = brain.RetrieveForAsk(s.db, q, req.ProductEnids, 10)
+		return rErr
+	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "检索本地书房失败")
 		return
 	}
@@ -175,7 +181,7 @@ func (s *Server) handleBrainAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 可选持久化：传入 threadId 或 saveThread:true 时，流结束后写入 ai_threads 并在末帧返回 threadId
+	// 可选持久化：传入 threadId 或 saveThread:true 时，流结束后校验账号未切换再写入 ai_threads
 	persist := strings.TrimSpace(req.ThreadID) != "" || req.SaveThread
 	finish := func(answer string) {
 		done := map[string]any{"done": true}
@@ -184,9 +190,12 @@ func (s *Server) handleBrainAsk(w http.ResponseWriter, r *http.Request) {
 			if len(req.ProductEnids) > 0 {
 				targetKey = strings.Join(req.ProductEnids, ",")
 			}
-			if id := s.persistThreadTurn(req.ThreadID, "brain", targetKey, q, answer, citations, req.ProductEnids); id != "" {
-				done["threadId"] = id
-			}
+			_ = s.withAccountWriteCheck(expectedUID, func() error {
+				if id := s.persistThreadTurn(req.ThreadID, "brain", targetKey, q, answer, citations, req.ProductEnids); id != "" {
+					done["threadId"] = id
+				}
+				return nil
+			})
 		}
 		_ = writeSSEEvent(w, fl, done)
 	}
@@ -837,8 +846,31 @@ func (s *Server) handleWeeklyDigest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	metrics, err := s.db.CollectWeeklyMetrics()
-	if err != nil {
+	var expectedUID, scope, cacheKey string
+	var metrics db.WeeklyRawMetrics
+	var cachedResp *weeklyDigestResponse
+	if err := s.withAccountReadLock(func() error {
+		expectedUID = s.activeUID()
+		var sErr error
+		scope, sErr = s.db.LearningScope()
+		if sErr != nil {
+			return sErr
+		}
+		metrics, sErr = s.db.CollectWeeklyMetrics()
+		if sErr != nil {
+			return sErr
+		}
+		cacheKey = scope + ":" + metrics.WeekKey
+		if !refresh {
+			if raw, _, _, ok, err := s.db.GetEntityCache("weekly_digest", cacheKey); err == nil && ok && strings.TrimSpace(raw) != "" {
+				var cached weeklyDigestResponse
+				if json.Unmarshal([]byte(raw), &cached) == nil && strings.TrimSpace(cached.SummaryMarkdown) != "" {
+					cachedResp = &cached
+				}
+			}
+		}
+		return nil
+	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "汇总本周学习数据失败")
 		return
 	}
@@ -857,21 +889,16 @@ func (s *Server) handleWeeklyDigest(w http.ResponseWriter, r *http.Request) {
 		RecentLessons:       metrics.RecentLessons,
 		OpenActions:         metrics.OpenActions,
 		RecommendedFinishUp: metrics.RecommendedFinishUp,
-		UpdatedAt:           time.Now().Unix(),
+		UpdatedAt:           s.db.Now().Unix(),
 	}
 
-	if !refresh {
-		if raw, _, _, ok, err := s.db.GetEntityCache("weekly_digest", metrics.WeekKey); err == nil && ok && strings.TrimSpace(raw) != "" {
-			var cached weeklyDigestResponse
-			if json.Unmarshal([]byte(raw), &cached) == nil && strings.TrimSpace(cached.SummaryMarkdown) != "" {
-				out.SummaryMarkdown, out.IsFallback, out.UpdatedAt = cached.SummaryMarkdown, cached.IsFallback, cached.UpdatedAt
-				if out.IsFallback {
-					out.SummaryMarkdown = buildFallbackWeeklyDigest(metrics)
-				}
-				writeOK(w, out)
-				return
-			}
+	if cachedResp != nil {
+		out.SummaryMarkdown, out.IsFallback, out.UpdatedAt = cachedResp.SummaryMarkdown, cachedResp.IsFallback, cachedResp.UpdatedAt
+		if out.IsFallback {
+			out.SummaryMarkdown = buildFallbackWeeklyDigest(metrics)
 		}
+		writeOK(w, out)
+		return
 	}
 
 	target := s.resolveAITarget(r.Context(), ai.ScenarioGuide, providerID, model)
@@ -886,7 +913,12 @@ func (s *Server) handleWeeklyDigest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if raw, err := json.Marshal(out); err == nil {
-		_ = s.db.PutEntityCache("weekly_digest", metrics.WeekKey, string(raw), 0)
+		if err := s.withAccountWriteCheck(expectedUID, func() error {
+			return s.db.PutEntityCache("weekly_digest", cacheKey, string(raw), 0)
+		}); errors.Is(err, errAccountChanged) {
+			writeErr(w, http.StatusConflict, "account_changed", "账号已切换，请重试")
+			return
+		}
 	}
 	writeOK(w, out)
 }

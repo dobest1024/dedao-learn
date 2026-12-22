@@ -200,6 +200,10 @@ func New(cfg Config) (*Server, error) {
 		lessonUpgradeTried: map[string]time.Time{},
 		commentLimits:      map[string]time.Time{},
 	}
+	mcpSrv.AccountGuard = func(fn func() error) error {
+		return s.withAccountReadLock(fn)
+	}
+	ai.RegisterMemoryScopeProvider(cfg.DataDir, d.LearningScope)
 	if s.backend != nil {
 		s.libraryUID = s.activeUID()
 		if err := d.ActivateLibrary(s.libraryUID); err != nil {
@@ -218,6 +222,7 @@ func New(cfg Config) (*Server, error) {
 
 // Close 释放后台电子书预取、课程文稿预取、离线下载队列与数据库连接。
 func (s *Server) Close() error {
+	ai.UnregisterMemoryScopeProvider(s.cfg.DataDir)
 	if s.mcpSrv != nil {
 		_ = s.mcpSrv.Close()
 	}
@@ -316,11 +321,13 @@ func (s *Server) buildMux() http.Handler {
 	mux.HandleFunc("POST /api/auth/cookie", s.accountHandler(s.handleLoginCookie, true))
 	mux.HandleFunc("POST /api/auth/switch", s.accountHandler(s.handleSwitchAccount, true))
 	mux.HandleFunc("POST /api/auth/logout", s.accountHandler(s.handleLogout, true))
+	mux.HandleFunc("GET /api/account/legacy-data", s.accountHandler(s.handleGetLegacyData, false))
+	mux.HandleFunc("POST /api/account/claim-legacy", s.accountHandler(s.handleClaimLegacyData, true))
 
 	// 书房
 	mux.HandleFunc("GET /api/library/counts", s.accountHandler(s.handleLibraryCounts, false))
 	mux.HandleFunc("GET /api/library", s.accountHandler(s.handleLibrary, false))
-	mux.HandleFunc("PATCH /api/products/{enid}", s.handlePatchProduct)
+	mux.HandleFunc("PATCH /api/products/{enid}", s.accountHandler(s.handlePatchProduct, false))
 	mux.HandleFunc("GET /api/recent", s.accountHandler(s.handleRecent, false))
 
 	// 官方全库与全站搜索（免登录可用）
@@ -436,6 +443,10 @@ func (s *Server) writeBackendErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusNotFound, "not_found", "目标记录不存在")
 		return
 	}
+	if errors.Is(err, db.ErrInvalidInput) {
+		writeErr(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	if ue, ok := asUpstreamError(err); ok {
 		switch ue.Kind {
 		case "unauthorized":
@@ -509,7 +520,7 @@ func (s *Server) authStateInt() int {
 	return 0
 }
 
-// activeUID 返回当前已登录激活账号的 uidHazy（纯内存会话读取，0 次网络请求；未登录返回 ""）。
+// activeUID 返回当前已登录激活账号的 uidHazy（纯内存会话读取，0 次网络请求；未登录或缺失 UIDHazy 返回 ""）。
 func (s *Server) activeUID() string {
 	if s.backend == nil || !s.backend.LoggedIn() {
 		return ""
@@ -519,7 +530,7 @@ func (s *Server) activeUID() string {
 			return strings.TrimSpace(a.UIDHazy)
 		}
 	}
-	return "__authed__"
+	return ""
 }
 
 // ───────────────────────── 应用与认证 ─────────────────────────
@@ -1954,6 +1965,7 @@ func (s *Server) handleListHighlights(w http.ResponseWriter, r *http.Request) {
 		Product: strings.TrimSpace(q.Get("product")),
 		Lesson:  strings.TrimSpace(q.Get("lesson")),
 		Color:   color,
+		Tag:     strings.TrimSpace(q.Get("tag")),
 		Q:       q.Get("q"),
 		Limit:   limit,
 		Offset:  offset,
@@ -2038,6 +2050,10 @@ func (s *Server) handleCreateHighlight(w http.ResponseWriter, r *http.Request) {
 		IsQuote:      req.IsQuote, Tags: req.Tags, Anchor: req.Anchor,
 	})
 	if err != nil {
+		if errors.Is(err, db.ErrInvalidInput) {
+			writeErr(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "internal", "创建划线失败")
 		return
 	}

@@ -18,12 +18,14 @@ import (
 // App 绑定到 Wails 前端（window.go.main.App），在 127.0.0.1 随机端口托管同一套 HTTP/SSE 服务。
 // 采用懒启动（OnStartup / APIBase / Handler 触发），避免 wails build 生成绑定阶段触碰本地数据目录。
 type App struct {
-	ctx      context.Context
-	initOnce sync.Once
-	initErr  error
-	srv      *server.Server
-	httpSrv  *http.Server
-	apiBase  string
+	ctx        context.Context
+	initOnce   sync.Once
+	initErr    error
+	srv        *server.Server
+	httpSrv    *http.Server
+	apiBase    string
+	readMu     sync.Mutex
+	readCancel context.CancelFunc
 }
 
 // NewApp 创建桌面应用宿主实例。

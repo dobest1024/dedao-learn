@@ -435,6 +435,8 @@ func TestLegacyReviewMigration(t *testing.T) {
 	start := strings.Index(schemaSQL, "CREATE TABLE IF NOT EXISTS review_cards (")
 	legacy := strings.SplitN(schemaSQL[start:], ");", 2)[0] + ");"
 	legacy = strings.Replace(legacy, "owner TEXT NOT NULL DEFAULT '',", "", 1)
+	legacy = strings.Replace(legacy, "PRIMARY KEY (owner, id),", "PRIMARY KEY (id),", 1)
+	legacy = strings.Replace(legacy, "UNIQUE(owner, source_id)", "UNIQUE(source_id)", 1)
 	legacy = strings.Replace(legacy, "UNIQUE(owner,source_id)", "UNIQUE(source_id)", 1)
 	if _, err = d.Exec(legacy + `INSERT INTO review_cards(id,source_id,front,due_at,created_at,reps) VALUES('orig','hl:old','原卡片',10,9,7)`); err != nil {
 		t.Fatal(err)

@@ -320,8 +320,20 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 
 只有在确认旧库全部学习记录属于同一个人时，才可使用下方的离线迁移。多人共用过的库请保留原件，勿批量认领。先用新版登录目标账号，确认当前账号并完全退出应用。在仓库根目录执行以下命令，将路径换为这台设备的实际数据库路径。脚本不会连接网络。
 
+### 历史未归属数据认领（推荐应用内操作）
+
+所有 9 张个人数据表（`highlights`、`review_cards`、`action_items`、`study_pulses`、`study_topics`、`study_topic_sources`、`mental_models`、`ai_threads`、`activity_history`）均按 `owner` 作用域隔离；8 张带 `id` 的表与 `doc_embeddings` 采用复合主键 `PRIMARY KEY (owner, id)` / `PRIMARY KEY (owner, doc_key)`。阅读记忆文件按作用域分片（`<dataDir>/MEMORY.md` 仅用于空作用域，登录账号使用 `<dataDir>/memory/MEMORY-<sha256(scope)[:16]>.md`）。云同步配置与状态（`sync_config_v1` / `sync_state_v1`）及全部 7 个同步域均按作用域隔离。
+
+- `GET /api/account/legacy-data` → `{"ok":true,"data":{"hasLegacy":bool,"canClaim":bool,"counts":{"highlights":int,"reviewCards":int,"actionItems":int,"studyPulses":int,"topics":int,"mentalModels":int,"aiThreads":int,"activities":int,"articleProgress":int,"productProgress":int,"hasMemory":bool}}}`
+  - 当未登录或 `learning_account.scope` 不是有效 `uid:...`（如 `""`、`"guest"`、`"uid:__authed__"`）时返回 `canClaim: false`。
+- `POST /api/account/claim-legacy` → `{"ok":true,"data":{"backupPath":string,"claimed":{"highlights":int,"reviewCards":int,"actionItems":int,"studyPulses":int,"topics":int,"mentalModels":int,"aiThreads":int,"activities":int,"articleProgress":int,"productProgress":int,"memoryClaimed":bool}}}`
+  - 执行前自动在 `<dataDir>/backups/` 生成时间戳 `VACUUM INTO` 备份并立即 `chmod 0600`；在单个 `BEGIN IMMEDIATE` 事务中冲突安全地迁移/合并全部 9 张个人表、进度快照与个人向量，并按需以 `0600` 复制 `MEMORY.md` 至当前账号分片。
+  - 当未登录或 `scope` 非有效 `uid:...` 时返回 HTTP `400 bad_request`。
+
+#### 离线应急 SQL 脚本（仅在无法通过应用内认领时使用）
+
 ```sh
-sqlite3 -bail "/path/to/learn.db" < scripts/restore-single-owner.sql
+umask 077 && sqlite3 -bail "/path/to/learn.db" < scripts/restore-single-owner.sql
 ```
 
-脚本会在当前目录生成完整备份 `learn-before-account-restore.db`。请将备份作为个人数据妥善保管。若已有非空同名备份、未登录或复习来源冲突，脚本会停止。迁移保留新版已有的阅读断点。重新打开应用后可刷新每日简报。多台设备请先在保存完整历史的单台设备上迁移，再通过新版同步。
+脚本会在当前目录生成完整备份 `learn-before-account-restore.db`（配合 `umask 077` 确保权限为 `0600`）。请将备份作为个人数据妥善保管。若已有非空同名备份、未登录或为 `uid:__authed__`，脚本会停止。迁移覆盖全部 9 张个人表、进度快照（`MAX(is_read)` / `MAX(progress)` / `MAX(is_pinned)` / 非空 `custom_group`）与个人向量，并在遇到 `id` / `source_id` 冲突时安全合并而非中止。重新打开应用后可刷新每日简报。多台设备请先在保存完整历史的单台设备上迁移，再通过新版同步。

@@ -37,7 +37,8 @@ import {
   type LessonKind,
   type Run,
 } from "../../api/client";
-import { DEFAULT_SETTINGS, resolveContentBackTarget, useAppStore } from "../../stores/app";
+import { DEFAULT_SETTINGS, detectWailsHost, resolveContentBackTarget, useAppStore } from "../../stores/app";
+import { isMacWails } from "../../utils/platform";
 import { trackFromDetail, usePlayerStore } from "../../stores/player";
 import {
   READER_FONTS,
@@ -222,6 +223,8 @@ export function LessonView(props: LessonViewProps) {
   const readMarkedRef = useRef<boolean>(false);
   const lessonRequest = useRef(0);
   const highlightRequest = useRef(0);
+  const scrolledHighlightRef = useRef<string | null>(null);
+  const macTrafficInset = isMacWails(detectWailsHost());
   const account = useAppStore((s) => s.user?.uidHazy);
   const loadedKeyRef = useRef<string>("");
   const prevReaderWidthRef = useRef<number>(
@@ -407,14 +410,19 @@ export function LessonView(props: LessonViewProps) {
   }, []);
 
   useEffect(() => {
+    scrolledHighlightRef.current = null;
+  }, [enid, route.highlightId]);
+
+  useEffect(() => {
     if (loading || !detail) return;
     if (!route.highlightId && typeof route.blockIndex === "number") {
       const t = window.setTimeout(() => flashAndScrollBlock(route.blockIndex!), 100);
       return () => window.clearTimeout(t);
     }
-    if (route.highlightId) {
+    if (route.highlightId && scrolledHighlightRef.current !== route.highlightId) {
       const hit = highlights.find((h) => h.id === route.highlightId);
       if (hit) {
+        scrolledHighlightRef.current = route.highlightId;
         const t = window.setTimeout(() => flashAndScrollBlock(hit.blockIndex), 100);
         return () => window.clearTimeout(t);
       }
@@ -1050,7 +1058,7 @@ export function LessonView(props: LessonViewProps) {
       }}
     >
       {/* 48px 统一顶栏 */}
-      <header className="sip-topbar dd-lesson-topbar wails-drag" style={focused ? { paddingLeft: 88 } : undefined}>
+      <header className="sip-topbar dd-lesson-topbar wails-drag" style={focused && macTrafficInset ? { paddingLeft: 88 } : undefined}>
         <button
           className="sip-btn sip-btn--ghost sip-btn--icon wails-no-drag"
           title={focused ? "退出专注 (Esc)" : "专注阅读 (F)"}

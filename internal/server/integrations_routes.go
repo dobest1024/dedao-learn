@@ -43,7 +43,7 @@ type AnkiConfig struct {
 func (s *Server) registerIntegrationRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/integrations/obsidian", s.handleGetObsidianConfig)
 	mux.HandleFunc("PUT /api/integrations/obsidian", s.handlePutObsidianConfig)
-	mux.HandleFunc("POST /api/integrations/obsidian/sync", s.handleSyncObsidian)
+	mux.HandleFunc("POST /api/integrations/obsidian/sync", s.accountHandler(s.handleSyncObsidian, false))
 
 	mux.HandleFunc("GET /api/integrations/anki", s.handleGetAnkiConfig)
 	mux.HandleFunc("PUT /api/integrations/anki", s.handlePutAnkiConfig)
@@ -538,13 +538,16 @@ func (s *Server) handleSyncAnki(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 汇总划线笔记与费曼/手动复习卡
-	if _, err := s.db.SyncHighlightReviewCards(); err != nil {
-		writeErr(w, 500, "internal", "整理复习卡片失败")
-		return
-	}
-	cards, err := s.db.ListAllReviewCards("", -1)
-	if err != nil {
+	// 汇总划线笔记与费曼/手动复习卡（短读锁内快照，绝不跨越 Anki HTTP 调用持锁）
+	var cards []db.ReviewCard
+	if err := s.withAccountReadLock(func() error {
+		if _, err := s.db.SyncHighlightReviewCards(); err != nil {
+			return err
+		}
+		var lErr error
+		cards, lErr = s.db.ListAllReviewCards("", -1)
+		return lErr
+	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "读取待同步卡片失败")
 		return
 	}

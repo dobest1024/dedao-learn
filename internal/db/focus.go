@@ -8,12 +8,12 @@ import (
 
 // CountMentalModels 返回已沉淀的思维模型数量（表不存在或查询失败返回 0）。
 func (d *DB) CountMentalModels() int {
-	return d.countTableRows(`SELECT COUNT(1) FROM mental_models`)
+	return d.countTableRows(`SELECT COUNT(1) FROM current_mental_models`)
 }
 
 // CountStudyTopics 返回主题学习数量（表不存在或查询失败返回 0）。
 func (d *DB) CountStudyTopics() int {
-	return d.countTableRows(`SELECT COUNT(1) FROM study_topics`)
+	return d.countTableRows(`SELECT COUNT(1) FROM current_study_topics`)
 }
 
 func (d *DB) countTableRows(query string) int {

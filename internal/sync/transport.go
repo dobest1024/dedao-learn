@@ -26,6 +26,8 @@ var (
 	ErrAlreadyRunning = errors.New("sync: synchronization already running")
 	// ErrNotConfigured 表示同步未启用或配置不完整。
 	ErrNotConfigured = errors.New("sync: synchronization is not configured")
+	// ErrAccountChanged 表示同步期间账号已切换，中止本地写入。
+	ErrAccountChanged = errors.New("sync: account changed during sync")
 )
 
 // SyncTransport 零服务器云同步统一传输接口。

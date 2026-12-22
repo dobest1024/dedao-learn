@@ -53,15 +53,15 @@ func (d *DB) CreateStudyTopic(title, description string) (StudyTopic, error) {
 	}
 	now := d.now().Unix()
 	t := StudyTopic{ID: newPrefixedID("tp_"), Title: truncRunes(title, 120), Description: strings.TrimSpace(description), CreatedAt: now, UpdatedAt: now}
-	_, err := d.sql.Exec(`INSERT INTO study_topics(id,title,description,living_doc,created_at,updated_at) VALUES(?,?,?,?,?,?)`,
+	_, err := d.sql.Exec(`INSERT INTO study_topics(owner,id,title,description,living_doc,created_at,updated_at) VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?)`,
 		t.ID, t.Title, t.Description, "", now, now)
 	return t, err
 }
 
 const topicSelect = `SELECT t.id, t.title, t.description, t.living_doc, t.created_at, t.updated_at,
- (SELECT COUNT(1) FROM study_topic_sources s WHERE s.topic_id=t.id),
- (SELECT COUNT(1) FROM ai_threads a WHERE a.kind='topic' AND a.target_key=t.id)
-FROM study_topics t`
+ (SELECT COUNT(1) FROM current_study_topic_sources s WHERE s.topic_id=t.id),
+ (SELECT COUNT(1) FROM current_ai_threads a WHERE a.kind='topic' AND a.target_key=t.id)
+FROM current_study_topics t`
 
 func scanTopic(sc interface{ Scan(...any) error }) (StudyTopic, error) {
 	var t StudyTopic
@@ -116,7 +116,7 @@ func (d *DB) UpdateStudyTopic(id string, p StudyTopicPatch) (StudyTopic, error) 
 		t.LivingDoc = *p.LivingDoc
 	}
 	t.UpdatedAt = d.now().Unix()
-	if _, err := d.sql.Exec(`UPDATE study_topics SET title=?, description=?, living_doc=?, updated_at=? WHERE id=?`,
+	if _, err := d.sql.Exec(`UPDATE study_topics SET title=?, description=?, living_doc=?, updated_at=? WHERE owner=(SELECT scope FROM learning_account) AND id=?`,
 		t.Title, t.Description, t.LivingDoc, t.UpdatedAt, t.ID); err != nil {
 		return StudyTopic{}, err
 	}
@@ -125,20 +125,20 @@ func (d *DB) UpdateStudyTopic(id string, p StudyTopicPatch) (StudyTopic, error) 
 
 // TouchStudyTopic 刷新专题更新时间。
 func (d *DB) TouchStudyTopic(id string) {
-	_, _ = d.sql.Exec(`UPDATE study_topics SET updated_at=? WHERE id=?`, d.now().Unix(), id)
+	_, _ = d.sql.Exec(`UPDATE study_topics SET updated_at=? WHERE owner=(SELECT scope FROM learning_account) AND id=?`, d.now().Unix(), id)
 }
 
 // DeleteStudyTopic 删除专题及其资料与对话线程。
 func (d *DB) DeleteStudyTopic(id string) error {
 	id = strings.TrimSpace(id)
-	res, err := d.sql.Exec(`DELETE FROM study_topics WHERE id=?`, id)
+	res, err := d.sql.Exec(`DELETE FROM study_topics WHERE owner=(SELECT scope FROM learning_account) AND id=?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	_, _ = d.sql.Exec(`DELETE FROM study_topic_sources WHERE topic_id=?`, id)
+	_, _ = d.sql.Exec(`DELETE FROM study_topic_sources WHERE owner=(SELECT scope FROM learning_account) AND topic_id=?`, id)
 	if threads, err := d.ListAIThreads("topic", id, 500); err == nil {
 		for _, th := range threads {
 			_ = d.DeleteAIThread(th.ID)
@@ -172,7 +172,7 @@ func (d *DB) AddStudyTopicSource(src StudyTopicSource) (StudyTopicSource, error)
 	}
 	if src.SourceKind != "note" {
 		var existing StudyTopicSource
-		err := d.sql.QueryRow(`SELECT id,topic_id,source_kind,product_enid,lesson_kind,lesson_enid,title,author,snippet,added_at FROM study_topic_sources
+		err := d.sql.QueryRow(`SELECT id,topic_id,source_kind,product_enid,lesson_kind,lesson_enid,title,author,snippet,added_at FROM current_study_topic_sources
 WHERE topic_id=? AND source_kind=? AND product_enid=? AND lesson_enid=?`, src.TopicID, src.SourceKind, src.ProductEnid, src.LessonEnid).
 			Scan(&existing.ID, &existing.TopicID, &existing.SourceKind, &existing.ProductEnid, &existing.LessonKind, &existing.LessonEnid, &existing.Title, &existing.Author, &existing.Snippet, &existing.AddedAt)
 		if err == nil {
@@ -181,7 +181,7 @@ WHERE topic_id=? AND source_kind=? AND product_enid=? AND lesson_enid=?`, src.To
 	}
 	src.ID = newPrefixedID("ts_")
 	src.AddedAt = d.now().Unix()
-	if _, err := d.sql.Exec(`INSERT INTO study_topic_sources(id,topic_id,source_kind,product_enid,lesson_kind,lesson_enid,title,author,snippet,added_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+	if _, err := d.sql.Exec(`INSERT INTO study_topic_sources(owner,id,topic_id,source_kind,product_enid,lesson_kind,lesson_enid,title,author,snippet,added_at) VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?,?)`,
 		src.ID, src.TopicID, src.SourceKind, src.ProductEnid, src.LessonKind, src.LessonEnid, src.Title, strings.TrimSpace(src.Author), strings.TrimSpace(src.Snippet), src.AddedAt); err != nil {
 		return StudyTopicSource{}, err
 	}
@@ -191,8 +191,8 @@ WHERE topic_id=? AND source_kind=? AND product_enid=? AND lesson_enid=?`, src.To
 
 // ListStudyTopicSources 列出专题资料（添加顺序）。
 func (d *DB) ListStudyTopicSources(topicID string) ([]StudyTopicSource, error) {
-	rows, err := d.sql.Query(`SELECT id,topic_id,source_kind,product_enid,lesson_kind,lesson_enid,title,author,snippet,added_at FROM study_topic_sources
-WHERE topic_id=? ORDER BY added_at ASC, rowid ASC`, strings.TrimSpace(topicID))
+	rows, err := d.sql.Query(`SELECT id,topic_id,source_kind,product_enid,lesson_kind,lesson_enid,title,author,snippet,added_at FROM current_study_topic_sources
+WHERE topic_id=? ORDER BY added_at ASC, local_row ASC`, strings.TrimSpace(topicID))
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +210,7 @@ WHERE topic_id=? ORDER BY added_at ASC, rowid ASC`, strings.TrimSpace(topicID))
 
 // DeleteStudyTopicSource 移除专题资料。
 func (d *DB) DeleteStudyTopicSource(topicID, sourceID string) error {
-	res, err := d.sql.Exec(`DELETE FROM study_topic_sources WHERE topic_id=? AND id=?`, strings.TrimSpace(topicID), strings.TrimSpace(sourceID))
+	res, err := d.sql.Exec(`DELETE FROM study_topic_sources WHERE owner=(SELECT scope FROM learning_account) AND topic_id=? AND id=?`, strings.TrimSpace(topicID), strings.TrimSpace(sourceID))
 	if err != nil {
 		return err
 	}

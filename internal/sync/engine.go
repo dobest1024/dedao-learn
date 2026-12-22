@@ -14,6 +14,7 @@ import (
 	gosync "sync"
 	"time"
 
+	"dedao-learn/internal/ai"
 	"dedao-learn/internal/db"
 	"dedao-learn/internal/sysutil"
 
@@ -26,11 +27,11 @@ const (
 	// TombstoneTTLSeconds 删除墓碑保留 90 天防复活。
 	TombstoneTTLSeconds = 90 * 24 * 60 * 60
 
-	syncConfigFileName  = "sync_config.json"
-	syncStateSettingKey = "cloud_sync_state_v1"
-	memoryFileName      = "MEMORY.md"
-	memoryItemID        = "memory_md"
-	maxMemorySyncBytes  = 64 * 1024
+	syncConfigFileName   = "sync_config.json"
+	syncConfigSettingKey = "sync_config_v1"
+	syncStateSettingKey  = "sync_state_v1"
+	memoryItemID         = "memory_md"
+	maxMemorySyncBytes   = 64 * 1024
 )
 
 // 同步模式常量。
@@ -290,9 +291,45 @@ func (e *Engine) LoadConfig() (Config, error) {
 	return e.loadConfigLocked()
 }
 
+func (e *Engine) currentScope() string {
+	if e.db == nil {
+		return ""
+	}
+	scope, err := e.db.LearningScope()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(scope)
+}
+
+func syncConfigKeyForScope(scope string) string {
+	if scope == "" {
+		return syncConfigSettingKey
+	}
+	return syncConfigSettingKey + ":" + scope
+}
+
+func syncStateKeyForScope(scope string) string {
+	if scope == "" {
+		return syncStateSettingKey
+	}
+	return syncStateSettingKey + ":" + scope
+}
+
 func (e *Engine) loadConfigLocked() (Config, error) {
 	cfg := DefaultConfig()
-	if e.dataDir == "" {
+	scope := e.currentScope()
+	if e.db != nil {
+		if raw, err := e.db.GetSetting(syncConfigKeyForScope(scope)); err == nil && strings.TrimSpace(raw) != "" {
+			if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+				return DefaultConfig(), fmt.Errorf("解析同步配置失败：%w", err)
+			}
+			normalizeConfig(&cfg)
+			return cfg, nil
+		}
+	}
+	// 仅在空作用域（未绑定账号）下兼容读取旧版根目录 sync_config.json，绝不泄露给登录账号。
+	if scope != "" || e.dataDir == "" {
 		return cfg, nil
 	}
 	raw, err := os.ReadFile(e.configPath())
@@ -468,17 +505,24 @@ func applyConfigUpdate(cfg *Config, req ConfigUpdateRequest) {
 }
 
 func (e *Engine) writeConfigLocked(cfg Config) error {
-	if e.dataDir == "" {
-		return errors.New("dataDir 不能为空")
-	}
-	if err := os.MkdirAll(e.dataDir, 0o700); err != nil {
-		return err
-	}
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	return atomicWriteFile(e.configPath(), raw, 0o600)
+	scope := e.currentScope()
+	if e.db != nil {
+		if err := e.db.SetSetting(syncConfigKeyForScope(scope), string(raw)); err != nil {
+			return err
+		}
+	}
+	// 仅在空作用域下同步写入 0600 的 sync_config.json，避免账号凭据落入共享文件。
+	if scope == "" && e.dataDir != "" {
+		if err := os.MkdirAll(e.dataDir, 0o700); err != nil {
+			return err
+		}
+		return atomicWriteFile(e.configPath(), raw, 0o600)
+	}
+	return nil
 }
 
 func atomicWriteFile(dst string, data []byte, perm os.FileMode) error {
@@ -613,7 +657,12 @@ func (e *Engine) loadPersistedState() persistedSyncState {
 	if e.db == nil {
 		return st
 	}
-	raw, err := e.db.GetSetting(syncStateSettingKey)
+	scope := e.currentScope()
+	raw, err := e.db.GetSetting(syncStateKeyForScope(scope))
+	if (err != nil || strings.TrimSpace(raw) == "") && scope == "" {
+		// 兼容读取旧键 cloud_sync_state_v1
+		raw, err = e.db.GetSetting("cloud_sync_state_v1")
+	}
 	if err != nil || strings.TrimSpace(raw) == "" {
 		return st
 	}
@@ -632,12 +681,32 @@ func (e *Engine) savePersistedState(st persistedSyncState) error {
 	if err != nil {
 		return err
 	}
-	return e.db.SetSetting(syncStateSettingKey, string(raw))
+	return e.db.SetSetting(syncStateKeyForScope(e.currentScope()), string(raw))
+}
+
+// RunOptions 可选的同步锁/账号守卫回调，确保远端 I/O 期间不持有账号锁。
+type RunOptions struct {
+	WithReadLock  func(fn func() error) error
+	WithWriteLock func(fn func() error) error
 }
 
 // Run 按持久化配置执行一次全站双向增量同步。
 func (e *Engine) Run(ctx context.Context) (SyncRunResult, error) {
-	cfg, err := e.LoadConfig()
+	return e.RunWithOptions(ctx, RunOptions{})
+}
+
+// RunWithOptions 按持久化配置执行同步，并在本地读写阶段调用可选账号守卫。
+func (e *Engine) RunWithOptions(ctx context.Context, opts RunOptions) (SyncRunResult, error) {
+	var cfg Config
+	var err error
+	if opts.WithReadLock != nil {
+		err = opts.WithReadLock(func() error {
+			cfg, err = e.LoadConfig()
+			return err
+		})
+	} else {
+		cfg, err = e.LoadConfig()
+	}
 	if err != nil {
 		return SyncRunResult{}, err
 	}
@@ -648,11 +717,15 @@ func (e *Engine) Run(ctx context.Context) (SyncRunResult, error) {
 	if err != nil {
 		return SyncRunResult{}, errors.New(redactSecret(err.Error(), cfg.WebDAVPassword))
 	}
-	return e.RunWithTransport(ctx, cfg, tr)
+	return e.runWithTransportAndOptions(ctx, cfg, tr, opts)
 }
 
 // RunWithTransport 使用指定传输后端执行一次双向增量同步（便于测试注入自定义或统计型 Transport）。
 func (e *Engine) RunWithTransport(ctx context.Context, cfg Config, tr SyncTransport) (SyncRunResult, error) {
+	return e.runWithTransportAndOptions(ctx, cfg, tr, RunOptions{})
+}
+
+func (e *Engine) runWithTransportAndOptions(ctx context.Context, cfg Config, tr SyncTransport, opts RunOptions) (SyncRunResult, error) {
 	if e.db == nil {
 		return SyncRunResult{}, errors.New("sync engine: database is nil")
 	}
@@ -688,11 +761,25 @@ func (e *Engine) RunWithTransport(ctx context.Context, cfg Config, tr SyncTransp
 	}
 	defer sqlDB.Close()
 
-	scope, err := e.db.LearningScope()
+	var scope string
+	var state persistedSyncState
+	loadMeta := func() error {
+		var sErr error
+		scope, sErr = e.db.LearningScope()
+		if sErr != nil {
+			return sErr
+		}
+		state = e.loadPersistedState()
+		return nil
+	}
+	if opts.WithReadLock != nil {
+		err = opts.WithReadLock(loadMeta)
+	} else {
+		err = loadMeta()
+	}
 	if err != nil {
 		return res, err
 	}
-	state := e.loadPersistedState()
 	targetKey := configTargetKey(cfg)
 	if state.TargetKey != "" && state.TargetKey != targetKey {
 		// 远端目标已变更：清空远端 ETag/Hash 缓存以强制完整对齐，保留本地墓碑
@@ -719,9 +806,9 @@ func (e *Engine) RunWithTransport(ctx context.Context, cfg Config, tr SyncTransp
 			continue
 		}
 		activeCount++
-		// 隔离远端文件和本地删除记录，避免把切换账号误判成删除全部笔记。
+		// 隔离全部 7 个域的远端文件和本地删除记录，避免切换账号串号或误判删除。
 		key := domain
-		if scope != "" && (domain == DomainHighlights || domain == DomainActions || domain == DomainReviews) {
+		if scope != "" {
 			key += "-" + SHA256Hex([]byte(scope))
 		}
 		ds := state.Domains[key]
@@ -739,7 +826,10 @@ func (e *Engine) RunWithTransport(ctx context.Context, cfg Config, tr SyncTransp
 			ds.Tombstones = map[string]int64{}
 		}
 
-		dRes := e.syncDomain(ctx, tr, sqlDB, domain, key+".json", ds, nowUnix, cfg.WebDAVPassword)
+		dRes, abortErr := e.syncDomainWithOptions(ctx, tr, sqlDB, domain, key+".json", ds, nowUnix, cfg.WebDAVPassword, opts)
+		if abortErr != nil {
+			return res, abortErr
+		}
 		res.Domains[domain] = dRes
 		res.Pulled += dRes.Pulled
 		res.Pushed += dRes.Pushed
@@ -762,7 +852,16 @@ func (e *Engine) RunWithTransport(ctx context.Context, cfg Config, tr SyncTransp
 	}
 	state.LastSyncAt = nowUnix
 	state.LastStatus = res.Status
-	_ = e.savePersistedState(state)
+	saveState := func() error {
+		return e.savePersistedState(state)
+	}
+	if opts.WithWriteLock != nil {
+		if err := opts.WithWriteLock(saveState); err != nil {
+			return res, err
+		}
+	} else {
+		_ = saveState()
+	}
 	return res, nil
 }
 
@@ -825,7 +924,7 @@ func getDomainAdapter(domain string) domainAdapter {
 	}
 }
 
-func (e *Engine) syncDomain(
+func (e *Engine) syncDomainWithOptions(
 	ctx context.Context,
 	tr SyncTransport,
 	sqlDB *sql.DB,
@@ -833,7 +932,8 @@ func (e *Engine) syncDomain(
 	ds *domainSyncState,
 	nowUnix int64,
 	secret string,
-) DomainSyncResult {
+	opts RunOptions,
+) (DomainSyncResult, error) {
 	res := DomainSyncResult{
 		Domain: domain,
 		Errors: []string{},
@@ -841,20 +941,33 @@ func (e *Engine) syncDomain(
 	adapter := getDomainAdapter(domain)
 	if adapter == nil {
 		res.Errors = append(res.Errors, "未知同步域："+domain)
-		return res
+		return res, nil
 	}
 
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := ctx.Err(); err != nil {
 			res.Errors = append(res.Errors, redactSecret(err.Error(), secret))
-			return res
+			return res, nil
 		}
 
-		// 1. 读取本机当前数据并计算每个条目的有效 updatedAt
-		localList, err := adapter.LoadLocal(e)
+		// 1. 读取本机当前数据并计算每个条目的有效 updatedAt（短读锁保护）
+		var localList []syncRecord
+		var err error
+		if opts.WithReadLock != nil {
+			err = opts.WithReadLock(func() error {
+				var lErr error
+				localList, lErr = adapter.LoadLocal(e)
+				return lErr
+			})
+			if errors.Is(err, ErrAccountChanged) {
+				return res, err
+			}
+		} else {
+			localList, err = adapter.LoadLocal(e)
+		}
 		if err != nil {
 			res.Errors = append(res.Errors, domain+": 读取本地数据失败: "+redactSecret(err.Error(), secret))
-			return res
+			return res, nil
 		}
 		localMap := make(map[string]syncRecord, len(localList))
 		for _, rec := range localList {
@@ -907,7 +1020,7 @@ func (e *Engine) syncDomain(
 		rawRemote, remoteETag, found, err := tr.Get(ctx, relPath)
 		if err != nil {
 			res.Errors = append(res.Errors, domain+": 读取远端快照失败: "+redactSecret(err.Error(), secret))
-			return res
+			return res, nil
 		}
 
 		var remoteBytesHash string
@@ -917,14 +1030,14 @@ func (e *Engine) syncDomain(
 			hashSame := ds.LastRemoteHash != "" && remoteBytesHash == ds.LastRemoteHash
 			if !localChanged && ds.HasSynced && (etagSame || hashSame) {
 				res.Skipped = 1
-				return res
+				return res, nil
 			}
 		} else if len(localMap) == 0 && len(localTombs) == 0 {
 			ds.HasSynced = true
 			ds.LastSyncedAt = nowUnix
 			ds.LastLocalHash = localStateHash
 			res.Skipped = 1
-			return res
+			return res, nil
 		}
 
 		// 5. 解析远端快照
@@ -935,11 +1048,11 @@ func (e *Engine) syncDomain(
 			var snap DomainSnapshot
 			if err := json.Unmarshal(rawRemote, &snap); err != nil {
 				res.Errors = append(res.Errors, domain+": 解析远端快照失败: "+redactSecret(err.Error(), secret))
-				return res
+				return res, nil
 			}
 			if snap.Version > SnapshotVersion {
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: 远端快照版本 %d 高于当前支持版本 %d", domain, snap.Version, SnapshotVersion))
-				return res
+				return res, nil
 			}
 			for _, rawItem := range snap.Items {
 				rec, err := adapter.ParseRemote(rawItem)
@@ -1072,13 +1185,27 @@ func (e *Engine) syncDomain(
 		// 写回补齐的划线字段或清理过期墓碑。
 		if remoteNeedsRewrite {
 			needPush = true
+			if pushed == 0 {
+				pushed = 1
+			}
 		}
 
-		// 7. 应用本地变更
+		// 7. 应用本地变更（校验账号未切换后写入）
 		if len(toLocalUpsert) > 0 || len(toLocalDelete) > 0 {
-			if err := adapter.ApplyLocal(e, sqlDB, toLocalUpsert, toLocalDelete); err != nil {
-				res.Errors = append(res.Errors, domain+": 写入本地数据失败: "+redactSecret(err.Error(), secret))
-				return res
+			var applyErr error
+			if opts.WithWriteLock != nil {
+				applyErr = opts.WithWriteLock(func() error {
+					return adapter.ApplyLocal(e, sqlDB, toLocalUpsert, toLocalDelete)
+				})
+				if errors.Is(applyErr, ErrAccountChanged) {
+					return res, applyErr
+				}
+			} else {
+				applyErr = adapter.ApplyLocal(e, sqlDB, toLocalUpsert, toLocalDelete)
+			}
+			if applyErr != nil {
+				res.Errors = append(res.Errors, domain+": 写入本地数据失败: "+redactSecret(applyErr.Error(), secret))
+				return res, nil
 			}
 		}
 
@@ -1105,7 +1232,7 @@ func (e *Engine) syncDomain(
 			snapBytes, err := json.Marshal(snap)
 			if err != nil {
 				res.Errors = append(res.Errors, domain+": 序列化快照失败: "+err.Error())
-				return res
+				return res, nil
 			}
 			expectedETag := ""
 			if found {
@@ -1117,7 +1244,7 @@ func (e *Engine) syncDomain(
 					continue
 				}
 				res.Errors = append(res.Errors, domain+": 上传远端快照失败: "+redactSecret(err.Error(), secret))
-				return res
+				return res, nil
 			}
 			finalETag = newETag
 			finalRemoteHash = SHA256Hex(snapBytes)
@@ -1144,11 +1271,11 @@ func (e *Engine) syncDomain(
 		if pulled == 0 && pushed == 0 {
 			res.Skipped = 1
 		}
-		return res
+		return res, nil
 	}
 
 	res.Errors = append(res.Errors, domain+": 同步冲突重试次数超限")
-	return res
+	return res, nil
 }
 
 func pruneTombstones(in map[string]int64, nowUnix int64) map[string]int64 {
@@ -1282,8 +1409,11 @@ func mergeHighlightMetadata(local, remote syncRecord, raw json.RawMessage) syncR
 		next.Tags = old.Tags
 	}
 	if keys.Anchor == nil && old.Anchor != nil {
-		next.Anchor = old.Anchor
-		next.BlockIndex, next.StartOffset, next.EndOffset = old.Anchor.BlockIndex, old.Anchor.StartOffset, old.Anchor.EndOffset
+		if old.Anchor.Exact == "" || old.Anchor.Exact == next.Text ||
+			(old.BlockIndex == next.BlockIndex && old.StartOffset == next.StartOffset && old.EndOffset == next.EndOffset) {
+			next.Anchor = old.Anchor
+			next.BlockIndex, next.StartOffset, next.EndOffset = old.Anchor.BlockIndex, old.Anchor.StartOffset, old.Anchor.EndOffset
+		}
 	}
 	remote.Raw, _ = marshalHighlight(next)
 	remote.Hash = highlightHash(next)
@@ -1357,11 +1487,14 @@ func (highlightsAdapter) ApplyLocal(_ *Engine, sqlDB *sql.DB, upserts []syncReco
 		if h.CreatedAt <= 0 {
 			h.CreatedAt = h.UpdatedAt
 		}
-		result, err := tx.Exec(`INSERT INTO highlights(owner,
+		if err := db.NormalizeHighlightMetadata(&h); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO highlights(owner,
 id,product_enid,product_title,lesson_kind,lesson_enid,lesson_title,author,block_index,start_offset,end_offset,text,note,audio_time,color,is_quote,created_at,updated_at,metadata
 )
 VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-ON CONFLICT(id) DO UPDATE SET
+ON CONFLICT(owner,id) DO UPDATE SET
  product_enid=excluded.product_enid,
  product_title=excluded.product_title,
  lesson_kind=excluded.lesson_kind,
@@ -1377,7 +1510,7 @@ ON CONFLICT(id) DO UPDATE SET
  color=excluded.color,
  is_quote=excluded.is_quote,metadata=excluded.metadata,
  created_at=excluded.created_at,
- updated_at=excluded.updated_at WHERE highlights.owner=excluded.owner`,
+ updated_at=excluded.updated_at`,
 			h.ID, h.ProductEnid, h.ProductTitle, h.LessonKind, h.LessonEnid, h.LessonTitle, h.Author,
 			h.BlockIndex, h.StartOffset, h.EndOffset, h.Text, h.Note, h.AudioTime, h.Color,
 			boolToInt(h.IsQuote), h.CreatedAt, h.UpdatedAt, h.Metadata(),
@@ -1385,14 +1518,11 @@ ON CONFLICT(id) DO UPDATE SET
 		if err != nil {
 			return err
 		}
-		if n, err := result.RowsAffected(); err != nil || n != 1 {
-			return errors.New("同步记录与其他账号的本地记录冲突")
-		}
 		if _, err := tx.Exec(`DELETE FROM search_index WHERE doc_type='highlight' AND doc_id=?`, h.ID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO search_index(doc_type,doc_id,product_enid,title,body) VALUES('highlight',?,?,?,?)`,
-			h.ID, h.ProductEnid, h.LessonTitle, h.Text+"\n"+h.Note); err != nil {
+			h.ID, h.ProductEnid, h.LessonTitle, h.Text+"\n"+h.Note+"\n"+strings.Join(h.Tags, " ")); err != nil {
 			return err
 		}
 	}
@@ -1492,11 +1622,11 @@ func (actionsAdapter) ApplyLocal(_ *Engine, sqlDB *sql.DB, upserts []syncRecord,
 		if a.CreatedAt <= 0 {
 			a.CreatedAt = rec.UpdatedAt
 		}
-		result, err := tx.Exec(`INSERT INTO action_items(owner,
+		_, err := tx.Exec(`INSERT INTO action_items(owner,
 id,highlight_id,product_enid,product_title,lesson_kind,lesson_enid,lesson_title,text,status,due_date,created_at,completed_at
 )
 VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?,?,?,?)
-ON CONFLICT(id) DO UPDATE SET
+ON CONFLICT(owner,id) DO UPDATE SET
  highlight_id=excluded.highlight_id,
  product_enid=excluded.product_enid,
  product_title=excluded.product_title,
@@ -1507,15 +1637,12 @@ ON CONFLICT(id) DO UPDATE SET
  status=excluded.status,
  due_date=excluded.due_date,
  created_at=excluded.created_at,
- completed_at=excluded.completed_at WHERE action_items.owner=excluded.owner`,
+ completed_at=excluded.completed_at`,
 			a.ID, a.HighlightID, a.ProductEnid, a.ProductTitle, a.LessonKind, a.LessonEnid, a.LessonTitle,
 			a.Text, a.Status, a.DueDate, a.CreatedAt, a.CompletedAt,
 		)
 		if err != nil {
 			return err
-		}
-		if n, err := result.RowsAffected(); err != nil || n != 1 {
-			return errors.New("同步记录与其他账号的本地记录冲突")
 		}
 	}
 
@@ -1629,11 +1756,11 @@ func (reviewsAdapter) ApplyLocal(_ *Engine, sqlDB *sql.DB, upserts []syncRecord,
 				return err
 			}
 		}
-		result, err := tx.Exec(`INSERT INTO review_cards(owner,
+		_, err := tx.Exec(`INSERT INTO review_cards(owner,
 id,source_type,source_id,product_enid,product_title,lesson_kind,lesson_enid,lesson_title,author,block_index,audio_time,front,back,stability,difficulty,reps,lapses,state,due_at,last_review_at,created_at
 )
 VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-ON CONFLICT(id) DO UPDATE SET
+ON CONFLICT(owner,id) DO UPDATE SET
  source_type=excluded.source_type,
  source_id=excluded.source_id,
  product_enid=excluded.product_enid,
@@ -1653,16 +1780,13 @@ ON CONFLICT(id) DO UPDATE SET
  state=excluded.state,
  due_at=excluded.due_at,
  last_review_at=excluded.last_review_at,
- created_at=excluded.created_at WHERE review_cards.owner=excluded.owner`,
+ created_at=excluded.created_at`,
 			c.ID, c.SourceType, srcID, c.ProductEnid, c.ProductTitle, c.LessonKind, c.LessonEnid, c.LessonTitle, c.Author,
 			c.BlockIndex, c.AudioTime, c.Front, c.Back, c.Stability, c.Difficulty, c.Reps, c.Lapses, c.State,
 			c.DueAt, c.LastReviewAt, c.CreatedAt,
 		)
 		if err != nil {
 			return err
-		}
-		if n, err := result.RowsAffected(); err != nil || n != 1 {
-			return errors.New("同步记录与其他账号的本地记录冲突")
 		}
 	}
 
@@ -1792,8 +1916,8 @@ func (topicsAdapter) ApplyLocal(_ *Engine, sqlDB *sql.DB, upserts []syncRecord, 
 		if st.CreatedAt <= 0 {
 			st.CreatedAt = st.UpdatedAt
 		}
-		if _, err := tx.Exec(`INSERT INTO study_topics(id,title,description,living_doc,created_at,updated_at) VALUES(?,?,?,?,?,?)
-ON CONFLICT(id) DO UPDATE SET
+		if _, err := tx.Exec(`INSERT INTO study_topics(owner,id,title,description,living_doc,created_at,updated_at) VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?)
+ON CONFLICT(owner,id) DO UPDATE SET
  title=excluded.title,
  description=excluded.description,
  living_doc=excluded.living_doc,
@@ -1803,16 +1927,16 @@ ON CONFLICT(id) DO UPDATE SET
 		); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM study_topic_sources WHERE topic_id=?`, st.ID); err != nil {
+		if _, err := tx.Exec(`DELETE FROM study_topic_sources WHERE owner=(SELECT scope FROM learning_account) AND topic_id=?`, st.ID); err != nil {
 			return err
 		}
 		for _, src := range st.Sources {
 			if src.ID == "" {
 				continue
 			}
-			if _, err := tx.Exec(`INSERT INTO study_topic_sources(id,topic_id,source_kind,product_enid,lesson_kind,lesson_enid,title,author,snippet,added_at)
-VALUES(?,?,?,?,?,?,?,?,?,?)
-ON CONFLICT(id) DO UPDATE SET
+			if _, err := tx.Exec(`INSERT INTO study_topic_sources(owner,id,topic_id,source_kind,product_enid,lesson_kind,lesson_enid,title,author,snippet,added_at)
+VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(owner,id) DO UPDATE SET
  topic_id=excluded.topic_id,
  source_kind=excluded.source_kind,
  product_enid=excluded.product_enid,
@@ -1830,10 +1954,10 @@ ON CONFLICT(id) DO UPDATE SET
 	}
 
 	for _, id := range deleteIDs {
-		if _, err := tx.Exec(`DELETE FROM study_topic_sources WHERE topic_id=?`, id); err != nil {
+		if _, err := tx.Exec(`DELETE FROM study_topic_sources WHERE owner=(SELECT scope FROM learning_account) AND topic_id=?`, id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM study_topics WHERE id=?`, id); err != nil {
+		if _, err := tx.Exec(`DELETE FROM study_topics WHERE owner=(SELECT scope FROM learning_account) AND id=?`, id); err != nil {
 			return err
 		}
 	}
@@ -1913,9 +2037,9 @@ func (modelsAdapter) ApplyLocal(_ *Engine, sqlDB *sql.DB, upserts []syncRecord, 
 			m.CreatedAt = m.UpdatedAt
 		}
 		if _, err := tx.Exec(`INSERT INTO mental_models(
-id,name,category,summary,boundaries,pitfalls,my_cases,source_product_enid,source_product_title,source_lesson_kind,source_lesson_enid,source_lesson_title,author,use_count,created_at,updated_at
-) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-ON CONFLICT(id) DO UPDATE SET
+owner,id,name,category,summary,boundaries,pitfalls,my_cases,source_product_enid,source_product_title,source_lesson_kind,source_lesson_enid,source_lesson_title,author,use_count,created_at,updated_at
+) VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(owner,id) DO UPDATE SET
  name=excluded.name,
  category=excluded.category,
  summary=excluded.summary,
@@ -1943,13 +2067,13 @@ ON CONFLICT(id) DO UPDATE SET
 	}
 
 	for _, id := range deleteIDs {
-		if _, err := tx.Exec(`DELETE FROM mental_models WHERE id=?`, id); err != nil {
+		if _, err := tx.Exec(`DELETE FROM mental_models WHERE owner=(SELECT scope FROM learning_account) AND id=?`, id); err != nil {
 			return err
 		}
 		if err := unindexDocFastTx(tx, "mental_model", id); err != nil {
 			return err
 		}
-		_, _ = tx.Exec(`DELETE FROM doc_embeddings WHERE doc_key=?`, "mental_model:"+id)
+		_, _ = tx.Exec(`DELETE FROM doc_embeddings WHERE owner=(SELECT scope FROM learning_account) AND doc_key=?`, "mental_model:"+id)
 	}
 	return tx.Commit()
 }
@@ -2067,9 +2191,9 @@ func (aiThreadsAdapter) ApplyLocal(_ *Engine, sqlDB *sql.DB, upserts []syncRecor
 		}
 		msgs, _ := json.Marshal(t.Messages)
 		pes, _ := json.Marshal(t.ProductEnids)
-		if _, err := tx.Exec(`INSERT INTO ai_threads(id,kind,target_key,title,messages_json,citations_json,product_enids_json,created_at,updated_at)
-VALUES(?,?,?,?,?,?,?,?,?)
-ON CONFLICT(id) DO UPDATE SET
+		if _, err := tx.Exec(`INSERT INTO ai_threads(owner,id,kind,target_key,title,messages_json,citations_json,product_enids_json,created_at,updated_at)
+VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?)
+ON CONFLICT(owner,id) DO UPDATE SET
  kind=excluded.kind,
  target_key=excluded.target_key,
  title=excluded.title,
@@ -2097,7 +2221,7 @@ ON CONFLICT(id) DO UPDATE SET
 	}
 
 	for _, id := range deleteIDs {
-		if _, err := tx.Exec(`DELETE FROM ai_threads WHERE id=?`, id); err != nil {
+		if _, err := tx.Exec(`DELETE FROM ai_threads WHERE owner=(SELECT scope FROM learning_account) AND id=?`, id); err != nil {
 			return err
 		}
 		if err := unindexDocFastTx(tx, "ai_thread", id); err != nil {
@@ -2121,7 +2245,7 @@ func (memoryAdapter) LoadLocal(e *Engine) ([]syncRecord, error) {
 	if e.dataDir == "" {
 		return nil, nil
 	}
-	p := filepath.Join(e.dataDir, memoryFileName)
+	p := ai.MemoryPathForScope(e.dataDir, e.currentScope())
 	info, err := os.Stat(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -2171,7 +2295,7 @@ func (memoryAdapter) ApplyLocal(e *Engine, _ *sql.DB, upserts []syncRecord, dele
 	if e.dataDir == "" {
 		return errors.New("dataDir 不能为空")
 	}
-	p := filepath.Join(e.dataDir, memoryFileName)
+	p := ai.MemoryPathForScope(e.dataDir, e.currentScope())
 	if len(upserts) > 0 {
 		var item syncMemoryItem
 		if err := json.Unmarshal(upserts[0].Raw, &item); err != nil {
@@ -2180,7 +2304,7 @@ func (memoryAdapter) ApplyLocal(e *Engine, _ *sql.DB, upserts []syncRecord, dele
 		if len(item.Content) > maxMemorySyncBytes {
 			return errors.New("远端 MEMORY.md 内容超出 64KB 限制")
 		}
-		if err := os.MkdirAll(e.dataDir, 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			return err
 		}
 		if err := atomicWriteFile(p, []byte(item.Content), 0o600); err != nil {

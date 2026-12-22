@@ -680,6 +680,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         currentTime: 0,
         duration: 0,
         error: null,
+        sleepMode: null,
+        sleepUntil: null,
+        sleepRemainingSec: 0,
       });
     },
   };

@@ -10,6 +10,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Highlight 划线与笔记（CONTRACT §4）。
@@ -49,6 +50,7 @@ type HighlightFilter struct {
 	Product string
 	Lesson  string
 	Color   string
+	Tag     string
 	Q       string
 	Limit   int
 	Offset  int
@@ -71,6 +73,11 @@ func (h Highlight) Metadata() string {
 	return string(raw)
 }
 
+// NormalizeHighlightMetadata 校验并归一化划线的 tags 与 anchor 元数据。
+func NormalizeHighlightMetadata(h *Highlight) error {
+	return h.normalizeMetadata()
+}
+
 func (h *Highlight) normalizeMetadata() error {
 	seen := map[string]bool{}
 	tags := []string{}
@@ -79,8 +86,8 @@ func (h *Highlight) normalizeMetadata() error {
 		if tag == "" || seen[tag] {
 			continue
 		}
-		if len([]rune(tag)) > 32 || len(tags) >= 20 {
-			return errors.New("标签超出限制")
+		if utf8.RuneCountInString(tag) > 32 || len(tags) >= 20 {
+			return fmt.Errorf("%w: 标签超出限制", ErrInvalidInput)
 		}
 		tags = append(tags, tag)
 		seen[tag] = true
@@ -88,8 +95,8 @@ func (h *Highlight) normalizeMetadata() error {
 	h.Tags = tags
 	if a := h.Anchor; a != nil {
 		if a.BlockIndex < 0 || a.StartOffset < 0 || a.EndOffset <= a.StartOffset || strings.TrimSpace(a.Exact) == "" ||
-			len(a.Before) > 512 || len(a.After) > 512 {
-			return errors.New("无效的划线定位")
+			utf8.RuneCountInString(a.Before) > 512 || utf8.RuneCountInString(a.After) > 512 {
+			return fmt.Errorf("%w: 无效的划线定位", ErrInvalidInput)
 		}
 		h.BlockIndex, h.StartOffset, h.EndOffset = a.BlockIndex, a.StartOffset, a.EndOffset
 	}
@@ -187,7 +194,7 @@ VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	if err != nil {
 		return Highlight{}, err
 	}
-	if err := indexDoc(tx, "highlight", h.ID, h.ProductEnid, h.LessonTitle, h.Text+"\n"+h.Note); err != nil {
+	if err := indexDoc(tx, "highlight", h.ID, h.ProductEnid, h.LessonTitle, h.Text+"\n"+h.Note+"\n"+strings.Join(h.Tags, " ")); err != nil {
 		return Highlight{}, err
 	}
 	if err := enqueueHighlightCardTx(tx, h, h.CreatedAt); err != nil {
@@ -244,7 +251,7 @@ func (d *DB) UpdateHighlight(id string, p HighlightPatch) (Highlight, error) {
 	if _, err := tx.Exec(`UPDATE highlights SET note=?, color=?, is_quote=?, updated_at=?, block_index=?, start_offset=?,end_offset=?,metadata=? WHERE owner=(SELECT scope FROM learning_account) AND id=?`, h.Note, h.Color, b2i(h.IsQuote), h.UpdatedAt, h.BlockIndex, h.StartOffset, h.EndOffset, h.Metadata(), id); err != nil {
 		return Highlight{}, err
 	}
-	if err := indexDoc(tx, "highlight", h.ID, h.ProductEnid, h.LessonTitle, h.Text+"\n"+h.Note); err != nil {
+	if err := indexDoc(tx, "highlight", h.ID, h.ProductEnid, h.LessonTitle, h.Text+"\n"+h.Note+"\n"+strings.Join(h.Tags, " ")); err != nil {
 		return Highlight{}, err
 	}
 	front, back := buildHighlightCardFrontBack(h)
@@ -293,10 +300,14 @@ func (d *DB) ListHighlights(f HighlightFilter) ([]Highlight, int, error) {
 		conds = append(conds, "color=?")
 		args = append(args, f.Color)
 	}
+	if tag := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(f.Tag), "#")); tag != "" {
+		conds = append(conds, `EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END, '$.tags') WHERE value = ?)`)
+		args = append(args, tag)
+	}
 	if q := strings.TrimSpace(f.Q); q != "" {
 		pat := "%" + escapeLike(q) + "%"
-		conds = append(conds, `(text LIKE ? ESCAPE '\' OR note LIKE ? ESCAPE '\' OR lesson_title LIKE ? ESCAPE '\' OR product_title LIKE ? ESCAPE '\')`)
-		args = append(args, pat, pat, pat, pat)
+		conds = append(conds, `(text LIKE ? ESCAPE '\' OR note LIKE ? ESCAPE '\' OR lesson_title LIKE ? ESCAPE '\' OR product_title LIKE ? ESCAPE '\' OR metadata LIKE ? ESCAPE '\')`)
+		args = append(args, pat, pat, pat, pat, pat)
 	}
 	where := ""
 	if len(conds) > 0 {
@@ -440,6 +451,17 @@ func (d *DB) ExportMarkdown(productEnid string) (filename, content string, err e
 			meta = append(meta, fmt.Sprintf("⏱ %02d:%02d", sec/60, sec%60))
 		}
 		meta = append(meta, time.Unix(h.CreatedAt, 0).Format("2006-01-02"))
+		if len(h.Tags) > 0 {
+			tagStrs := make([]string, 0, len(h.Tags))
+			for _, t := range h.Tags {
+				if strings.TrimSpace(t) != "" {
+					tagStrs = append(tagStrs, "#"+strings.TrimSpace(t))
+				}
+			}
+			if len(tagStrs) > 0 {
+				meta = append(meta, strings.Join(tagStrs, " "))
+			}
+		}
 		b.WriteString("\n- " + strings.Join(meta, " · ") + "\n")
 		if strings.TrimSpace(h.Note) != "" {
 			b.WriteString("- **想法**：" + strings.TrimSpace(h.Note) + "\n")

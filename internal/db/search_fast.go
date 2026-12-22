@@ -104,6 +104,13 @@ func (d *DB) SearchIndexCandidates(terms []string, docTypes []string, limit int,
 			typeArgs = append(typeArgs, id)
 		}
 	}
+	// 防止其他账号的划线/对话/模型占满 FTS5 候选窗口。
+	typeCond += ` AND (
+		doc_type NOT IN ('highlight','ai_thread','mental_model')
+		OR (doc_type='highlight' AND EXISTS (SELECT 1 FROM current_highlights ch WHERE ch.id = search_index.doc_id))
+		OR (doc_type='ai_thread' AND EXISTS (SELECT 1 FROM current_ai_threads ct WHERE ct.id = search_index.doc_id))
+		OR (doc_type='mental_model' AND EXISTS (SELECT 1 FROM current_mental_models cm WHERE cm.id = search_index.doc_id))
+	)`
 	var rows *sql.Rows
 	var err error
 	if len(long) > 0 {

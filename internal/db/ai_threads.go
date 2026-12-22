@@ -114,7 +114,7 @@ func (d *DB) SaveAIThread(t AIThread) (AIThread, error) {
 		t.ID = newPrefixedID("th_")
 	}
 	var createdAt int64
-	err := d.sql.QueryRow(`SELECT created_at FROM ai_threads WHERE id=?`, t.ID).Scan(&createdAt)
+	err := d.sql.QueryRow(`SELECT created_at FROM current_ai_threads WHERE id=?`, t.ID).Scan(&createdAt)
 	if errors.Is(err, sql.ErrNoRows) || createdAt == 0 {
 		createdAt = now
 	} else if err != nil {
@@ -129,8 +129,8 @@ func (d *DB) SaveAIThread(t AIThread) (AIThread, error) {
 		return AIThread{}, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO ai_threads(id,kind,target_key,title,messages_json,citations_json,product_enids_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)
-ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, target_key=excluded.target_key, title=excluded.title, messages_json=excluded.messages_json,
+	if _, err := tx.Exec(`INSERT INTO ai_threads(owner,id,kind,target_key,title,messages_json,citations_json,product_enids_json,created_at,updated_at) VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?)
+ON CONFLICT(owner,id) DO UPDATE SET kind=excluded.kind, target_key=excluded.target_key, title=excluded.title, messages_json=excluded.messages_json,
  citations_json=excluded.citations_json, product_enids_json=excluded.product_enids_json, updated_at=excluded.updated_at`,
 		t.ID, t.Kind, t.TargetKey, t.Title, string(msgs), string(t.Citations), string(pes), t.CreatedAt, t.UpdatedAt); err != nil {
 		return AIThread{}, err
@@ -230,7 +230,7 @@ func scanAIThread(sc interface{ Scan(...any) error }) (AIThread, error) {
 
 // GetAIThread 读取单个对话线程。
 func (d *DB) GetAIThread(id string) (AIThread, error) {
-	t, err := scanAIThread(d.sql.QueryRow(`SELECT `+aiThreadCols+` FROM ai_threads WHERE id=?`, strings.TrimSpace(id)))
+	t, err := scanAIThread(d.sql.QueryRow(`SELECT `+aiThreadCols+` FROM current_ai_threads WHERE id=?`, strings.TrimSpace(id)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return AIThread{}, ErrNotFound
 	}
@@ -252,7 +252,7 @@ func (d *DB) ListAIThreads(kind, targetKey string, limit int) ([]AIThread, error
 		conds = append(conds, "target_key=?")
 		args = append(args, tk)
 	}
-	q := `SELECT ` + aiThreadCols + ` FROM ai_threads`
+	q := `SELECT ` + aiThreadCols + ` FROM current_ai_threads`
 	if len(conds) > 0 {
 		q += " WHERE " + strings.Join(conds, " AND ")
 	}
@@ -281,7 +281,7 @@ func (d *DB) DeleteAIThread(id string) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`DELETE FROM ai_threads WHERE id=?`, strings.TrimSpace(id))
+	res, err := tx.Exec(`DELETE FROM ai_threads WHERE owner=(SELECT scope FROM learning_account) AND id=?`, strings.TrimSpace(id))
 	if err != nil {
 		return err
 	}

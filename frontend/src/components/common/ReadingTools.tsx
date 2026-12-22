@@ -13,12 +13,25 @@ import {
   X,
 } from "lucide-react";
 
+const MAX_RESUME_KEYS = 30;
+let lastResumeTs = 0;
+function nextResumeTs() {
+  const ts = Math.max(Date.now(), lastResumeTs + 1);
+  lastResumeTs = ts;
+  return ts;
+}
+
 export function segments(text: string) {
+  const cleaned = text
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/<think>[\s\S]*$/gi, "")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/https?:\/\/[^\s)\]>，。！？；、）】》”’]+/gi, "")
+    .replace(/[#*_~`]/g, "");
   const result: string[] = [];
   let part = "";
-  for (const ch of text
-    .replace(/<think>[\s\S]*?<\/think>/gi, "")
-    .replace(/[#*_~]/g, "")) {
+  for (const ch of cleaned) {
     part += ch;
     if (part.length >= 180 || (/[。！？；\n]/.test(ch) && part.length >= 28)) {
       if (part.trim()) result.push(part.trim());
@@ -49,17 +62,30 @@ const useReading = create<Reading>(() => initial);
 let serial = 0;
 let audio: HTMLAudioElement | undefined;
 let browserVoice: SpeechSynthesisUtterance | undefined;
+
+function cancelNativeRead() {
+  try {
+    const res = window.go?.main?.App?.CancelRead?.();
+    if (res && typeof res.catch === "function") void res.catch(() => {});
+  } catch {}
+}
+
 function halt() {
   serial++;
+  cancelNativeRead();
   if (audio) {
+    audio.onended = null;
+    audio.onerror = null;
     audio.pause();
+    audio.removeAttribute("src");
     audio = undefined;
   }
   if (browserVoice) {
-    speechSynthesis.cancel();
+    if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
     browserVoice = undefined;
   }
 }
+
 // 桌面端只预合成下一段，避免句间等待；停止、切换账号时释放缓存。
 let buffered: { key: string; clip: Promise<string> } | undefined;
 function stop() {
@@ -67,17 +93,65 @@ function stop() {
   halt();
   useReading.setState(initial);
 }
+
+function resumePrefix(key: string): string {
+  const idx = key.indexOf(":", "dedao:read:".length);
+  return idx >= 0 ? key.slice(0, idx + 1) : "dedao:read:";
+}
+
+function pruneResumeKeys(prefix: string) {
+  const entries: Array<{ key: string; ts: number }> = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (!k || !k.startsWith(prefix)) continue;
+    let ts = 0;
+    try {
+      const raw = localStorage.getItem(k) || "";
+      if (raw.startsWith("{")) {
+        const obj = JSON.parse(raw) as { t?: number };
+        ts = Number(obj?.t) || 0;
+      }
+    } catch {}
+    entries.push({ key: k, ts });
+  }
+  if (entries.length <= MAX_RESUME_KEYS) return;
+  entries.sort((a, b) => a.ts - b.ts);
+  for (let i = 0; i < entries.length - MAX_RESUME_KEYS; i++) {
+    localStorage.removeItem(entries[i].key);
+  }
+}
+
 function remember(key: string, index: number) {
   try {
-    localStorage.setItem(key, String(index));
+    localStorage.setItem(key, JSON.stringify({ i: index, t: nextResumeTs() }));
+    pruneResumeKeys(resumePrefix(key));
   } catch {}
 }
+
+function forget(key: string) {
+  try {
+    localStorage.removeItem(key);
+  } catch {}
+}
+
+function readSavedIndex(key: string, maxLen: number): number {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return 0;
+    const n = raw.startsWith("{")
+      ? Number((JSON.parse(raw) as { i?: number })?.i)
+      : Number(raw);
+    if (Number.isInteger(n) && n >= 0 && n < maxLen) return n;
+  } catch {}
+  return 0;
+}
+
 async function play(index: number) {
   halt();
   const id = serial;
   const { lines, key, rate } = useReading.getState();
   if (index >= lines.length) {
-    remember(key, 0);
+    forget(key);
     stop();
     return;
   }
@@ -119,7 +193,7 @@ async function play(index: number) {
           if (buffered === entry) buffered = undefined;
         });
       }
-    } else {
+    } else if (typeof speechSynthesis !== "undefined") {
       const voice = new SpeechSynthesisUtterance(lines[index]);
       browserVoice = voice;
       voice.lang = "zh-CN";
@@ -127,17 +201,22 @@ async function play(index: number) {
       voice.onend = next;
       voice.onerror = fail;
       speechSynthesis.speak(voice);
+    } else {
+      throw Error("当前环境不支持语音朗读");
     }
   } catch {
     fail();
   }
 }
+
 function pause() {
   if (audio) audio.pause();
-  else if (browserVoice) speechSynthesis.pause();
+  else if (browserVoice && typeof speechSynthesis !== "undefined")
+    speechSynthesis.pause();
   else halt();
   useReading.setState({ playing: false });
 }
+
 function resume() {
   const s = useReading.getState();
   window.dispatchEvent(new CustomEvent("dedao:audio-play"));
@@ -148,12 +227,13 @@ function resume() {
     void audio.play().catch(() => {
       if (id === serial) void play(s.index);
     });
-  } else if (browserVoice) {
+  } else if (browserVoice && typeof speechSynthesis !== "undefined") {
     usePlayerStore.getState().pause();
     useReading.setState({ playing: true });
     speechSynthesis.resume();
   } else void play(s.index);
 }
+
 function begin(title: string, text: string) {
   const lines = segments(text);
   if (!lines.length) return;
@@ -162,15 +242,12 @@ function begin(title: string, text: string) {
   for (const ch of title + text)
     hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) | 0;
   const key = "dedao:read:" + uid + ":" + hash;
-  let index = 0;
-  try {
-    const n = Number(localStorage.getItem(key));
-    if (Number.isInteger(n) && n >= 0 && n < lines.length) index = n;
-  } catch {}
+  const index = readSavedIndex(key, lines.length);
   buffered = undefined;
   useReading.setState({ title, lines, key, index });
   void play(index);
 }
+
 export function ReadingBar() {
   const s = useReading();
   useEffect(() => {
@@ -225,6 +302,7 @@ export function ReadingBar() {
       </span>
       {s.index + 1} / {s.lines.length}
       <button
+        type="button"
         className="sip-btn sip-btn--ghost sip-btn--icon"
         title="上一段"
         disabled={!s.index}
@@ -233,6 +311,7 @@ export function ReadingBar() {
         <SkipBack size={14} />
       </button>
       <button
+        type="button"
         className="sip-btn sip-btn--secondary sip-btn--icon"
         title={s.playing ? "暂停朗读" : "继续朗读"}
         onClick={s.playing ? pause : resume}
@@ -240,6 +319,7 @@ export function ReadingBar() {
         {s.playing ? <Pause size={14} /> : <Play size={14} />}
       </button>
       <button
+        type="button"
         className="sip-btn sip-btn--ghost sip-btn--icon"
         title="下一段"
         disabled={s.index + 1 >= s.lines.length}
@@ -251,9 +331,15 @@ export function ReadingBar() {
         aria-label="朗读倍速"
         value={s.rate}
         onChange={(e) => {
-          useReading.setState({ rate: Number(e.target.value) });
-          if (s.playing) void play(s.index);
-          else halt();
+          const nextRate = Number(e.target.value);
+          useReading.setState({ rate: nextRate });
+          if (audio) {
+            audio.playbackRate = nextRate;
+          } else if (s.playing) {
+            void play(s.index);
+          } else {
+            halt();
+          }
         }}
       >
         {[0.75, 1, 1.25, 1.5, 2].map((n) => (
@@ -263,6 +349,7 @@ export function ReadingBar() {
         ))}
       </select>
       <button
+        type="button"
         className="sip-btn sip-btn--ghost sip-btn--icon"
         title="停止朗读"
         onClick={stop}
@@ -305,6 +392,7 @@ export function ReadingTools({
       }}
     >
       <button
+        type="button"
         className="sip-btn sip-btn--ghost sip-btn--sm"
         title={"朗读" + title}
         onClick={() => begin(title, get())}
@@ -314,6 +402,7 @@ export function ReadingTools({
       </button>
       {!listenOnly && (
         <button
+          type="button"
           className="sip-btn sip-btn--ghost sip-btn--sm"
           title="导出 A4 PDF"
           disabled={busy}

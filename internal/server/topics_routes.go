@@ -21,13 +21,13 @@ const (
 )
 
 func (s *Server) registerTopicRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/topics", s.handleListTopics)
-	mux.HandleFunc("POST /api/topics", s.handleCreateTopic)
-	mux.HandleFunc("GET /api/topics/{id}", s.handleGetTopic)
-	mux.HandleFunc("PATCH /api/topics/{id}", s.handlePatchTopic)
-	mux.HandleFunc("DELETE /api/topics/{id}", s.handleDeleteTopic)
-	mux.HandleFunc("POST /api/topics/{id}/sources", s.handleAddTopicSource)
-	mux.HandleFunc("DELETE /api/topics/{id}/sources/{sourceId}", s.handleDeleteTopicSource)
+	mux.HandleFunc("GET /api/topics", s.accountHandler(s.handleListTopics, false))
+	mux.HandleFunc("POST /api/topics", s.accountHandler(s.handleCreateTopic, false))
+	mux.HandleFunc("GET /api/topics/{id}", s.accountHandler(s.handleGetTopic, false))
+	mux.HandleFunc("PATCH /api/topics/{id}", s.accountHandler(s.handlePatchTopic, false))
+	mux.HandleFunc("DELETE /api/topics/{id}", s.accountHandler(s.handleDeleteTopic, false))
+	mux.HandleFunc("POST /api/topics/{id}/sources", s.accountHandler(s.handleAddTopicSource, false))
+	mux.HandleFunc("DELETE /api/topics/{id}/sources/{sourceId}", s.accountHandler(s.handleDeleteTopicSource, false))
 	mux.HandleFunc("POST /api/topics/{id}/ask", s.handleTopicAsk)
 	mux.HandleFunc("POST /api/topics/{id}/synthesize", s.handleTopicSynthesize)
 }
@@ -347,31 +347,43 @@ func (s *Server) handleTopicAsk(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "提问内容不能为空")
 		return
 	}
-	topic, err := s.db.GetStudyTopic(topicID)
-	if err != nil {
+	var expectedUID string
+	var topic db.StudyTopic
+	var sources []db.StudyTopicSource
+	threadID := strings.TrimSpace(req.ThreadID)
+	var prior []db.AIThreadMessage
+	var ctxText string
+	var citations []brain.AskCitation
+
+	if err := s.withAccountReadLock(func() error {
+		expectedUID = s.activeUID()
+		var tErr error
+		topic, tErr = s.db.GetStudyTopic(topicID)
+		if tErr != nil {
+			return tErr
+		}
+		sources, _ = s.db.ListStudyTopicSources(topicID)
+		// 选定对话线程：显式 threadId > 最近一次专题对话（除非 newThread）
+		if threadID != "" {
+			if th, err := s.db.GetAIThread(threadID); err == nil && th.Kind == "topic" && th.TargetKey == topicID {
+				prior = th.Messages
+			} else {
+				threadID = ""
+			}
+		}
+		if threadID == "" && !req.NewThread {
+			if ths, err := s.db.ListAIThreads("topic", topicID, 1); err == nil && len(ths) > 0 {
+				threadID = ths[0].ID
+				prior = ths[0].Messages
+			}
+		}
+		ctxText, citations = s.buildTopicContext(topic, sources, q)
+		return nil
+	}); err != nil {
 		writeTopicErr(w, err, "读取专题失败")
 		return
 	}
-	sources, _ := s.db.ListStudyTopicSources(topicID)
 
-	// 选定对话线程：显式 threadId > 最近一次专题对话（除非 newThread）
-	threadID := strings.TrimSpace(req.ThreadID)
-	var prior []db.AIThreadMessage
-	if threadID != "" {
-		if th, err := s.db.GetAIThread(threadID); err == nil && th.Kind == "topic" && th.TargetKey == topicID {
-			prior = th.Messages
-		} else {
-			threadID = ""
-		}
-	}
-	if threadID == "" && !req.NewThread {
-		if ths, err := s.db.ListAIThreads("topic", topicID, 1); err == nil && len(ths) > 0 {
-			threadID = ths[0].ID
-			prior = ths[0].Messages
-		}
-	}
-
-	ctxText, citations := s.buildTopicContext(topic, sources, q)
 	fl := prepareSSE(w)
 	if err := writeSSEEvent(w, fl, map[string]any{"citations": citations, "sourceCount": len(sources)}); err != nil {
 		return
@@ -379,19 +391,22 @@ func (s *Server) handleTopicAsk(w http.ResponseWriter, r *http.Request) {
 	finish := func(answer string) {
 		done := map[string]any{"done": true}
 		if strings.TrimSpace(answer) != "" {
-			var tid string
-			if threadID == "" {
-				tid = s.persistThreadTurn("", "topic", topicID, q, answer, citations, nil)
-				if tid != "" {
-					_, _ = s.db.UpdateAIThread(tid, db.AIThreadPatch{Title: strPtr(topic.Title + " · " + ai.TruncateRunes(q, 24))})
+			_ = s.withAccountWriteCheck(expectedUID, func() error {
+				var tid string
+				if threadID == "" {
+					tid = s.persistThreadTurn("", "topic", topicID, q, answer, citations, nil)
+					if tid != "" {
+						_, _ = s.db.UpdateAIThread(tid, db.AIThreadPatch{Title: strPtr(topic.Title + " · " + ai.TruncateRunes(q, 24))})
+					}
+				} else {
+					tid = s.persistThreadTurn(threadID, "topic", topicID, q, answer, citations, nil)
 				}
-			} else {
-				tid = s.persistThreadTurn(threadID, "topic", topicID, q, answer, citations, nil)
-			}
-			if tid != "" {
-				done["threadId"] = tid
-			}
-			s.db.TouchStudyTopic(topicID)
+				if tid != "" {
+					done["threadId"] = tid
+				}
+				s.db.TouchStudyTopic(topicID)
+				return nil
+			})
 		}
 		_ = writeSSEEvent(w, fl, done)
 	}
@@ -437,7 +452,7 @@ func (s *Server) handleTopicAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	msgs = append(msgs, ai.Message{Role: "user", Content: q})
 	var answer strings.Builder
-	_, err = s.aiSvc.StreamTarget(r.Context(), target, ai.InjectMemoryPrompt(sys.String(), s.cfg.DataDir), msgs, false, func(delta string) error {
+	_, err := s.aiSvc.StreamTarget(r.Context(), target, ai.InjectMemoryPrompt(sys.String(), s.cfg.DataDir), msgs, false, func(delta string) error {
 		answer.WriteString(delta)
 		return writeSSEEvent(w, fl, map[string]any{"delta": delta})
 	})
@@ -485,28 +500,40 @@ func (s *Server) handleTopicSynthesize(w http.ResponseWriter, r *http.Request) {
 		Model       string `json:"model"`
 	}
 	_ = decodeJSON(r, &req)
-	topic, err := s.db.GetStudyTopic(topicID)
-	if err != nil {
-		writeTopicErr(w, err, "读取专题失败")
-		return
-	}
-	sources, _ := s.db.ListStudyTopicSources(topicID)
-	ctxText, citations := s.buildTopicContext(topic, sources, topic.Title+" "+topic.Description)
+	var expectedUID string
+	var topic db.StudyTopic
+	var sources []db.StudyTopicSource
+	var ctxText string
+	var citations []brain.AskCitation
 	var recent []string
-	if ths, err := s.db.ListAIThreads("topic", topicID, 3); err == nil {
-		for _, th := range ths {
-			msgs := th.Messages
-			if len(msgs) > 6 {
-				msgs = msgs[len(msgs)-6:]
-			}
-			for _, m := range msgs {
-				label := "问"
-				if m.Role == "assistant" {
-					label = "答"
+	if err := s.withAccountReadLock(func() error {
+		expectedUID = s.activeUID()
+		var tErr error
+		topic, tErr = s.db.GetStudyTopic(topicID)
+		if tErr != nil {
+			return tErr
+		}
+		sources, _ = s.db.ListStudyTopicSources(topicID)
+		ctxText, citations = s.buildTopicContext(topic, sources, topic.Title+" "+topic.Description)
+		if ths, err := s.db.ListAIThreads("topic", topicID, 3); err == nil {
+			for _, th := range ths {
+				msgs := th.Messages
+				if len(msgs) > 6 {
+					msgs = msgs[len(msgs)-6:]
 				}
-				recent = append(recent, label+"："+ai.TruncateRunes(m.Content, 600))
+				for _, m := range msgs {
+					label := "问"
+					if m.Role == "assistant" {
+						label = "答"
+					}
+					recent = append(recent, label+"："+ai.TruncateRunes(m.Content, 600))
+				}
 			}
 		}
+		return nil
+	}); err != nil {
+		writeTopicErr(w, err, "读取专题失败")
+		return
 	}
 
 	var doc string
@@ -550,8 +577,16 @@ func (s *Server) handleTopicSynthesize(w http.ResponseWriter, r *http.Request) {
 		doc = buildFallbackLivingDoc(topic, sources, recent)
 		isFallback = true
 	}
-	updated, err := s.db.UpdateStudyTopic(topicID, db.StudyTopicPatch{LivingDoc: &doc})
-	if err != nil {
+	var updated db.StudyTopic
+	if err := s.withAccountWriteCheck(expectedUID, func() error {
+		var uErr error
+		updated, uErr = s.db.UpdateStudyTopic(topicID, db.StudyTopicPatch{LivingDoc: &doc})
+		return uErr
+	}); err != nil {
+		if errors.Is(err, errAccountChanged) {
+			writeErr(w, http.StatusConflict, "account_changed", "账号已切换，未覆盖新账号专题")
+			return
+		}
 		writeTopicErr(w, err, "保存活文档失败")
 		return
 	}

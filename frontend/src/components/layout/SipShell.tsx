@@ -120,7 +120,8 @@ export function SipShell() {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       const s = useAppStore.getState();
-      const input = (e.target as HTMLElement)?.closest?.("input,textarea,select,[contenteditable=true]");
+      const target = e.target as HTMLElement | null;
+      const input = Boolean(target?.isContentEditable || target?.closest?.("input,textarea,select"));
       const overlay = document.querySelector('[aria-modal="true"],[role="dialog"],.dd-lightbox,.sip-popover');
       if (!input && !overlay && !e.defaultPrevented && !e.isComposing) {
         if ((mod && ["[","]"].includes(e.key)) || (e.altKey && ["ArrowLeft","ArrowRight"].includes(e.key))) {
@@ -130,7 +131,7 @@ export function SipShell() {
           else s.goForward();
           return;
         }
-        if (!mod && !e.altKey && ["lesson","ebookReader"].includes(s.route.view) &&
+        if (!mod && !e.altKey && !e.shiftKey && ["lesson","ebookReader"].includes(s.route.view) &&
             (e.key.toLowerCase() === "f" || (s.focused && e.key === "Escape"))) {
           e.preventDefault();
           s.toggleFocus();

@@ -141,6 +141,23 @@ describe("Round 5: SQLite cache-first refresh contract, Odob direct manuscript, 
       searchError: null,
       scrollTop: 0,
     });
+    vi.spyOn(api, "legacyData").mockResolvedValue({
+      hasLegacy: false,
+      canClaim: false,
+      counts: {
+        highlights: 0,
+        reviewCards: 0,
+        actionItems: 0,
+        studyPulses: 0,
+        topics: 0,
+        mentalModels: 0,
+        aiThreads: 0,
+        activities: 0,
+        articleProgress: 0,
+        productProgress: 0,
+        hasMemory: false,
+      },
+    });
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);

@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS elites (
 
 CREATE TABLE IF NOT EXISTS highlights (
     owner TEXT NOT NULL DEFAULT '',
-    id TEXT PRIMARY KEY,
+    id TEXT NOT NULL,
     product_enid TEXT NOT NULL DEFAULT '',
     product_title TEXT NOT NULL DEFAULT '',
     lesson_kind TEXT NOT NULL DEFAULT 'course',
@@ -81,10 +81,12 @@ CREATE TABLE IF NOT EXISTS highlights (
     metadata TEXT NOT NULL DEFAULT '{}',
     is_quote INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (owner, id)
 );
-CREATE INDEX IF NOT EXISTS idx_highlights_lesson ON highlights(lesson_kind, lesson_enid);
-CREATE INDEX IF NOT EXISTS idx_highlights_product ON highlights(product_enid, created_at);
+CREATE INDEX IF NOT EXISTS idx_highlights_created ON highlights(owner, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_highlights_lesson ON highlights(owner, lesson_kind, lesson_enid);
+CREATE INDEX IF NOT EXISTS idx_highlights_product ON highlights(owner, product_enid, lesson_enid, created_at);
 
 CREATE TABLE IF NOT EXISTS study_pulses (
     owner TEXT NOT NULL DEFAULT '',
@@ -97,7 +99,7 @@ CREATE TABLE IF NOT EXISTS study_pulses (
     hour_of_day INTEGER NOT NULL,
     created_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_pulses_day ON study_pulses(day_date);
+CREATE INDEX IF NOT EXISTS idx_pulses_day ON study_pulses(owner, day_date);
 
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -169,7 +171,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
 
 CREATE TABLE IF NOT EXISTS review_cards (
     owner TEXT NOT NULL DEFAULT '',
-    id TEXT PRIMARY KEY,
+    id TEXT NOT NULL,
     source_type TEXT NOT NULL DEFAULT 'highlight',
     source_id TEXT,
     product_enid TEXT NOT NULL DEFAULT '',
@@ -190,14 +192,15 @@ CREATE TABLE IF NOT EXISTS review_cards (
     due_at INTEGER NOT NULL,
     last_review_at INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
-    UNIQUE(owner,source_id)
+    PRIMARY KEY (owner, id),
+    UNIQUE(owner, source_id)
 );
-CREATE INDEX IF NOT EXISTS idx_review_cards_due ON review_cards(due_at, state);
-CREATE INDEX IF NOT EXISTS idx_review_cards_product ON review_cards(product_enid);
+CREATE INDEX IF NOT EXISTS idx_review_cards_due ON review_cards(owner, due_at, state);
+CREATE INDEX IF NOT EXISTS idx_review_cards_product ON review_cards(owner, product_enid);
 
 CREATE TABLE IF NOT EXISTS action_items (
     owner TEXT NOT NULL DEFAULT '',
-    id TEXT PRIMARY KEY,
+    id TEXT NOT NULL,
     highlight_id TEXT NOT NULL DEFAULT '',
     product_enid TEXT NOT NULL DEFAULT '',
     product_title TEXT NOT NULL DEFAULT '',
@@ -208,10 +211,11 @@ CREATE TABLE IF NOT EXISTS action_items (
     status TEXT NOT NULL DEFAULT 'open',
     due_date TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
-    completed_at INTEGER NOT NULL DEFAULT 0
+    completed_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (owner, id)
 );
-CREATE INDEX IF NOT EXISTS idx_action_items_status ON action_items(status, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_action_items_product ON action_items(product_enid, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_action_items_status ON action_items(owner, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_action_items_product ON action_items(owner, product_enid, created_at DESC);
 
 -- ───── AI 时代深度学习升级（AI 对话持久化 / 电子书全文入脑 / 向量检索 / 专题研究本 / 思维模型库）─────
 
@@ -223,7 +227,8 @@ CREATE TABLE IF NOT EXISTS search_doc_rowids (
 );
 
 CREATE TABLE IF NOT EXISTS ai_threads (
-    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL DEFAULT '',
+    id TEXT NOT NULL,
     kind TEXT NOT NULL,
     target_key TEXT NOT NULL,
     title TEXT NOT NULL DEFAULT '',
@@ -231,9 +236,10 @@ CREATE TABLE IF NOT EXISTS ai_threads (
     citations_json TEXT NOT NULL DEFAULT '[]',
     product_enids_json TEXT NOT NULL DEFAULT '[]',
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (owner, id)
 );
-CREATE INDEX IF NOT EXISTS idx_ai_threads_target ON ai_threads(kind, target_key, updated_at);
+CREATE INDEX IF NOT EXISTS idx_ai_threads_target ON ai_threads(owner, kind, target_key, updated_at);
 
 CREATE TABLE IF NOT EXISTS ebook_chapter_texts (
     enid TEXT NOT NULL,
@@ -246,28 +252,33 @@ CREATE TABLE IF NOT EXISTS ebook_chapter_texts (
 CREATE INDEX IF NOT EXISTS idx_ebook_chapter_texts_updated ON ebook_chapter_texts(updated_at);
 
 CREATE TABLE IF NOT EXISTS doc_embeddings (
-    doc_key TEXT PRIMARY KEY,
+    owner TEXT NOT NULL DEFAULT '',
+    doc_key TEXT NOT NULL,
     doc_type TEXT NOT NULL,
     product_enid TEXT NOT NULL DEFAULT '',
     model TEXT NOT NULL,
     dim INTEGER NOT NULL,
     vec BLOB NOT NULL,
     text_hash TEXT NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (owner, doc_key)
 );
-CREATE INDEX IF NOT EXISTS idx_doc_embeddings_model ON doc_embeddings(model);
+CREATE INDEX IF NOT EXISTS idx_doc_embeddings_model ON doc_embeddings(owner, model);
 
 CREATE TABLE IF NOT EXISTS study_topics (
-    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL DEFAULT '',
+    id TEXT NOT NULL,
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     living_doc TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (owner, id)
 );
 
 CREATE TABLE IF NOT EXISTS study_topic_sources (
-    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL DEFAULT '',
+    id TEXT NOT NULL,
     topic_id TEXT NOT NULL,
     source_kind TEXT NOT NULL,
     product_enid TEXT NOT NULL DEFAULT '',
@@ -276,12 +287,14 @@ CREATE TABLE IF NOT EXISTS study_topic_sources (
     title TEXT NOT NULL,
     author TEXT NOT NULL DEFAULT '',
     snippet TEXT NOT NULL DEFAULT '',
-    added_at INTEGER NOT NULL
+    added_at INTEGER NOT NULL,
+    PRIMARY KEY (owner, id)
 );
-CREATE INDEX IF NOT EXISTS idx_study_topic_sources_topic ON study_topic_sources(topic_id, added_at);
+CREATE INDEX IF NOT EXISTS idx_study_topic_sources_topic ON study_topic_sources(owner, topic_id, added_at);
 
 CREATE TABLE IF NOT EXISTS mental_models (
-    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL DEFAULT '',
+    id TEXT NOT NULL,
     name TEXT NOT NULL,
     category TEXT NOT NULL DEFAULT '',
     summary TEXT NOT NULL DEFAULT '',
@@ -296,9 +309,10 @@ CREATE TABLE IF NOT EXISTS mental_models (
     author TEXT NOT NULL DEFAULT '',
     use_count INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (owner, id)
 );
-CREATE INDEX IF NOT EXISTS idx_mental_models_category ON mental_models(category, updated_at);
+CREATE INDEX IF NOT EXISTS idx_mental_models_category ON mental_models(owner, category, updated_at);
 
 -- 每个账号的已购关系。products.in_library 是当前账号的查询投影，正文继续共用。
 CREATE TABLE IF NOT EXISTS account_library (
@@ -312,7 +326,8 @@ CREATE TABLE IF NOT EXISTS account_library (
 
 -- 全局活动与任务历史记录
 CREATE TABLE IF NOT EXISTS activity_history (
-    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL DEFAULT '',
+    id TEXT NOT NULL,
     kind TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'queued',
@@ -325,11 +340,12 @@ CREATE TABLE IF NOT EXISTS activity_history (
     size_bytes INTEGER NOT NULL DEFAULT 0,
     error_msg TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL DEFAULT 0,
-    updated_at INTEGER NOT NULL DEFAULT 0
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (owner, id)
 );
-CREATE INDEX IF NOT EXISTS idx_activity_history_updated ON activity_history(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_activity_history_updated ON activity_history(owner, updated_at DESC);
 
-CREATE INDEX IF NOT EXISTS idx_pulse_product_lesson ON study_pulses(product_enid,lesson_enid,created_at);
+CREATE INDEX IF NOT EXISTS idx_pulse_product_lesson ON study_pulses(owner, product_enid, lesson_enid, created_at);
 
 CREATE TABLE IF NOT EXISTS walk_seen (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -353,5 +369,6 @@ CREATE TABLE IF NOT EXISTS account_article_progress (
 );
 CREATE TABLE IF NOT EXISTS account_product_progress (
     owner TEXT NOT NULL, enid TEXT NOT NULL, last_studied_at INTEGER NOT NULL, progress INTEGER NOT NULL,
+    is_pinned INTEGER NOT NULL DEFAULT 0, custom_group TEXT NOT NULL DEFAULT '',
     PRIMARY KEY(owner,enid)
 );

@@ -73,7 +73,7 @@ func (d *DB) forEachEmbeddingSource(fn func(EmbeddingSource) bool) error {
 		sql     string
 	}
 	queries := []q{
-		{"mental_model", `SELECT id, source_product_enid, name || char(10) || category || char(10) || summary || char(10) || boundaries || char(10) || pitfalls || char(10) || my_cases FROM mental_models`},
+		{"mental_model", `SELECT id, source_product_enid, name || char(10) || category || char(10) || summary || char(10) || boundaries || char(10) || pitfalls || char(10) || my_cases FROM current_mental_models`},
 		{"highlight", `SELECT id, product_enid, lesson_title || char(10) || text || char(10) || note FROM current_highlights`},
 		{"article", `SELECT kind || ':' || enid, product_enid, title || char(10) || substr(CASE WHEN TRIM(plain_text)<>'' THEN plain_text ELSE summary END, 1, 1600) FROM articles WHERE TRIM(plain_text)<>'' OR TRIM(summary)<>''`},
 		{"ebook_chapter", `SELECT enid || ':' || chapter_id, enid, chapter_title || char(10) || substr(plain_text, 1, 1600) FROM ebook_chapter_texts WHERE TRIM(plain_text)<>''`},
@@ -115,7 +115,7 @@ func (d *DB) ListPendingEmbeddingSources(model string, limit int) ([]EmbeddingSo
 		limit = 64
 	}
 	existing := map[string]string{}
-	rows, err := d.sql.Query(`SELECT doc_key, text_hash FROM doc_embeddings WHERE model=?`, model)
+	rows, err := d.sql.Query(`SELECT doc_key, text_hash FROM doc_embeddings WHERE model=? AND (owner='' OR owner=(SELECT scope FROM learning_account))`, model)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -138,24 +138,32 @@ func (d *DB) ListPendingEmbeddingSources(model string, limit int) ([]EmbeddingSo
 	return pending, total, err
 }
 
-// PutEmbedding 写入文档向量。
+// PutEmbedding 写入文档向量（共享文档 owner=''，个人文档归属当前账号）。
 func (d *DB) PutEmbedding(src EmbeddingSource, model string, vec []float32) error {
-	_, err := d.sql.Exec(`INSERT INTO doc_embeddings(doc_key,doc_type,product_enid,model,dim,vec,text_hash,updated_at) VALUES(?,?,?,?,?,?,?,?)
-ON CONFLICT(doc_key) DO UPDATE SET doc_type=excluded.doc_type, product_enid=excluded.product_enid, model=excluded.model, dim=excluded.dim,
+	var err error
+	if src.DocType == "highlight" || src.DocType == "mental_model" {
+		_, err = d.sql.Exec(`INSERT INTO doc_embeddings(owner,doc_key,doc_type,product_enid,model,dim,vec,text_hash,updated_at) VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?)
+ON CONFLICT(owner,doc_key) DO UPDATE SET doc_type=excluded.doc_type, product_enid=excluded.product_enid, model=excluded.model, dim=excluded.dim,
  vec=excluded.vec, text_hash=excluded.text_hash, updated_at=excluded.updated_at`,
-		src.DocKey, src.DocType, src.ProductEnid, model, len(vec), EncodeVec(vec), src.TextHash, d.now().Unix())
+			src.DocKey, src.DocType, src.ProductEnid, model, len(vec), EncodeVec(vec), src.TextHash, d.now().Unix())
+	} else {
+		_, err = d.sql.Exec(`INSERT INTO doc_embeddings(owner,doc_key,doc_type,product_enid,model,dim,vec,text_hash,updated_at) VALUES('',?,?,?,?,?,?,?,?)
+ON CONFLICT(owner,doc_key) DO UPDATE SET doc_type=excluded.doc_type, product_enid=excluded.product_enid, model=excluded.model, dim=excluded.dim,
+ vec=excluded.vec, text_hash=excluded.text_hash, updated_at=excluded.updated_at`,
+			src.DocKey, src.DocType, src.ProductEnid, model, len(vec), EncodeVec(vec), src.TextHash, d.now().Unix())
+	}
 	return err
 }
 
 // EmbeddingStats 指定模型的向量数量与最新写入时间（用于内存缓存失效判断）。
 func (d *DB) EmbeddingStats(model string) (count int, maxUpdated int64) {
-	_ = d.sql.QueryRow(`SELECT COUNT(1), COALESCE(MAX(updated_at),0) FROM doc_embeddings WHERE model=?`, model).Scan(&count, &maxUpdated)
+	_ = d.sql.QueryRow(`SELECT COUNT(1), COALESCE(MAX(updated_at),0) FROM doc_embeddings WHERE model=? AND (owner='' OR owner=(SELECT scope FROM learning_account))`, model).Scan(&count, &maxUpdated)
 	return
 }
 
-// LoadEmbeddings 加载指定模型的全部向量。
+// LoadEmbeddings 加载指定模型的全部向量（仅共享文档与当前账号个人文档）。
 func (d *DB) LoadEmbeddings(model string) ([]EmbeddingVec, error) {
-	rows, err := d.sql.Query(`SELECT doc_key, doc_type, product_enid, vec FROM doc_embeddings WHERE model=?`, model)
+	rows, err := d.sql.Query(`SELECT doc_key, doc_type, product_enid, vec FROM doc_embeddings WHERE model=? AND (owner='' OR owner=(SELECT scope FROM learning_account))`, model)
 	if err != nil {
 		return nil, err
 	}
@@ -175,12 +183,12 @@ func (d *DB) LoadEmbeddings(model string) ([]EmbeddingVec, error) {
 	return out, rows.Err()
 }
 
-// ClearEmbeddings 删除全部（model 为空）或指定模型的向量。
+// ClearEmbeddings 删除当前账号可见的全部（model 为空）或指定模型的向量。
 func (d *DB) ClearEmbeddings(model string) error {
 	if strings.TrimSpace(model) == "" {
-		_, err := d.sql.Exec(`DELETE FROM doc_embeddings`)
+		_, err := d.sql.Exec(`DELETE FROM doc_embeddings WHERE owner='' OR owner=(SELECT scope FROM learning_account)`)
 		return err
 	}
-	_, err := d.sql.Exec(`DELETE FROM doc_embeddings WHERE model=?`, model)
+	_, err := d.sql.Exec(`DELETE FROM doc_embeddings WHERE model=? AND (owner='' OR owner=(SELECT scope FROM learning_account))`, model)
 	return err
 }

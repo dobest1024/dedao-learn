@@ -73,15 +73,6 @@ func (d *DB) Search(q string) (SearchResult, error) {
 		return res, nil
 	}
 
-	type hit struct {
-		docType     string
-		docID       string
-		productEnid string
-		title       string
-		body        string
-	}
-	var rows *sql.Rows
-	var err error
 	allLong := true
 	for _, t := range terms {
 		if utf8.RuneCountInString(t) < 3 {
@@ -89,36 +80,68 @@ func (d *DB) Search(q string) (SearchResult, error) {
 			break
 		}
 	}
-	if allLong {
-		var parts []string
-		for _, t := range terms {
-			parts = append(parts, `"`+strings.ReplaceAll(t, `"`, `""`)+`"`)
-		}
-		expr := strings.Join(parts, " AND ")
-		rows, err = d.sql.Query(`SELECT doc_type, doc_id, product_enid, title, body FROM search_index WHERE search_index MATCH ? ORDER BY rank LIMIT 120`, expr)
-	} else {
-		var conds []string
-		var args []any
-		for _, t := range terms {
-			pat := "%" + escapeLike(t) + "%"
-			conds = append(conds, `(title LIKE ? ESCAPE '\' OR body LIKE ? ESCAPE '\')`)
-			args = append(args, pat, pat)
-		}
-		rows, err = d.sql.Query(`SELECT doc_type, doc_id, product_enid, title, body FROM search_index WHERE `+strings.Join(conds, " AND ")+` LIMIT 120`, args...)
+	type hit struct {
+		docType     string
+		docID       string
+		productEnid string
+		title       string
+		body        string
 	}
-	if err != nil {
-		return res, err
+	queryByType := func(docType, ownerFilter string, limit int) ([]hit, error) {
+		var rows *sql.Rows
+		var err error
+		if allLong {
+			var parts []string
+			for _, t := range terms {
+				parts = append(parts, `"`+strings.ReplaceAll(t, `"`, `""`)+`"`)
+			}
+			expr := strings.Join(parts, " AND ")
+			rows, err = d.sql.Query(`SELECT doc_type, doc_id, product_enid, title, body FROM search_index WHERE search_index MATCH ? AND doc_type=?`+ownerFilter+` ORDER BY rank LIMIT ?`, expr, docType, limit)
+		} else {
+			var conds []string
+			var args []any
+			for _, t := range terms {
+				pat := "%" + escapeLike(t) + "%"
+				conds = append(conds, `(title LIKE ? ESCAPE '\' OR body LIKE ? ESCAPE '\')`)
+				args = append(args, pat, pat)
+			}
+			args = append(args, docType, limit)
+			rows, err = d.sql.Query(`SELECT doc_type, doc_id, product_enid, title, body FROM search_index WHERE `+strings.Join(conds, " AND ")+` AND doc_type=?`+ownerFilter+` LIMIT ?`, args...)
+		}
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []hit
+		for rows.Next() {
+			var h hit
+			if err := rows.Scan(&h.docType, &h.docID, &h.productEnid, &h.title, &h.body); err != nil {
+				return nil, err
+			}
+			out = append(out, h)
+		}
+		return out, rows.Err()
 	}
+
 	var hits []hit
-	for rows.Next() {
-		var h hit
-		if err := rows.Scan(&h.docType, &h.docID, &h.productEnid, &h.title, &h.body); err != nil {
-			rows.Close()
+	for _, spec := range []struct {
+		docType     string
+		ownerFilter string
+		limit       int
+	}{
+		{"product", "", 40},
+		{"article", "", 60},
+		{"ebook_chapter", "", 40},
+		{"highlight", " AND EXISTS (SELECT 1 FROM current_highlights ch WHERE ch.id = search_index.doc_id)", 60},
+		{"ai_thread", " AND EXISTS (SELECT 1 FROM current_ai_threads ct WHERE ct.id = search_index.doc_id)", 40},
+		{"mental_model", " AND EXISTS (SELECT 1 FROM current_mental_models cm WHERE cm.id = search_index.doc_id)", 30},
+	} {
+		part, err := queryByType(spec.docType, spec.ownerFilter, spec.limit)
+		if err != nil {
 			return res, err
 		}
-		hits = append(hits, h)
+		hits = append(hits, part...)
 	}
-	rows.Close()
 
 	prodTitleCache := map[string]string{}
 	getProdTitle := func(enid string) string {
@@ -224,7 +247,7 @@ func (d *DB) Search(q string) (SearchResult, error) {
 				continue
 			}
 			var name, cat string
-			if err := d.sql.QueryRow(`SELECT name, category FROM mental_models WHERE id=?`, h.docID).Scan(&name, &cat); err == nil {
+			if err := d.sql.QueryRow(`SELECT name, category FROM current_mental_models WHERE id=?`, h.docID).Scan(&name, &cat); err == nil {
 				seenModel[h.docID] = true
 				src := h.body
 				if src == "" {

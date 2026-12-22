@@ -18,8 +18,9 @@ export function BriefingCard() {
     try {
       const r = await api.briefings(narrate);
       if (id !== req.current) return;
-      setList(r.list);
-      setDate(r.list[0]?.date || "");
+      const items = r?.list ?? [];
+      setList(items);
+      setDate(items[0]?.date || "");
     } catch (e) {
       if (id === req.current) setError((e as Error).message);
     } finally {
@@ -44,12 +45,18 @@ export function BriefingCard() {
   const item = list.find((b) => b.date === date);
   const today = item === list[0];
   const open = (l: NonNullable<DailyBriefing["resume"]>) =>
-    navigate({
-      view: "lesson",
-      kind: l.lessonKind === "odob" ? "odob" : "course",
-      enid: l.lessonEnid,
-      productEnid: l.productEnid,
-    });
+    l.lessonKind === "ebook"
+      ? navigate({
+          view: "ebookReader",
+          enid: l.productEnid,
+          chapterId: l.lessonEnid || undefined,
+        })
+      : navigate({
+          view: "lesson",
+          kind: l.lessonKind === "odob" ? "odob" : "course",
+          enid: l.lessonEnid,
+          productEnid: l.productEnid,
+        });
   return (
     <section
       style={{
@@ -93,7 +100,7 @@ export function BriefingCard() {
               item.script ||
               [
                 item.text,
-                ...item.updates.map(
+                ...(item.updates ?? []).map(
                   (l) => "近期更新　" + l.productTitle + " " + l.lessonTitle,
                 ),
               ].join("\n")
@@ -148,10 +155,10 @@ export function BriefingCard() {
               </p>
             </details>
           )}
-          {!!item.updates.length && (
+          {!!(item.updates ?? []).length && (
             <div style={{ marginTop: 12, color: "var(--muted)" }}>
               近 7 天追课更新 · 根据本地目录
-              {item.updates.map((l) => (
+              {(item.updates ?? []).map((l) => (
                 <button
                   style={{
                     display: "block",

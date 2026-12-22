@@ -31,6 +31,23 @@ describe("EbookReader helpers & full-width / 120-chapter TOC", () => {
       settings: { ...DEFAULT_SETTINGS, readerWidth: 680 },
     });
     vi.spyOn(api, "ebookNotes").mockResolvedValue([]);
+    vi.spyOn(api, "legacyData").mockResolvedValue({
+      hasLegacy: false,
+      canClaim: false,
+      counts: {
+        highlights: 0,
+        reviewCards: 0,
+        actionItems: 0,
+        studyPulses: 0,
+        topics: 0,
+        mentalModels: 0,
+        aiThreads: 0,
+        activities: 0,
+        articleProgress: 0,
+        productProgress: 0,
+        hasMemory: false,
+      },
+    });
     vi.spyOn(api, "startEbookPrefetch").mockImplementation(async (enid, req) => ({
       enid,
       layoutKey: `v2:w=${req.w}&h=${req.h}&fs=${req.fs ?? 16}&fl=${req.fl ?? 2}&ff=${req.ff ?? "pingfang"}`,
@@ -207,6 +224,11 @@ describe("EbookReader helpers & full-width / 120-chapter TOC", () => {
     expect(column.classList.contains("is-full")).toBe(true);
     expect(pagesSpy).toHaveBeenCalledTimes(1);
     expect(pagesSpy.mock.calls[0][1].w).toBeGreaterThan(1050);
+
+    // P0-4: 电子书阅读器顶栏不渲染任何 TTS/朗读按钮
+    const header = host.querySelector("header.sip-topbar") as HTMLElement;
+    expect(header.textContent).not.toMatch(/朗读|TTS|听书稿/);
+    expect(header.querySelector('button[title*="朗读"],button[aria-label*="朗读"],button[title*="TTS"],button[aria-label*="TTS"]')).toBeNull();
   });
 
   it("toggles full-width mode (readerWidth=0) across LessonView and SettingsView", async () => {

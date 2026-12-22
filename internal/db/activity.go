@@ -41,10 +41,10 @@ func (d *DB) UpsertActivity(rec ActivityRecord) error {
 		rec.Status = "queued"
 	}
 	_, err := d.sql.Exec(`INSERT INTO activity_history(
-	id, kind, title, status, summary, target_key, product_enid, lesson_kind, lesson_enid,
+	owner, id, kind, title, status, summary, target_key, product_enid, lesson_kind, lesson_enid,
 	asset_url, size_bytes, error_msg, created_at, updated_at
-) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-ON CONFLICT(id) DO UPDATE SET
+) VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(owner, id) DO UPDATE SET
 	kind=excluded.kind,
 	title=excluded.title,
 	status=excluded.status,
@@ -71,7 +71,7 @@ func (d *DB) ListActivities(limit int) ([]ActivityRecord, error) {
 	}
 	rows, err := d.sql.Query(`SELECT id, kind, title, status, summary, target_key, product_enid,
 	lesson_kind, lesson_enid, asset_url, size_bytes, error_msg, created_at, updated_at
-FROM activity_history
+FROM current_activity_history
 ORDER BY updated_at DESC, created_at DESC, id DESC
 LIMIT ?`, limit)
 	if err != nil {
@@ -99,7 +99,7 @@ func (d *DB) DeleteActivity(id string) (bool, error) {
 	if id == "" {
 		return false, nil
 	}
-	res, err := d.sql.Exec(`DELETE FROM activity_history WHERE id=?`, id)
+	res, err := d.sql.Exec(`DELETE FROM activity_history WHERE owner=(SELECT scope FROM learning_account) AND id=?`, id)
 	if err != nil {
 		return false, err
 	}
@@ -109,7 +109,7 @@ func (d *DB) DeleteActivity(id string) (bool, error) {
 
 // ClearFinishedActivities 清空已完成、失败、取消或跳过的活动历史记录（保留进行中任务）。
 func (d *DB) ClearFinishedActivities() (int64, error) {
-	res, err := d.sql.Exec(`DELETE FROM activity_history WHERE lower(status) IN ('done','completed','error','failed','cancelled','canceled','skipped')`)
+	res, err := d.sql.Exec(`DELETE FROM activity_history WHERE owner=(SELECT scope FROM learning_account) AND lower(status) IN ('done','completed','error','failed','cancelled','canceled','skipped')`)
 	if err != nil {
 		return 0, err
 	}
@@ -187,14 +187,14 @@ func (d *DB) HealthStats() (DBHealthStats, error) {
 	}
 	st.Products = countTable("products")
 	st.Articles = countTable("articles")
-	st.Highlights = countTable("highlights")
-	st.ReviewCards = countTable("review_cards")
-	st.ActionItems = countTable("action_items")
-	st.StudyTopics = countTable("study_topics")
-	st.MentalModels = countTable("mental_models")
-	st.AIThreads = countTable("ai_threads")
-	st.DocEmbeddings = countTable("doc_embeddings")
+	st.Highlights = countTable("current_highlights")
+	st.ReviewCards = countTable("current_review_cards")
+	st.ActionItems = countTable("current_action_items")
+	st.StudyTopics = countTable("current_study_topics")
+	st.MentalModels = countTable("current_mental_models")
+	st.AIThreads = countTable("current_ai_threads")
+	st.DocEmbeddings = countTable("doc_embeddings WHERE owner='' OR owner=(SELECT scope FROM learning_account)")
 	st.EbookChapterTexts = countTable("ebook_chapter_texts")
-	st.ActivityHistory = countTable("activity_history")
+	st.ActivityHistory = countTable("current_activity_history")
 	return st, nil
 }

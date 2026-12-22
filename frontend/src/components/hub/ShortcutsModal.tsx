@@ -36,7 +36,7 @@ function buildShortcutGroups(mac: boolean): ShortcutGroup[] {
     {
       title: "阅读与专注布局",
       items: [
-        { desc: "前进 / 后退", combos: [["Alt", "→"], ["Alt","←"]] },
+        { desc: "前进 / 后退", combos: [[mod, "]"], [mod, "["], ["Alt", "→"], ["Alt", "←"]] },
         { desc: "专注阅读 / 退出", combos: [["F"], ["Esc"]] },
         { desc: "收起 / 展开左侧导航栏", combos: [[mod, "B"]] },
         { desc: "上一讲 / 下一讲（或列表上下移动）", combos: [["J"], ["K"]] },

@@ -12,21 +12,25 @@ export function DiscussionSummary({
   onSaveSummary?: (text: string, reference: string) => void;
 }) {
   const [points, setPoints] = useState<DiscussionPoint[]>([]);
+  const [summarizedItems, setSummarizedItems] = useState<Comment[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const items = comments
     .filter((c) => !c.isPrivate && c.content?.trim())
     .sort((a, b) => Number(!!b.reply) - Number(!!a.reply))
     .slice(0, 36);
-  if (!items.length) return null;
+  const sourceItems = points.length && summarizedItems.length ? summarizedItems : items;
+  if (!items.length && !points.length) return null;
   async function summarize() {
+    const snapshot = items;
     setBusy(true);
     setError("");
     try {
       const r = await api.summarizeComments(
         title,
-        items.map(({ content, reply }) => ({ content, reply })),
+        snapshot.map(({ content, reply }) => ({ content, reply })),
       );
+      setSummarizedItems(snapshot);
       setPoints(r.points);
     } catch (e) {
       setError((e as Error).message);
@@ -64,7 +68,7 @@ export function DiscussionSummary({
       >
         <strong>讨论速读</strong>
         <button
-          disabled={busy}
+          disabled={busy || !items.length}
           onClick={summarize}
           className="sip-btn sip-btn--secondary sip-btn--sm"
         >
@@ -90,11 +94,11 @@ export function DiscussionSummary({
           <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
             {Array.from(new Set(p.sources)).map(
               (n) =>
-                items[n - 1] && (
+                sourceItems[n - 1] && (
                   <button
                     className="sip-btn sip-btn--ghost sip-btn--sm"
                     key={n}
-                    onClick={() => locate(items[n - 1])}
+                    onClick={() => locate(sourceItems[n - 1])}
                   >
                     原留言 {n} ↗
                   </button>
@@ -103,7 +107,11 @@ export function DiscussionSummary({
             {onSaveSummary && <button
               className="sip-btn sip-btn--ghost sip-btn--sm"
               onClick={() => onSaveSummary(p.text, "AI 讨论速读 · " + p.category + "\n" +
-                p.sources.map(n => items[n-1].author + " · " + items[n-1].content.slice(0,90)).join("\n"))}
+                Array.from(new Set(p.sources))
+                  .map((n) => sourceItems[n - 1])
+                  .filter(Boolean)
+                  .map((c) => c.author + " · " + c.content.slice(0, 90))
+                  .join("\n"))}
             >保存摘录</button>}
             <button
               className="sip-btn sip-btn--ghost sip-btn--sm"

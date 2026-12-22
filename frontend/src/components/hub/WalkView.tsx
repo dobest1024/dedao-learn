@@ -207,6 +207,7 @@ export function WalkView() {
 
   const handleNext = useCallback(() => {
     if (loading) return;
+    setTopics([]);
     if (cursor + 1 < history.length) {
       setCursor((c) => c + 1);
     } else {
@@ -215,7 +216,10 @@ export function WalkView() {
   }, [loading, cursor, history.length, drawNext, filter]);
 
   const handlePrev = useCallback(() => {
-    if (cursor > 0) setCursor((c) => c - 1);
+    if (cursor > 0) {
+      setTopics([]);
+      setCursor((c) => c - 1);
+    }
   }, [cursor]);
 
   useEffect(() => {
@@ -439,8 +443,8 @@ export function WalkView() {
 
   return (
     <div style={{ flex: 1, minWidth: 0, height: "100%", display: "flex", flexDirection: "column", background: "var(--paper)" }}>
-      <Dialog open={actionDraft!==null} title="转为行动" onClose={()=>setActionDraft(null)} width={420}>
-        <textarea className="sip-input" aria-label="行动内容" rows={4} style={{width:"100%",height:96}} value={actionDraft||""} onChange={e=>setActionDraft(e.target.value)}/>
+      <Dialog open={actionDraft!==null} title="转为行动" busy={saving} onClose={()=>setActionDraft(null)} width={420}>
+        <textarea data-initial-focus className="sip-input" aria-label="行动内容" rows={4} style={{width:"100%",height:96}} value={actionDraft||""} onChange={e=>setActionDraft(e.target.value)}/>
         <Button variant="primary" disabled={saving || !actionDraft?.trim()} onClick={()=>keep("action")}>加入行动清单</Button>
       </Dialog>
       {/* 48px 顶栏 */}

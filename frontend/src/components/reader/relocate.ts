@@ -16,6 +16,59 @@ export function captureAnchor(text: string, a: Anchor): HighlightAnchor {
 }
 
 const fold = (s: string) => s.replace(/[\s\p{P}]/gu, "");
+
+// 保留码点偏移，按空白/标点折叠后匹配文本（用于 SVG 多行选区定位等）。
+export function findFoldedRange(
+  source: string,
+  query: string,
+): { start: number; end: number; repeated: boolean } | null {
+  const needle = fold(query);
+  if (!needle) return null;
+  const chars = Array.from(source);
+  const offsets: number[] = [];
+  let plain = "";
+  chars.forEach((c, i) => {
+    if (!fold(c)) return;
+    for (let j = 0; j < c.length; j++) offsets.push(i);
+    plain += c;
+  });
+  const at = plain.indexOf(needle);
+  if (at < 0) return null;
+  const repeated = plain.indexOf(needle, at + 1) >= 0;
+  return {
+    start: offsets[at],
+    end: offsets[at + needle.length - 1] + 1,
+    repeated,
+  };
+}
+
+// 检查数值边界是否与相邻数字冲突（避免匹配到更长数字或带符号数字的局部，如 "10-5" 中的 "-5"）。
+export function hasNumericBoundaryConflict(
+  chars: string[],
+  start: number,
+  end: number,
+): boolean {
+  if (start < 0 || end <= start || end > chars.length) return true;
+  if (/[+\-−]/u.test(chars[start]) && /\p{N}/u.test(chars[start - 1] || "")) {
+    return true;
+  }
+  if (
+    /\p{N}/u.test(chars[start]) &&
+    /\p{N}(?:[.,:/，．\-])?$/u.test(
+      chars.slice(Math.max(0, start - 2), start).join(""),
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\p{N}/u.test(chars[end - 1]) &&
+    /^[.,:/，．\-]?\p{N}/u.test(chars.slice(end, end + 2).join(""))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 // 数字中的小数点、分隔符、符号和单位会改变含义，不能按普通标点忽略。
 function numericText(text: string) {
   return text
@@ -60,12 +113,12 @@ export function locateHighlights(
       original?.slice(h.startOffset, h.endOffset).join("") === exact;
     if (
       unchanged &&
-      ((!a && !numbers) ||
-        (a &&
-          original
+      (!a
+        ? !numbers || !hasNumericBoundaryConflict(original, h.startOffset, h.endOffset)
+        : original
             .slice(Math.max(0, h.startOffset - 24), h.startOffset)
             .join("") === a.before &&
-          original.slice(h.endOffset, h.endOffset + 24).join("") === a.after))
+          original.slice(h.endOffset, h.endOffset + 24).join("") === a.after)
     ) {
       found.push(h);
       continue;
@@ -87,18 +140,7 @@ export function locateHighlights(
             if (/[%％‰]/u.test(chars[end] || "")) end++;
             if (numericText(chars.slice(start, end).join("")) !== numbers)
               continue;
-            if (
-              /\p{N}/u.test(chars[start]) &&
-              /\p{N}(?:[.,:/，．\-])?$/u.test(
-                chars.slice(Math.max(0, start - 2), start).join(""),
-              )
-            )
-              continue;
-            if (
-              /\p{N}/u.test(chars[end - 1]) &&
-              /^[.,:/，．\-]?\p{N}/u.test(chars.slice(end, end + 2).join(""))
-            )
-              continue;
+            if (hasNumericBoundaryConflict(chars, start, end)) continue;
           }
           const before = fold(
             chars.slice(Math.max(0, start - 24), start).join(""),

@@ -8,6 +8,8 @@ import (
 func TestCountMentalModelsAndTopicsMissingTables(t *testing.T) {
 	d := openTestDB(t)
 	// 表可能尚未由 schema 创建：缺表时必须返回 0 而不是报错
+	_, _ = d.sql.Exec(`DROP VIEW IF EXISTS current_mental_models`)
+	_, _ = d.sql.Exec(`DROP VIEW IF EXISTS current_study_topics`)
 	_, _ = d.sql.Exec(`DROP TABLE IF EXISTS mental_models`)
 	_, _ = d.sql.Exec(`DROP TABLE IF EXISTS study_topics`)
 	if n := d.CountMentalModels(); n != 0 {
@@ -16,14 +18,16 @@ func TestCountMentalModelsAndTopicsMissingTables(t *testing.T) {
 	if n := d.CountStudyTopics(); n != 0 {
 		t.Fatalf("CountStudyTopics without table = %d", n)
 	}
-	if _, err := d.sql.Exec(`CREATE TABLE mental_models(id TEXT PRIMARY KEY)`); err != nil {
+	if _, err := d.sql.Exec(`CREATE TABLE mental_models(owner TEXT NOT NULL DEFAULT '', id TEXT NOT NULL, PRIMARY KEY(owner, id))`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.sql.Exec(`CREATE TABLE study_topics(id TEXT PRIMARY KEY)`); err != nil {
+	if _, err := d.sql.Exec(`CREATE TABLE study_topics(owner TEXT NOT NULL DEFAULT '', id TEXT NOT NULL, PRIMARY KEY(owner, id))`); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = d.sql.Exec(`INSERT INTO mental_models(id) VALUES('m1'),('m2')`)
-	_, _ = d.sql.Exec(`INSERT INTO study_topics(id) VALUES('t1')`)
+	_, _ = d.sql.Exec(`CREATE VIEW current_mental_models AS SELECT rowid AS local_row, * FROM mental_models WHERE owner=(SELECT scope FROM learning_account)`)
+	_, _ = d.sql.Exec(`CREATE VIEW current_study_topics AS SELECT rowid AS local_row, * FROM study_topics WHERE owner=(SELECT scope FROM learning_account)`)
+	_, _ = d.sql.Exec(`INSERT INTO mental_models(owner,id) VALUES('','m1'),('','m2')`)
+	_, _ = d.sql.Exec(`INSERT INTO study_topics(owner,id) VALUES('','t1')`)
 	if d.CountMentalModels() != 2 || d.CountStudyTopics() != 1 {
 		t.Fatalf("unexpected counts: models=%d topics=%d", d.CountMentalModels(), d.CountStudyTopics())
 	}

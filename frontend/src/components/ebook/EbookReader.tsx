@@ -1,4 +1,3 @@
-import { ReadingTools } from "../common/ReadingTools";
 import {
   ArrowLeft,
   ChevronLeft,
@@ -31,14 +30,15 @@ import {
   type LessonDetail,
   type LessonKind,
 } from "../../api/client";
-import { useAppStore } from "../../stores/app";
+import { detectWailsHost, useAppStore } from "../../stores/app";
+import { isMacWails } from "../../utils/platform";
 import { Splitter } from "../common";
 import { CompanionPanel } from "../companion";
 import { type Anchor } from "../reader/offsets";
 import { SelectionToolbar, type ToolbarTarget } from "../reader/SelectionToolbar";
 import "../reader/reader.css";
 import { sanitizeEbookSvg } from "./svgSanitize";
-import { captureAnchor, locateHighlights } from "../reader/relocate";
+import { captureAnchor, findFoldedRange, locateHighlights } from "../reader/relocate";
 import { extractEbookPagesText } from "./svgText";
 import "./ebook.css";
 
@@ -376,6 +376,10 @@ export function EbookReader(props: EbookReaderProps) {
   const loadedIndicesRef = useRef<Set<number>>(new Set());
   const sessionTokenRef = useRef(0);
   const lastActivityRef = useRef(Date.now());
+  const restoringScrollRef = useRef(false);
+  const scrollSaveTimerRef = useRef<number | null>(null);
+  const latestScrollTopRef = useRef(0);
+  const macTrafficInset = isMacWails(detectWailsHost());
 
   // 持久化阅读偏好（仅当用户已显式切过 widthMode 或已有存储时写入 widthMode）+ 防抖服务端版式参数
   useEffect(() => {
@@ -715,13 +719,14 @@ export function EbookReader(props: EbookReaderProps) {
 
   // 当前章无缝静默续页：仅消费本地 SQLite 已缓存分片（onlyCached=true），零上游请求、零 loading 打扰
   const drainCachedChunks = useCallback(
-    async (token: number) => {
+    async (token: number): Promise<boolean> => {
       const curChapter = activeChapterRef.current;
-      if (!enid || !curChapter || !dims) return;
-      if (drainingRef.current || inFlightRef.current || isEndRef.current) return;
+      if (!enid || !curChapter || !dims) return false;
+      if (drainingRef.current || inFlightRef.current || isEndRef.current) return false;
       let cursor = nextIndexRef.current;
-      if (cursor <= 0) return;
+      if (cursor <= 0) return false;
 
+      let loadedAny = false;
       drainingRef.current = true;
       try {
         for (let step = 0; step < 32; step++) {
@@ -750,12 +755,14 @@ export function EbookReader(props: EbookReaderProps) {
 
           const incoming = res.pages || [];
           if (incoming.length > 0) {
+            loadedAny = true;
             setPages((prev) => [...prev, ...incoming]);
           }
           const reachedEnd = Boolean(res.isEnd || incoming.length === 0);
           isEndRef.current = reachedEnd;
           setIsEnd(reachedEnd);
           if (reachedEnd) {
+            loadedAny = true;
             setLocalDoneChapters((prev) => {
               if (prev.has(curChapter.chapterId)) return prev;
               const next = new Set(prev);
@@ -778,6 +785,7 @@ export function EbookReader(props: EbookReaderProps) {
           drainingRef.current = false;
         }
       }
+      return loadedAny;
     },
     [enid, activeChapterId, dims, debouncedLayout],
   );
@@ -815,26 +823,42 @@ export function EbookReader(props: EbookReaderProps) {
     void fetchChunk(0, token);
   }, [enid, loadingInfo, dims, activeChapterId, debouncedLayout, fetchChunk]);
 
+  // 位置恢复 effect（独立于 bookPosition 写回，避免 pageCursor 变化反复触发恢复）
   useEffect(() => {
     if (!firstChunkReady || !activeChapterId || !pages.length || loadingInfo || !loadedIndicesRef.current.has(0)) return;
     const saved = pendingPosition.current;
     const stage = stageRef.current;
-    if (saved && stage && saved.enid === enid && saved.chapterId === activeChapterId) {
-      if ((saved.page >= pages.length || saved.top > stage.scrollHeight - stage.clientHeight) && !isEnd) {
-        void drainCachedChunks(sessionTokenRef.current);
-      }
-      stage.scrollTop = saved.top;
-      const cursor = Math.min(saved.page, pages.length - 1);
-      setPageCursor(cursor);
-      if (isEnd || (cursor === saved.page && stage.scrollTop >= saved.top - 1)) pendingPosition.current = undefined;
+    if (!saved || !stage || saved.enid !== enid || saved.chapterId !== activeChapterId) return;
+
+    const needMore =
+      (saved.page >= pages.length || saved.top > stage.scrollHeight - stage.clientHeight) && !isEnd;
+    if (needMore && !drainingRef.current && !inFlightRef.current) {
+      const token = sessionTokenRef.current;
+      void drainCachedChunks(token).then((loadedAny) => {
+        if (token !== sessionTokenRef.current) return;
+        if (!loadedAny && pendingPosition.current === saved) {
+          pendingPosition.current = undefined;
+        }
+      });
     }
-    useAppStore.setState({
-      bookPosition: { enid, chapterId: activeChapterId, top: stage?.scrollTop || 0, page: pageCursor },
-    });
+    restoringScrollRef.current = true;
+    stage.scrollTop = saved.top;
+    latestScrollTopRef.current = stage.scrollTop;
+    if (typeof window !== "undefined") {
+      window.requestAnimationFrame(() => {
+        restoringScrollRef.current = false;
+      });
+    } else {
+      restoringScrollRef.current = false;
+    }
+    const cursor = Math.min(saved.page, pages.length - 1);
+    setPageCursor(cursor);
+    if (isEnd || (cursor === saved.page && stage.scrollTop >= saved.top - 1)) {
+      pendingPosition.current = undefined;
+    }
   }, [
     firstChunkReady,
     pages.length,
-    pageCursor,
     loadingInfo,
     isEnd,
     enid,
@@ -842,6 +866,25 @@ export function EbookReader(props: EbookReaderProps) {
     targetChapterId,
     drainCachedChunks,
   ]);
+
+  // bookPosition 写回 effect（与恢复分离，避免相互触发）
+  useEffect(() => {
+    if (!firstChunkReady || !activeChapterId || !pages.length || loadingInfo) return;
+    const stage = stageRef.current;
+    const top = stage?.scrollTop || latestScrollTopRef.current || 0;
+    useAppStore.setState({
+      bookPosition: { enid, chapterId: activeChapterId, top, page: pageCursor },
+    });
+  }, [firstChunkReady, activeChapterId, pages.length, loadingInfo, enid, pageCursor]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollSaveTimerRef.current !== null) {
+        window.clearTimeout(scrollSaveTimerRef.current);
+        scrollSaveTimerRef.current = null;
+      }
+    };
+  }, [enid, activeChapterId]);
 
   // 当前章首屏 index=0 就绪后，自动静默启动/重定向后端全书环形缓存（组件卸载时不强杀，保留后台继续缓存）
   useEffect(() => {
@@ -946,6 +989,7 @@ export function EbookReader(props: EbookReaderProps) {
   // 左右翻页动作（克制预取：仅当走到已加载最后一页且未完章时请求下一批）
   const turnPage = useCallback(
     async (delta: 1 | -1) => {
+      pendingPosition.current = undefined;
       lastActivityRef.current = Date.now();
       const target = pageCursor + delta;
       if (target < 0) {
@@ -1121,20 +1165,20 @@ export function EbookReader(props: EbookReaderProps) {
         ? pageCursor
         : Array.from(stage.querySelectorAll(".dd-svg-page")).findIndex((node) => node === host);
     const source = pages[index] ? extractEbookPagesText([pages[index]]) : "";
-    const at = source.indexOf(text);
-    const repeated = at >= 0 && source.indexOf(text, at + 1) >= 0;
-    if (repeated) {
-      toast("本页有多处相同文字，请多选一些上下文", "info");
-      return;
-    }
-    const start = at >= 0 ? Array.from(source.slice(0, at)).length : 0;
+    const match = findFoldedRange(source, text);
+    const start = match ? match.start : 0;
+    const end = match ? match.end : Array.from(text).length;
     const anchor = {
       blockIndex: Math.max(0, index),
       startOffset: start,
-      endOffset: start + Array.from(text).length,
+      endOffset: end,
       text,
     };
     if (rebinding && bookMark) {
+      if (!match || match.repeated) {
+        toast(match?.repeated ? "本页有多处相同文字，请多选一些上下文" : "未能在本页定位所选文字，请重新划选", "info");
+        return;
+      }
       sel.removeAllRanges();
       if (window.confirm("重新绑定此书摘到「" + text.slice(0, 60) + "」？")) {
         void api
@@ -1226,6 +1270,15 @@ export function EbookReader(props: EbookReaderProps) {
     }): Promise<Highlight | null> => {
       const ch = activeChapterRef.current;
       if (!enid || !ch) return null;
+      const source = pages[opts.anchor.blockIndex] ? extractEbookPagesText([pages[opts.anchor.blockIndex]]) : "";
+      const match = findFoldedRange(source, opts.anchor.text);
+      if (match?.repeated) {
+        toast("本页有多处相同文字，请多选一些上下文", "info");
+        return null;
+      }
+      const resolvedAnchor = match
+        ? { ...opts.anchor, startOffset: match.start, endOffset: match.end }
+        : opts.anchor;
       try {
         const created = await api.createHighlight({
           productEnid: enid,
@@ -1234,11 +1287,11 @@ export function EbookReader(props: EbookReaderProps) {
           lessonKind: "ebook",
           lessonTitle: ch.title || `第 ${chapterIdx + 1} 章`,
           author: info?.author || "",
-          blockIndex: opts.anchor.blockIndex,
-          startOffset: opts.anchor.startOffset,
-          endOffset: opts.anchor.endOffset,
-          text: opts.anchor.text,
-          anchor: captureAnchor(pages[opts.anchor.blockIndex]?extractEbookPagesText([pages[opts.anchor.blockIndex]]):"",opts.anchor),
+          blockIndex: resolvedAnchor.blockIndex,
+          startOffset: resolvedAnchor.startOffset,
+          endOffset: resolvedAnchor.endOffset,
+          text: resolvedAnchor.text,
+          anchor: captureAnchor(source, resolvedAnchor),
           note: opts.note,
           audioTime: -1,
           color: opts.color,
@@ -1290,10 +1343,9 @@ export function EbookReader(props: EbookReaderProps) {
   return (
     <div className="dd-ebook-reader" data-testid="ebook-reader">
       {/* 48px 顶栏 */}
-      <header className="sip-topbar wails-drag" style={focused ? {paddingLeft: 88} : undefined}>
+      <header className="sip-topbar wails-drag" style={focused && macTrafficInset ? { paddingLeft: 88 } : undefined}>
         <button className="sip-btn sip-btn--ghost sip-btn--icon wails-no-drag" title={focused ? "退出专注 (Esc)" : "专注阅读 (F)"} aria-pressed={focused} onClick={() => useAppStore.getState().toggleFocus()}>{focused ? "↙" : "⛶"}</button>
         <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }} className="wails-no-drag">
-          {chapterContextText && <ReadingTools title={(activeChapter?.title || "电子书")+" · 已加载书页"} text={()=>extractEbookPagesText(pages,Number.MAX_SAFE_INTEGER)} listenOnly />}
           {fromEbookDetail ? (
             <>
               <button
@@ -1744,7 +1796,28 @@ export function EbookReader(props: EbookReaderProps) {
             inspectSvgSelection();
           }}
           onScroll={(e) => {
-            if (firstChunkReady) useAppStore.setState({ bookPosition: { enid, chapterId: activeChapterId, top: e.currentTarget.scrollTop, page: pageCursor } });
+            const scrollTop = e.currentTarget.scrollTop;
+            latestScrollTopRef.current = scrollTop;
+            if (!restoringScrollRef.current && pendingPosition.current) {
+              pendingPosition.current = undefined;
+            }
+            if (firstChunkReady && scrollSaveTimerRef.current === null) {
+              const snapEnid = enid;
+              const snapChapter = activeChapterId;
+              const snapPage = pageCursor;
+              scrollSaveTimerRef.current = window.setTimeout(() => {
+                scrollSaveTimerRef.current = null;
+                if (activeChapterRef.current?.chapterId !== snapChapter) return;
+                useAppStore.setState({
+                  bookPosition: {
+                    enid: snapEnid,
+                    chapterId: snapChapter,
+                    top: latestScrollTopRef.current,
+                    page: snapPage,
+                  },
+                });
+              }, 120);
+            }
             lastActivityRef.current = Date.now();
             if (toolbarTarget) setToolbarTarget(null);
             if (prefs.pageMode !== "scroll" || loadingPages || isEnd || error || nextIndex <= 0) {

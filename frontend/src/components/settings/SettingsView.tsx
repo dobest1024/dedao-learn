@@ -21,6 +21,7 @@ import { DEFAULT_SETTINGS, useAppStore } from "../../stores/app";
 import { READER_FONTS, resolveEffectiveMode, resolveReaderFontFamily, SIP_THEMES } from "../../theme/tokens";
 import { AccountSwitcher } from "../auth/AccountSwitcher";
 import { Button, EmptyState, Spinner } from "../common";
+import { LegacyClaimBanner } from "./LegacyClaimBanner";
 import { SettingsAiPanel } from "./SettingsAiPanel";
 import { SettingsBrainMcpPanel } from "./SettingsBrainMcpPanel";
 import { SettingsIntegrationsPanel } from "./SettingsIntegrationsPanel";
@@ -552,9 +553,13 @@ export function SettingsView() {
                   borderRadius: 8,
                   background: "var(--paper)",
                   border: "1px solid var(--border)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
                 }}
               >
                 <AccountSwitcher />
+                <LegacyClaimBanner compact />
               </div>
 
               {/* 离线下载队列 */}

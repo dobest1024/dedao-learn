@@ -16,7 +16,7 @@ export default defineConfig({
   },
   build: {
     outDir: "dist",
-    emptyOutDir: false,
+    emptyOutDir: true,
     chunkSizeWarningLimit: 1500,
     rolldownOptions: {
       output: {

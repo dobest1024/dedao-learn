@@ -467,26 +467,41 @@ func FindConnections(d *db.DB, kind, enid, text string, limit int) ([]Connection
 		return []Connection{}, nil
 	}
 
-	// 保证跨课程/跨讲多样性：同一门课最多 2 条，同一讲最多 1 条
-	perProduct := map[string]int{}
-	perLesson := map[string]int{}
-	out := make([]Connection, 0, limit)
-	for _, r := range ranked {
-		lKey := r.doc.lessonKind + ":" + r.doc.lessonEnid
-		if r.doc.lessonEnid != "" && perLesson[lKey] >= 1 {
-			continue
-		}
-		if r.doc.productEnid != "" && perProduct[r.doc.productEnid] >= 2 {
-			continue
-		}
-		perLesson[lKey]++
-		if r.doc.productEnid != "" {
-			perProduct[r.doc.productEnid]++
-		}
+	// 保证跨课程/跨讲多样性，且绝不让未学过的「延伸阅读」挤掉个人记忆（划线/笔记/思维模型/曾经学过）。
+	personal := make([]Connection, 0, limit)
+	extended := make([]Connection, 0, limit)
+	perProdPersonal := map[string]int{}
+	perLessonPersonal := map[string]int{}
+	perProdExtended := map[string]int{}
+	perLessonExtended := map[string]int{}
+	personalLessons := map[string]bool{}
+
+	buildConn := func(r scoredDoc, memory string, studiedAt int64) Connection {
 		quote := r.doc.quote
 		if isLongDocKind(r.doc.kind) {
 			quote = extractRelevantSnippet(r.doc.searchText, r.matchedTerms, 180)
 		}
+		return Connection{
+			Memory: memory, StudiedAt: studiedAt,
+			ID:           r.doc.id,
+			Kind:         r.doc.kind,
+			ProductEnid:  r.doc.productEnid,
+			ProductTitle: r.doc.productTitle,
+			LessonKind:   r.doc.lessonKind,
+			LessonEnid:   r.doc.lessonEnid,
+			LessonTitle:  r.doc.lessonTitle,
+			Author:       r.doc.author,
+			BlockIndex:   r.doc.blockIndex,
+			Quote:        quote,
+			Note:         r.doc.note,
+			Score:        r.displayScore,
+			MatchedTerms: r.matchedTerms,
+			CreatedAt:    r.doc.createdAt,
+		}
+	}
+
+	for _, r := range ranked {
+		lKey := r.doc.lessonKind + ":" + r.doc.lessonEnid
 		memory := "延伸阅读"
 		var studiedAt int64
 		switch r.doc.kind {
@@ -503,30 +518,61 @@ func FindConnections(d *db.DB, kind, enid, text string, limit int) ([]Connection
 				studiedAt = at
 			}
 		}
-		out = append(out, Connection{
-			Memory: memory, StudiedAt: studiedAt,
-			ID:           r.doc.id,
-			Kind:         r.doc.kind,
-			ProductEnid:  r.doc.productEnid,
-			ProductTitle: r.doc.productTitle,
-			LessonKind:   r.doc.lessonKind,
-			LessonEnid:   r.doc.lessonEnid,
-			LessonTitle:  r.doc.lessonTitle,
-			Author:       r.doc.author,
-			BlockIndex:   r.doc.blockIndex,
-			Quote:        quote,
-			Note:         r.doc.note,
-			Score:        r.displayScore,
-			MatchedTerms: r.matchedTerms,
-			CreatedAt:    r.doc.createdAt,
-		})
-		if len(out) >= limit*2 {
+
+		if memory != "延伸阅读" {
+			if len(personal) >= limit {
+				continue
+			}
+			if r.doc.lessonEnid != "" && perLessonPersonal[lKey] >= 1 {
+				continue
+			}
+			if r.doc.productEnid != "" && perProdPersonal[r.doc.productEnid] >= 2 {
+				continue
+			}
+			if r.doc.lessonEnid != "" {
+				perLessonPersonal[lKey]++
+				personalLessons[lKey] = true
+			}
+			if r.doc.productEnid != "" {
+				perProdPersonal[r.doc.productEnid]++
+			}
+			personal = append(personal, buildConn(r, memory, studiedAt))
+		} else {
+			if len(extended) >= limit {
+				continue
+			}
+			if r.doc.lessonEnid != "" && (perLessonExtended[lKey] >= 1 || personalLessons[lKey]) {
+				continue
+			}
+			if r.doc.productEnid != "" && perProdExtended[r.doc.productEnid] >= 2 {
+				continue
+			}
+			if r.doc.lessonEnid != "" {
+				perLessonExtended[lKey]++
+			}
+			if r.doc.productEnid != "" {
+				perProdExtended[r.doc.productEnid]++
+			}
+			extended = append(extended, buildConn(r, memory, studiedAt))
+		}
+		if len(personal) >= limit && len(extended) >= limit {
 			break
 		}
 	}
-	// 只在相关性最高的小批候选里优先呈现确实学过的内容。
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Memory != "延伸阅读" && out[j].Memory == "延伸阅读" })
-	return out[:min(len(out), limit)], nil
+
+	out := make([]Connection, 0, limit)
+	out = append(out, personal...)
+	for _, c := range extended {
+		if len(out) >= limit {
+			break
+		}
+		lKey := c.LessonKind + ":" + c.LessonEnid
+		if c.LessonEnid != "" && personalLessons[lKey] {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 // SearchLibrary 跨课程、听书、电子书、划线、划重点混合检索（供 MCP search_library 使用）。

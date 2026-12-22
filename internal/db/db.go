@@ -24,6 +24,9 @@ var schemaSQL string
 // ErrNotFound 表示记录不存在。
 var ErrNotFound = errors.New("not found")
 
+// ErrInvalidInput 表示请求参数或数据格式不合法。
+var ErrInvalidInput = errors.New("invalid input")
+
 // DB 封装 *sql.DB。
 type DB struct {
 	sql   *sql.DB
@@ -78,6 +81,68 @@ func (d *DB) now() time.Time {
 // Now 返回数据库当前时钟（支持测试通过 SetClock 注入）。
 func (d *DB) Now() time.Time { return d.now() }
 
+func tableNeedsCompositeOwnerPK(tx *sql.Tx, table string) (exists bool, needsRebuild bool, err error) {
+	rows, err := tx.Query(`SELECT name, pk FROM pragma_table_info('` + table + `')`)
+	if err != nil {
+		return false, false, err
+	}
+	defer rows.Close()
+	hasOwner := false
+	pkCount := 0
+	for rows.Next() {
+		var name string
+		var pk int
+		if err := rows.Scan(&name, &pk); err != nil {
+			return false, false, err
+		}
+		exists = true
+		if name == "owner" {
+			hasOwner = true
+		}
+		if pk > 0 {
+			pkCount++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, false, err
+	}
+	if !exists {
+		return false, false, nil
+	}
+	return true, !hasOwner || pkCount == 1, nil
+}
+
+func tableColumns(tx *sql.Tx, table string) (map[string]bool, []string, error) {
+	rows, err := tx.Query(`SELECT name FROM pragma_table_info('` + table + `')`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	m := map[string]bool{}
+	var ordered []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, nil, err
+		}
+		m[name] = true
+		ordered = append(ordered, name)
+	}
+	return m, ordered, rows.Err()
+}
+
+func indexHasOwnerFirst(tx *sql.Tx, idxName string) (bool, error) {
+	var firstCol string
+	err := tx.QueryRow(`SELECT name FROM pragma_index_info('` + idxName + `') WHERE seqno=0`).Scan(&firstCol)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil // index doesn't exist yet
+	}
+	if err != nil {
+		return false, err
+	}
+	return firstCol == "owner", nil
+}
+
 func (d *DB) migrate() error {
 	ctx := context.Background()
 	tx, err := d.sql.BeginTx(ctx, nil)
@@ -85,31 +150,133 @@ func (d *DB) migrate() error {
 		return err
 	}
 	defer tx.Rollback()
-	// 旧复习表的 source_id 在全库唯一。按账号去重后，同一讲的重点可以各自复习。
-	var legacy int
-	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('review_cards'))
-		AND NOT EXISTS(SELECT 1 FROM pragma_table_info('review_cards') WHERE name='owner')`).Scan(&legacy)
-	if err != nil {
-		return err
+
+	// 需要升级为 (owner, id) / (owner, doc_key) 复合主键的表及关联旧索引。
+	type rebuildSpec struct {
+		table   string
+		indexes []string
 	}
-	if legacy != 0 {
-		if _, err = tx.Exec(`ALTER TABLE review_cards RENAME TO old_review_cards;
-			DROP INDEX IF EXISTS idx_review_cards_due;
-			DROP INDEX IF EXISTS idx_review_cards_product`); err != nil {
+	specs := []rebuildSpec{
+		{"highlights", []string{"idx_highlights_created", "idx_highlights_lesson", "idx_highlights_product"}},
+		{"action_items", []string{"idx_action_items_status", "idx_action_items_product"}},
+		{"review_cards", []string{"idx_review_cards_due", "idx_review_cards_product"}},
+		{"study_topics", nil},
+		{"study_topic_sources", []string{"idx_study_topic_sources_topic"}},
+		{"mental_models", []string{"idx_mental_models_category"}},
+		{"ai_threads", []string{"idx_ai_threads_target"}},
+		{"activity_history", []string{"idx_activity_history_updated"}},
+		{"doc_embeddings", []string{"idx_doc_embeddings_model"}},
+	}
+
+	var rebuilt []string
+	oldHasOwner := map[string]bool{}
+	for _, sp := range specs {
+		exists, needsRebuild, err := tableNeedsCompositeOwnerPK(tx, sp.table)
+		if err != nil {
 			return err
 		}
+		if !exists || !needsRebuild {
+			continue
+		}
+		cols, _, err := tableColumns(tx, sp.table)
+		if err != nil {
+			return err
+		}
+		oldHasOwner[sp.table] = cols["owner"]
+		oldName := "old_" + sp.table
+		if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+oldName); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DROP VIEW IF EXISTS current_`+sp.table); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE `+sp.table+` RENAME TO `+oldName); err != nil {
+			return fmt.Errorf("rename %s: %w", sp.table, err)
+		}
+		for _, idx := range sp.indexes {
+			if _, err := tx.ExecContext(ctx, `DROP INDEX IF EXISTS `+idx); err != nil {
+				return err
+			}
+		}
+		rebuilt = append(rebuilt, sp.table)
 	}
+
+	// 检查已有索引是否缺少 owner 前缀（如 study_pulses）。
+	for _, idx := range []string{
+		"idx_highlights_created", "idx_highlights_lesson", "idx_highlights_product",
+		"idx_action_items_status", "idx_action_items_product",
+		"idx_review_cards_due", "idx_review_cards_product",
+		"idx_study_topic_sources_topic", "idx_mental_models_category",
+		"idx_ai_threads_target", "idx_activity_history_updated",
+		"idx_doc_embeddings_model",
+		"idx_pulses_day", "idx_pulse_product_lesson",
+	} {
+		ok, err := indexHasOwnerFirst(tx, idx)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			if _, err := tx.ExecContext(ctx, `DROP INDEX IF EXISTS `+idx); err != nil {
+				return err
+			}
+		}
+	}
+
+	// 增量幂等列迁移（必须在执行 schemaSQL 创建带 owner 的索引前补齐 study_pulses.owner）
+	var hasPulses bool
+	if cols, _, err := tableColumns(tx, "study_pulses"); err == nil && len(cols) > 0 {
+		hasPulses = true
+		if !cols["owner"] {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE study_pulses ADD COLUMN owner TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+		}
+	}
+	_ = hasPulses
+
 	for _, stmt := range splitSQL(schemaSQL) {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("%w: %s", err, firstLine(stmt))
 		}
 	}
-	if legacy != 0 {
-		if _, err = tx.Exec(`INSERT INTO review_cards SELECT '', * FROM old_review_cards;
-			DROP TABLE old_review_cards`); err != nil {
+
+	// 将已重命名的旧表数据按显式列名安全迁入新表（兼容缺列老库）。
+	for _, table := range rebuilt {
+		oldName := "old_" + table
+		oldCols, _, err := tableColumns(tx, oldName)
+		if err != nil {
 			return err
 		}
+		_, newCols, err := tableColumns(tx, table)
+		if err != nil {
+			return err
+		}
+		var dstCols, srcExprs []string
+		for _, col := range newCols {
+			if col == "owner" {
+				dstCols = append(dstCols, "owner")
+				if oldHasOwner[table] {
+					srcExprs = append(srcExprs, "COALESCE(owner,'')")
+				} else {
+					srcExprs = append(srcExprs, "''")
+				}
+				continue
+			}
+			if oldCols[col] {
+				dstCols = append(dstCols, col)
+				srcExprs = append(srcExprs, col)
+			}
+		}
+		insertSQL := fmt.Sprintf(`INSERT OR IGNORE INTO %s(%s) SELECT %s FROM %s`,
+			table, strings.Join(dstCols, ","), strings.Join(srcExprs, ","), oldName)
+		if _, err := tx.ExecContext(ctx, insertSQL); err != nil {
+			return fmt.Errorf("copy %s: %w", table, err)
+		}
+		if _, err := tx.ExecContext(ctx, `DROP TABLE `+oldName); err != nil {
+			return fmt.Errorf("drop %s: %w", oldName, err)
+		}
 	}
+
 	// 增量幂等列迁移（兼容旧版 learn.db）
 	for _, alter := range []string{
 		`ALTER TABLE highlights ADD COLUMN owner TEXT NOT NULL DEFAULT ''`,
@@ -122,6 +289,8 @@ func (d *DB) migrate() error {
 		`ALTER TABLE ebook_chunks ADD COLUMN page_count INTEGER NOT NULL DEFAULT -1`,
 		`ALTER TABLE ebook_chunks ADD COLUMN next_idx INTEGER NOT NULL DEFAULT -1`,
 		`ALTER TABLE ebook_chunks ADD COLUMN is_end INTEGER NOT NULL DEFAULT -1`,
+		`ALTER TABLE account_product_progress ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE account_product_progress ADD COLUMN custom_group TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_ebook_chunks_book_layout ON ebook_chunks(enid, layout)`,
 		`CREATE INDEX IF NOT EXISTS idx_products_alias ON products(alias_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_articles_alias ON articles(audio_alias_id)`,
@@ -132,8 +301,22 @@ func (d *DB) migrate() error {
 			return fmt.Errorf("%w: %s", err, alter)
 		}
 	}
-	for _, table := range []string{"highlights", "review_cards", "action_items", "study_pulses"} {
-		if _, err = tx.Exec(`CREATE VIEW IF NOT EXISTS current_` + table + ` AS SELECT rowid AS local_row,* FROM ` + table + ` WHERE owner=(SELECT scope FROM learning_account)`); err != nil {
+
+	for _, table := range []string{
+		"highlights",
+		"review_cards",
+		"action_items",
+		"study_pulses",
+		"study_topics",
+		"study_topic_sources",
+		"mental_models",
+		"ai_threads",
+		"activity_history",
+	} {
+		if _, err = tx.ExecContext(ctx, `DROP VIEW IF EXISTS current_`+table); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `CREATE VIEW current_`+table+` AS SELECT rowid AS local_row, * FROM `+table+` WHERE owner=(SELECT scope FROM learning_account)`); err != nil {
 			return err
 		}
 	}

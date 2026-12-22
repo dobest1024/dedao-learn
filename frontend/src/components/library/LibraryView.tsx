@@ -617,7 +617,7 @@ export function LibraryView({ category }: { category: Category }) {
             style={{ width: "100%", height: 34 }}
             data-initial-focus
             onKeyDown={(e) => {
-              if (!e.nativeEvent.isComposing && e.key === "Enter") void handleSaveCustomGroup();
+              if (!e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 && e.key === "Enter") void handleSaveCustomGroup();
             }}
           />
           {allGroups.custom.length > 0 && (
@@ -818,7 +818,7 @@ function ProductGridCard({
             >
               {product.pinned ? "📌 " : ""}
               <button type="button" onClick={e => { e.stopPropagation(); onOpen(); }}
-                style={{ font: "inherit", color: "inherit", maxWidth: "100%", textAlign: "left", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", verticalAlign: "top" }}>
+                style={{ font: "inherit", color: "inherit", maxWidth: "100%", textAlign: "left", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", verticalAlign: "top" }}>
                 {product.title}
               </button>
             </div>
@@ -887,7 +887,7 @@ function ProductGridCard({
               }}
             >
               <button type="button" onClick={e => { e.stopPropagation(); onOpen(); }}
-                style={{ font: "inherit", color: "inherit", maxWidth: "100%", textAlign: "left", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", verticalAlign: "top" }}>
+                style={{ font: "inherit", color: "inherit", maxWidth: "100%", textAlign: "left", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", verticalAlign: "top" }}>
                 {product.title}
               </button>
             </div>

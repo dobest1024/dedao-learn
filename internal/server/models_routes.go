@@ -16,12 +16,12 @@ import (
 // ───── 个人思维模型库 & 决策诊断台 ─────
 
 func (s *Server) registerModelRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/models", s.handleListModels)
-	mux.HandleFunc("POST /api/models", s.handleCreateModel)
+	mux.HandleFunc("GET /api/models", s.accountHandler(s.handleListModels, false))
+	mux.HandleFunc("POST /api/models", s.accountHandler(s.handleCreateModel, false))
 	mux.HandleFunc("POST /api/models/extract", s.handleExtractModels)
 	mux.HandleFunc("POST /api/models/diagnose", s.handleDiagnose)
-	mux.HandleFunc("PATCH /api/models/{id}", s.handlePatchModel)
-	mux.HandleFunc("DELETE /api/models/{id}", s.handleDeleteModel)
+	mux.HandleFunc("PATCH /api/models/{id}", s.accountHandler(s.handlePatchModel, false))
+	mux.HandleFunc("DELETE /api/models/{id}", s.accountHandler(s.handleDeleteModel, false))
 }
 
 func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
@@ -114,72 +114,84 @@ func (s *Server) handleExtractModels(w http.ResponseWriter, r *http.Request) {
 	lessonKind := strings.TrimSpace(req.LessonKind)
 	lessonEnid := strings.TrimSpace(req.LessonEnid)
 	productEnid := strings.TrimSpace(req.ProductEnid)
-	switch st {
-	case "lesson":
-		if lessonEnid != "" {
-			lc := s.loadLessonAIContext(nz(lessonKind, "course"), lessonEnid)
+	var names []string
+	var invalidSource bool
+	if err := s.withAccountReadLock(func() error {
+		switch st {
+		case "lesson":
+			if lessonEnid != "" {
+				lc := s.loadLessonAIContext(nz(lessonKind, "course"), lessonEnid)
+				if ctxText == "" {
+					ctxText = lc.PlainText
+				}
+				title = nz(title, lc.LessonTitle)
+				srcTitle = nz(srcTitle, lc.ProductTitle)
+				if productEnid == "" {
+					if a, err := s.lookupArticle(nz(lessonKind, "course"), lessonEnid); err == nil {
+						productEnid = a.ProductEnid
+						lessonKind = nz(lessonKind, a.Kind)
+					}
+				}
+			}
+			lessonKind = nz(lessonKind, "course")
+		case "ebook":
+			lessonKind = "ebook"
+			if ctxText == "" && productEnid != "" && lessonEnid != "" {
+				if ch, err := s.db.GetEbookChapterText(productEnid, lessonEnid); err == nil {
+					ctxText = ch.PlainText
+					title = nz(title, ch.ChapterTitle)
+					srcTitle = nz(srcTitle, ch.BookTitle)
+					author = nz(author, ch.Author)
+				} else {
+					ctxText = s.db.ExtractCachedEbookChapterText(productEnid, lessonEnid)
+				}
+			}
+		case "highlights":
 			if ctxText == "" {
-				ctxText = lc.PlainText
-			}
-			title = nz(title, lc.LessonTitle)
-			srcTitle = nz(srcTitle, lc.ProductTitle)
-			if productEnid == "" {
-				if a, err := s.lookupArticle(nz(lessonKind, "course"), lessonEnid); err == nil {
-					productEnid = a.ProductEnid
-					lessonKind = nz(lessonKind, a.Kind)
+				hls, _, _ := s.db.ListHighlights(db.HighlightFilter{Product: productEnid, Lesson: lessonEnid, Limit: 80})
+				var b strings.Builder
+				for _, h := range hls {
+					b.WriteString("- " + strings.TrimSpace(h.Text))
+					if n := strings.TrimSpace(h.Note); n != "" {
+						b.WriteString("（我的笔记：" + n + "）")
+					}
+					b.WriteString("\n")
+					if srcTitle == "" && productEnid != "" {
+						srcTitle = h.ProductTitle
+					}
+				}
+				ctxText = b.String()
+				if srcTitle == "" {
+					srcTitle = "近期划线"
 				}
 			}
+		default:
+			invalidSource = true
+			return nil
 		}
-		lessonKind = nz(lessonKind, "course")
-	case "ebook":
-		lessonKind = "ebook"
-		if ctxText == "" && productEnid != "" && lessonEnid != "" {
-			if ch, err := s.db.GetEbookChapterText(productEnid, lessonEnid); err == nil {
-				ctxText = ch.PlainText
-				title = nz(title, ch.ChapterTitle)
-				srcTitle = nz(srcTitle, ch.BookTitle)
-				author = nz(author, ch.Author)
-			} else {
-				ctxText = s.db.ExtractCachedEbookChapterText(productEnid, lessonEnid)
+		if productEnid != "" && (srcTitle == "" || author == "") {
+			if p, err := s.db.GetProduct(productEnid); err == nil {
+				srcTitle = nz(srcTitle, p.Title)
+				author = nz(author, p.Author)
 			}
 		}
-	case "highlights":
-		if ctxText == "" {
-			hls, _, _ := s.db.ListHighlights(db.HighlightFilter{Product: productEnid, Lesson: lessonEnid, Limit: 80})
-			var b strings.Builder
-			for _, h := range hls {
-				b.WriteString("- " + strings.TrimSpace(h.Text))
-				if n := strings.TrimSpace(h.Note); n != "" {
-					b.WriteString("（我的笔记：" + n + "）")
-				}
-				b.WriteString("\n")
-				if srcTitle == "" && productEnid != "" {
-					srcTitle = h.ProductTitle
-				}
-			}
-			ctxText = b.String()
-			if srcTitle == "" {
-				srcTitle = "近期划线"
-			}
+		existing, _ := s.db.ListMentalModels("", "")
+		names = make([]string, 0, len(existing))
+		for _, m := range existing {
+			names = append(names, m.Name)
 		}
-	default:
-		writeErr(w, http.StatusBadRequest, "bad_request", "sourceType 必须为 lesson | ebook | highlights")
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", "读取模型抽取上下文失败")
 		return
 	}
-	if productEnid != "" && (srcTitle == "" || author == "") {
-		if p, err := s.db.GetProduct(productEnid); err == nil {
-			srcTitle = nz(srcTitle, p.Title)
-			author = nz(author, p.Author)
-		}
+	if invalidSource {
+		writeErr(w, http.StatusBadRequest, "bad_request", "sourceType 必须为 lesson | ebook | highlights")
+		return
 	}
 	if strings.TrimSpace(ctxText) == "" {
 		writeErr(w, http.StatusBadRequest, "bad_request", "没有可供抽取的内容，请先缓存文稿 / 章节或添加划线")
 		return
-	}
-	existing, _ := s.db.ListMentalModels("", "")
-	names := make([]string, 0, len(existing))
-	for _, m := range existing {
-		names = append(names, m.Name)
 	}
 	target := s.resolveAITarget(r.Context(), ai.ScenarioChat, req.ProviderID, req.Model)
 	resp, err := s.aiSvc.ExtractMentalModels(r.Context(), target, ai.MentalModelExtractRequest{
@@ -302,8 +314,14 @@ func (s *Server) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "请描述你面临的决策难题")
 		return
 	}
-	all, err := s.db.ListMentalModels("", "")
-	if err != nil {
+	var expectedUID string
+	var all []db.MentalModel
+	if err := s.withAccountReadLock(func() error {
+		expectedUID = s.activeUID()
+		var lErr error
+		all, lErr = s.db.ListMentalModels("", "")
+		return lErr
+	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "读取思维模型库失败")
 		return
 	}
@@ -319,13 +337,16 @@ func (s *Server) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	finish := func(answer string) {
-		_ = s.db.IncrementMentalModelUse(ids)
 		done := map[string]any{"done": true}
-		if req.SaveThread && strings.TrimSpace(answer) != "" {
-			if id := s.persistThreadTurn("", "diagnose", "models", dilemma, answer, dms, nil); id != "" {
-				done["threadId"] = id
+		_ = s.withAccountWriteCheck(expectedUID, func() error {
+			_ = s.db.IncrementMentalModelUse(ids)
+			if req.SaveThread && strings.TrimSpace(answer) != "" {
+				if id := s.persistThreadTurn("", "diagnose", "models", dilemma, answer, dms, nil); id != "" {
+					done["threadId"] = id
+				}
 			}
-		}
+			return nil
+		})
 		_ = writeSSEEvent(w, fl, done)
 	}
 	target := s.resolveAITarget(r.Context(), ai.ScenarioChat, req.ProviderID, req.Model)
@@ -339,7 +360,7 @@ func (s *Server) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Minute)
 	defer cancel()
 	var answer strings.Builder
-	_, err = s.aiSvc.StreamTarget(ctx, target, sys, []ai.Message{{Role: "user", Content: "【我的决策难题】\n" + dilemma}}, false, func(delta string) error {
+	_, err := s.aiSvc.StreamTarget(ctx, target, sys, []ai.Message{{Role: "user", Content: "【我的决策难题】\n" + dilemma}}, false, func(delta string) error {
 		answer.WriteString(delta)
 		return writeSSEEvent(w, fl, map[string]any{"delta": delta})
 	})

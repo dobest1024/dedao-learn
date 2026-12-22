@@ -94,12 +94,12 @@ func (d *DB) writeMentalModel(m MentalModel, insert bool) error {
 	}
 	defer tx.Rollback()
 	if insert {
-		_, err = tx.Exec(`INSERT INTO mental_models(`+mentalModelCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		_, err = tx.Exec(`INSERT INTO mental_models(owner,`+mentalModelCols+`) VALUES((SELECT scope FROM learning_account),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			m.ID, m.Name, m.Category, m.Summary, m.Boundaries, m.Pitfalls, m.MyCases, m.SourceProductEnid, m.SourceProductTitle,
 			m.SourceLessonKind, m.SourceLessonEnid, m.SourceLessonTitle, m.Author, m.UseCount, m.CreatedAt, m.UpdatedAt)
 	} else {
 		_, err = tx.Exec(`UPDATE mental_models SET name=?,category=?,summary=?,boundaries=?,pitfalls=?,my_cases=?,source_product_enid=?,source_product_title=?,
-source_lesson_kind=?,source_lesson_enid=?,source_lesson_title=?,author=?,updated_at=? WHERE id=?`,
+source_lesson_kind=?,source_lesson_enid=?,source_lesson_title=?,author=?,updated_at=? WHERE owner=(SELECT scope FROM learning_account) AND id=?`,
 			m.Name, m.Category, m.Summary, m.Boundaries, m.Pitfalls, m.MyCases, m.SourceProductEnid, m.SourceProductTitle,
 			m.SourceLessonKind, m.SourceLessonEnid, m.SourceLessonTitle, m.Author, m.UpdatedAt, m.ID)
 	}
@@ -119,7 +119,7 @@ func (d *DB) CreateMentalModel(m MentalModel) (MentalModel, error) {
 		return MentalModel{}, errors.New("模型名称不能为空")
 	}
 	var existingID string
-	if err := d.sql.QueryRow(`SELECT id FROM mental_models WHERE name=? COLLATE NOCASE LIMIT 1`, m.Name).Scan(&existingID); err == nil && existingID != "" {
+	if err := d.sql.QueryRow(`SELECT id FROM current_mental_models WHERE name=? COLLATE NOCASE LIMIT 1`, m.Name).Scan(&existingID); err == nil && existingID != "" {
 		cur, err := d.GetMentalModel(existingID)
 		if err != nil {
 			return MentalModel{}, err
@@ -161,7 +161,7 @@ func (d *DB) CreateMentalModel(m MentalModel) (MentalModel, error) {
 
 // GetMentalModel 读取思维模型。
 func (d *DB) GetMentalModel(id string) (MentalModel, error) {
-	m, err := scanMentalModel(d.sql.QueryRow(`SELECT `+mentalModelCols+` FROM mental_models WHERE id=?`, strings.TrimSpace(id)))
+	m, err := scanMentalModel(d.sql.QueryRow(`SELECT `+mentalModelCols+` FROM current_mental_models WHERE id=?`, strings.TrimSpace(id)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return MentalModel{}, ErrNotFound
 	}
@@ -183,7 +183,7 @@ func (d *DB) ListMentalModels(q, category string) ([]MentalModel, error) {
 			args = append(args, pat)
 		}
 	}
-	query := `SELECT ` + mentalModelCols + ` FROM mental_models`
+	query := `SELECT ` + mentalModelCols + ` FROM current_mental_models`
 	if len(conds) > 0 {
 		query += " WHERE " + strings.Join(conds, " AND ")
 	}
@@ -206,7 +206,7 @@ func (d *DB) ListMentalModels(q, category string) ([]MentalModel, error) {
 
 // ListMentalModelCategories 已有分类（去重）。
 func (d *DB) ListMentalModelCategories() []string {
-	rows, err := d.sql.Query(`SELECT category FROM mental_models WHERE TRIM(category)<>'' GROUP BY category ORDER BY COUNT(1) DESC, category ASC`)
+	rows, err := d.sql.Query(`SELECT category FROM current_mental_models WHERE TRIM(category)<>'' GROUP BY category ORDER BY COUNT(1) DESC, category ASC`)
 	if err != nil {
 		return []string{}
 	}
@@ -262,7 +262,7 @@ func (d *DB) DeleteMentalModel(id string) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`DELETE FROM mental_models WHERE id=?`, strings.TrimSpace(id))
+	res, err := tx.Exec(`DELETE FROM mental_models WHERE owner=(SELECT scope FROM learning_account) AND id=?`, strings.TrimSpace(id))
 	if err != nil {
 		return err
 	}
@@ -272,7 +272,7 @@ func (d *DB) DeleteMentalModel(id string) error {
 	if err := unindexDocFast(tx, "mental_model", strings.TrimSpace(id)); err != nil {
 		return err
 	}
-	_, _ = tx.Exec(`DELETE FROM doc_embeddings WHERE doc_key=?`, "mental_model:"+strings.TrimSpace(id))
+	_, _ = tx.Exec(`DELETE FROM doc_embeddings WHERE owner=(SELECT scope FROM learning_account) AND doc_key=?`, "mental_model:"+strings.TrimSpace(id))
 	return tx.Commit()
 }
 
@@ -282,7 +282,7 @@ func (d *DB) IncrementMentalModelUse(ids []string) error {
 		if strings.TrimSpace(id) == "" {
 			continue
 		}
-		if _, err := d.sql.Exec(`UPDATE mental_models SET use_count=use_count+1 WHERE id=?`, strings.TrimSpace(id)); err != nil {
+		if _, err := d.sql.Exec(`UPDATE mental_models SET use_count=use_count+1 WHERE owner=(SELECT scope FROM learning_account) AND id=?`, strings.TrimSpace(id)); err != nil {
 			return err
 		}
 	}

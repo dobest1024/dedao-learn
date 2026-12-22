@@ -26,7 +26,7 @@ export function TagEditor({
       ].map((x) => (typeof x === "string" ? x : x[0])),
     ),
   )
-    .filter((t) => text.includes(t) && !draft?.split(/[，,\s]+/).includes(t))
+    .filter((t) => text.includes(t) && !draft?.split(/[，,\s#]+/).includes(t))
     .slice(0, 5);
   async function save() {
     if (busy || draft === null) return;
@@ -82,7 +82,8 @@ export function TagEditor({
             disabled={busy}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) void save();
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+              if (e.key === "Enter") void save();
               if (e.key === "Escape") setDraft(null);
             }}
           />

@@ -249,6 +249,45 @@ export interface User {
   studySerialDays: number;
 }
 
+export interface LegacyDataCounts {
+  highlights: number;
+  reviewCards: number;
+  actionItems: number;
+  studyPulses: number;
+  topics: number;
+  mentalModels: number;
+  aiThreads: number;
+  activities: number;
+  articleProgress: number;
+  productProgress: number;
+  hasMemory: boolean;
+}
+
+export interface LegacyDataInfo {
+  hasLegacy: boolean;
+  canClaim: boolean;
+  counts: LegacyDataCounts;
+}
+
+export interface LegacyClaimedCounts {
+  highlights: number;
+  reviewCards: number;
+  actionItems: number;
+  studyPulses: number;
+  topics: number;
+  mentalModels: number;
+  aiThreads: number;
+  activities: number;
+  articleProgress: number;
+  productProgress: number;
+  memoryClaimed: boolean;
+}
+
+export interface LegacyClaimResp {
+  backupPath: string;
+  claimed: LegacyClaimedCounts;
+}
+
 export interface Me {
   loggedIn: boolean;
   user?: User;
@@ -1033,7 +1072,7 @@ export class ApiError extends Error {
 
 declare global {
   interface Window {
-    go?: { main?: { App?: { ReadClip?: (text:string)=>Promise<string>; SaveStudyPDF?: (data:string)=>Promise<boolean>; APIBase?: () => Promise<string> | string } } };
+    go?: { main?: { App?: { ReadClip?: (text: string) => Promise<string>; CancelRead?: () => Promise<void>; SaveStudyPDF?: (title: string, data: string) => Promise<boolean>; APIBase?: () => Promise<string> | string } } };
   }
 }
 
@@ -1475,6 +1514,8 @@ export const api = {
   loginCookie: (cookie: string) => post<Me>("/api/auth/cookie", { cookie }),
   switchAccount: (uidHazy: string) => post<Me>("/api/auth/switch", { uidHazy }),
   logout: () => post<Me>("/api/auth/logout"),
+  legacyData: () => get<LegacyDataInfo>("/api/account/legacy-data"),
+  claimLegacyData: () => post<LegacyClaimResp>("/api/account/claim-legacy"),
 
   // 书房
   libraryCounts: (refresh = false) =>

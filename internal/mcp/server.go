@@ -54,6 +54,8 @@ type Server struct {
 	dataDir       string
 	db            *db.DB
 	preferredAddr string
+	// AccountGuard 可选的账号投影守卫（如 Server 的 accountMu.RLock + updateLibraryAccount）。
+	AccountGuard func(func() error) error
 
 	mu          sync.RWMutex
 	token       string
@@ -487,6 +489,19 @@ func (s *Server) HandleJSONRPC(req rpcRequest) map[string]any {
 }
 
 func (s *Server) executeTool(name string, args map[string]any) (any, error) {
+	if s.AccountGuard != nil {
+		var out any
+		err := s.AccountGuard(func() error {
+			var innerErr error
+			out, innerErr = s.executeToolInner(name, args)
+			return innerErr
+		})
+		return out, err
+	}
+	return s.executeToolInner(name, args)
+}
+
+func (s *Server) executeToolInner(name string, args map[string]any) (any, error) {
 	switch name {
 	case "search_library":
 		q := argString(args, "query")

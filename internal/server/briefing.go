@@ -5,10 +5,13 @@ import (
 	"dedao-learn/internal/ai"
 	"dedao-learn/internal/db"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,6 +22,19 @@ type dailyBriefing struct {
 	Updates []db.ResumeLesson `json:"updates"`
 	Resume  *db.ResumeLesson  `json:"resume"`
 }
+
+type briefingFlight struct {
+	done chan struct{}
+	list []dailyBriefing
+	code int
+	kind string
+	msg  string
+}
+
+var (
+	briefingFlightsMu sync.Mutex
+	briefingFlights   = map[string]*briefingFlight{}
+)
 
 func briefExcerpt(s string, n int) string {
 	runes := []rune(strings.Join(strings.Fields(s), " "))
@@ -56,9 +72,8 @@ func composeBriefing(f TodayFocus) string {
 }
 
 func (s *Server) handleBriefing(w http.ResponseWriter, r *http.Request) {
-	now := time.Now()
+	now := s.db.Now()
 	date := now.Format("2006-01-02")
-	namespace := "daily_briefing_v2:" + s.activeUID()
 	var req struct {
 		Narrate bool `json:"narrate"`
 	}
@@ -66,55 +81,134 @@ func (s *Server) handleBriefing(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad_request", "简报参数无效")
 		return
 	}
-	previous, _, _, exists, err := s.db.GetEntityCache(namespace, date)
-	if err != nil {
+
+	var expectedUID, namespace, previous string
+	var exists, needBuild bool
+	var item dailyBriefing
+	var updates []db.ResumeLesson
+	if err := s.withAccountReadLock(func() error {
+		expectedUID = s.activeUID()
+		namespace = "daily_briefing_v2:" + expectedUID
+		var err error
+		previous, _, _, exists, err = s.db.GetEntityCache(namespace, date)
+		if err != nil {
+			return err
+		}
+		if !exists || r.Method == "POST" {
+			needBuild = true
+			f := s.todayFocus()
+			updates, err = s.db.RecentReleases(now.AddDate(0, 0, -7).Unix(), now.Unix())
+			if err != nil {
+				return err
+			}
+			item = dailyBriefing{Date: date, Text: composeBriefing(f), Resume: f.ResumeLesson, Updates: updates}
+			var old dailyBriefing
+			if exists && json.Unmarshal([]byte(previous), &old) == nil && old.Text == item.Text && slices.Equal(old.Updates, updates) {
+				item.Script = old.Script
+			}
+		}
+		return nil
+	}); err != nil {
 		writeErr(w, 500, "internal", "查询简报失败")
 		return
 	}
-	if !exists || r.Method == "POST" {
-		f := s.todayFocus()
-		updates, err := s.db.RecentReleases(now.AddDate(0, 0, -7).Unix(), now.Unix())
-		if err != nil {
-			writeErr(w, 500, "internal", "查询课程更新失败")
-			return
-		}
-		item := dailyBriefing{Date: date, Text: composeBriefing(f), Resume: f.ResumeLesson, Updates: updates}
-		var old dailyBriefing
-		if exists && json.Unmarshal([]byte(previous), &old) == nil && old.Text == item.Text && slices.Equal(old.Updates, updates) {
-			item.Script = old.Script
-		}
-		if req.Narrate {
-			var input strings.Builder
-			input.WriteString(item.Text)
-			for _, a := range updates {
-				fmt.Fprintf(&input, "\n本周更新《%s》 %s", a.ProductTitle, a.LessonTitle)
-			}
-			script, ok := s.guideText(r.Context(), "为个人学习写一篇可以直接朗读的中文早报。只用材料中的学习记录、复习问题、笔记与行动，不臆造数据和课程观点。安排停顿式提问及一个实践建议。材料充分时写约600到900字，材料少就简短。只输出口播正文。", input.String())
-			if !ok {
-				writeErr(w, 502, "upstream", "口播生成失败，请检查 AI 导读模型，已保留原简报")
+
+	if !needBuild {
+		var list []dailyBriefing
+		if err := s.withAccountWriteCheck(expectedUID, func() error {
+			var err error
+			list, err = s.loadBriefingHistory(namespace)
+			return err
+		}); err != nil {
+			if errors.Is(err, errAccountChanged) {
+				writeErr(w, http.StatusConflict, "account_changed", "账号已切换，请重试")
 				return
 			}
-			item.Script = script
-		}
-		raw, _ := json.Marshal(item)
-		if err = s.db.PutEntityCache(namespace, date, string(raw), 0); err != nil {
-			writeErr(w, 500, "internal", "保存简报失败")
+			writeErr(w, 500, "internal", "读取简报失败")
 			return
 		}
-	}
-	rows, err := s.db.ListEntityCacheByNamespace(namespace, 90)
-	if err != nil {
-		writeErr(w, 500, "internal", "读取简报失败")
+		writeOK(w, map[string]any{"list": list})
 		return
 	}
-	list := []dailyBriefing{}
+
+	// 按 (uid, date) 合并并发生成请求，避免重复调用大模型。
+	flightKey := fmt.Sprintf("%p:%s:%s:%v", s, expectedUID, date, req.Narrate)
+	briefingFlightsMu.Lock()
+	if f, ok := briefingFlights[flightKey]; ok {
+		briefingFlightsMu.Unlock()
+		<-f.done
+		if f.code != 0 {
+			writeErr(w, f.code, f.kind, f.msg)
+			return
+		}
+		writeOK(w, map[string]any{"list": f.list})
+		return
+	}
+	flight := &briefingFlight{done: make(chan struct{})}
+	briefingFlights[flightKey] = flight
+	briefingFlightsMu.Unlock()
+	defer func() {
+		briefingFlightsMu.Lock()
+		delete(briefingFlights, flightKey)
+		briefingFlightsMu.Unlock()
+		close(flight.done)
+	}()
+
+	// 外部 LLM 调用期间不持有 s.accountMu。
+	if req.Narrate {
+		var input strings.Builder
+		input.WriteString(item.Text)
+		for _, a := range updates {
+			fmt.Fprintf(&input, "\n本周更新《%s》 %s", a.ProductTitle, a.LessonTitle)
+		}
+		script, ok := s.guideText(r.Context(), "为个人学习写一篇可以直接朗读的中文早报。只用材料中的学习记录、复习问题、笔记与行动，不臆造数据和课程观点。安排停顿式提问及一个实践建议。材料充分时写约600到900字，材料少就简短。只输出口播正文。", input.String())
+		if !ok {
+			flight.code, flight.kind, flight.msg = 502, "upstream", "口播生成失败，请检查 AI 导读模型，已保留原简报"
+			writeErr(w, flight.code, flight.kind, flight.msg)
+			return
+		}
+		item.Script = script
+	}
+
+	raw, _ := json.Marshal(item)
+	var list []dailyBriefing
+	if err := s.withAccountWriteCheck(expectedUID, func() error {
+		if err := s.db.PutEntityCache(namespace, date, string(raw), 0); err != nil {
+			return err
+		}
+		var err error
+		list, err = s.loadBriefingHistory(namespace)
+		return err
+	}); err != nil {
+		if errors.Is(err, errAccountChanged) {
+			flight.code, flight.kind, flight.msg = http.StatusConflict, "account_changed", "账号已切换，未写入旧账号简报"
+			writeErr(w, flight.code, flight.kind, flight.msg)
+			return
+		}
+		flight.code, flight.kind, flight.msg = 500, "internal", "保存简报失败"
+		writeErr(w, flight.code, flight.kind, flight.msg)
+		return
+	}
+	flight.list = list
+	writeOK(w, map[string]any{"list": list})
+}
+
+func (s *Server) loadBriefingHistory(namespace string) ([]dailyBriefing, error) {
+	rows, err := s.db.ListEntityCacheByNamespace(namespace, 90)
+	if err != nil {
+		return nil, err
+	}
+	list := make([]dailyBriefing, 0, len(rows))
 	for _, row := range rows {
 		var item dailyBriefing
 		if json.Unmarshal([]byte(row.Payload), &item) == nil {
 			list = append(list, item)
 		}
 	}
-	writeOK(w, map[string]any{"list": list})
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].Date > list[j].Date
+	})
+	return list, nil
 }
 
 func (s *Server) guideText(ctx context.Context, instruction, input string) (string, bool) {
@@ -138,10 +232,72 @@ type discussionPoint struct {
 	Sources  []int  `json:"sources"`
 }
 
+func stripCodeFences(s string) string {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "```") {
+		if nl := strings.IndexByte(s, '\n'); nl >= 0 {
+			s = s[nl+1:]
+		} else {
+			s = strings.TrimPrefix(s, "```")
+		}
+		if end := strings.LastIndex(s, "```"); end >= 0 {
+			s = s[:end]
+		}
+		s = strings.TrimSpace(s)
+	}
+	return s
+}
+
+func extractJSONArray(raw string) string {
+	cleaned := stripCodeFences(raw)
+	for i := 0; i < len(cleaned); i++ {
+		if cleaned[i] != '[' {
+			continue
+		}
+		depth := 0
+		inStr := false
+		escaped := false
+		for j := i; j < len(cleaned); j++ {
+			ch := cleaned[j]
+			if inStr {
+				if escaped {
+					escaped = false
+					continue
+				}
+				if ch == '\\' {
+					escaped = true
+				} else if ch == '"' {
+					inStr = false
+				}
+				continue
+			}
+			switch ch {
+			case '"':
+				inStr = true
+			case '[':
+				depth++
+			case ']':
+				depth--
+				if depth == 0 {
+					cand := cleaned[i : j+1]
+					if json.Valid([]byte(cand)) {
+						return cand
+					}
+					break
+				}
+			}
+			if depth == 0 {
+				break
+			}
+		}
+	}
+	return ""
+}
+
 func discussionPoints(raw string, comments []discussionInput) []discussionPoint {
-	i, j := strings.IndexByte(raw, '['), strings.LastIndexByte(raw, ']')
+	arr := extractJSONArray(raw)
 	var points []discussionPoint
-	if i < 0 || j <= i || json.Unmarshal([]byte(raw[i:j+1]), &points) != nil {
+	if arr == "" || json.Unmarshal([]byte(arr), &points) != nil {
 		return nil
 	}
 	out := []discussionPoint{}
@@ -156,13 +312,20 @@ func discussionPoints(raw string, comments []discussionInput) []discussionPoint 
 			continue
 		}
 		valid := true
+		seen := make(map[int]bool, len(p.Sources))
+		dedup := make([]int, 0, len(p.Sources))
 		for _, n := range p.Sources {
 			if n < 1 || n > len(comments) || (p.Category == "作者解答" && comments[n-1].Reply == "") {
 				valid = false
 				break
 			}
+			if !seen[n] {
+				seen[n] = true
+				dedup = append(dedup, n)
+			}
 		}
-		if valid {
+		if valid && len(dedup) > 0 {
+			p.Sources = dedup
 			out = append(out, p)
 		}
 		if len(out) == 10 {
@@ -171,6 +334,7 @@ func discussionPoints(raw string, comments []discussionInput) []discussionPoint 
 	}
 	return out
 }
+
 func (s *Server) handleDiscussion(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Title    string            `json:"title"`

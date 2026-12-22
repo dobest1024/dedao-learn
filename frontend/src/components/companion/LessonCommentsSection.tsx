@@ -1076,9 +1076,14 @@ function CommentSession({
           </div>
         </div>
 
-        {!loading && comments.length>0 && <DiscussionSummary
-          key={JSON.stringify([tab,sort,onlyReplied,comments.map(c=>[c.id,c.content,c.reply,c.isPrivate])])}
-          comments={comments} title={lessonTitle} onSaveSummary={onSaveSummary} />}
+        {comments.length > 0 && (
+          <DiscussionSummary
+            key={JSON.stringify([enid, tab, sort, onlyReplied])}
+            comments={comments}
+            title={lessonTitle}
+            onSaveSummary={onSaveSummary}
+          />
+        )}
         {loading && comments.length === 0 ? (
           <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--muted)" }}>
             <Loader2 size={14} style={{ animation: "sip-spin 0.9s linear infinite" }} /> 正在拉取留言…

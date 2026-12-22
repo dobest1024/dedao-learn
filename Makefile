@@ -3,7 +3,7 @@
 PLATFORM ?= $(shell go env GOOS)/$(shell go env GOARCH)
 WAILS_FLAGS = -s -skipembedcreate -skipbindings -nosyncgomod -platform $(PLATFORM)
 
-.PHONY: desktop frontend-build
+.PHONY: desktop frontend-install frontend-build
 desktop: frontend-build
 ifeq ($(firstword $(subst /, ,$(PLATFORM))),darwin)
 	CC=/usr/bin/clang CXX=/usr/bin/clang++ SDKROOT="$$(xcrun --sdk macosx --show-sdk-path)" \
@@ -14,5 +14,9 @@ else
 	wails build $(WAILS_FLAGS)
 endif
 
+frontend-install:
+	cd frontend && npm ci --no-audit --no-fund --ignore-scripts
+
 frontend-build:
-	cd frontend && npm ci --no-audit --no-fund --ignore-scripts && npm run build -- --emptyOutDir
+	@if [ ! -d frontend/node_modules ]; then $(MAKE) frontend-install; fi
+	cd frontend && npm run build

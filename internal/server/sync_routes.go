@@ -31,7 +31,7 @@ func (s *Server) registerSyncRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sync/config", s.handleGetSyncConfig)
 	mux.HandleFunc("PUT /api/sync/config", s.handlePutSyncConfig)
 	mux.HandleFunc("POST /api/sync/test", s.handleTestSync)
-	mux.HandleFunc("POST /api/sync/run", s.accountHandler(s.handleRunSync, false))
+	mux.HandleFunc("POST /api/sync/run", s.handleRunSync)
 	mux.HandleFunc("GET /api/sync/status", s.handleGetSyncStatus)
 }
 
@@ -101,9 +101,34 @@ func (s *Server) handleTestSync(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRunSync(w http.ResponseWriter, r *http.Request) {
-	res, err := s.cloudSyncEngine().Run(r.Context())
+	var expectedUID string
+	if err := s.withAccountReadLock(func() error {
+		expectedUID = s.activeUID()
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", "恢复当前账号书房失败")
+		return
+	}
+	res, err := s.cloudSyncEngine().RunWithOptions(r.Context(), cloudsync.RunOptions{
+		WithReadLock: func(fn func() error) error {
+			err := s.withAccountWriteCheck(expectedUID, fn)
+			if errors.Is(err, errAccountChanged) {
+				return cloudsync.ErrAccountChanged
+			}
+			return err
+		},
+		WithWriteLock: func(fn func() error) error {
+			err := s.withAccountWriteCheck(expectedUID, fn)
+			if errors.Is(err, errAccountChanged) {
+				return cloudsync.ErrAccountChanged
+			}
+			return err
+		},
+	})
 	if err != nil {
 		switch {
+		case errors.Is(err, cloudsync.ErrAccountChanged):
+			writeErr(w, http.StatusConflict, "account_changed", "账号已切换，同步已中止")
 		case errors.Is(err, cloudsync.ErrNotConfigured):
 			writeErr(w, http.StatusBadRequest, "bad_request", "请先启用并配置云同步目标")
 		case errors.Is(err, cloudsync.ErrAlreadyRunning):

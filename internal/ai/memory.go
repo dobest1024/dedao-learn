@@ -1,10 +1,13 @@
 package ai
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -36,12 +39,86 @@ type MemoryDoc struct {
 	DefaultTemplate string `json:"defaultTemplate"`
 }
 
-func memoryFilePath(dataDir string) string {
-	return filepath.Join(strings.TrimSpace(dataDir), memoryFileName)
+var (
+	memoryScopeMu        sync.RWMutex
+	memoryScopeProviders = map[string]func() (string, error){}
+)
+
+func memoryScopeKey(dataDir string) string {
+	trimmed := strings.TrimSpace(dataDir)
+	if trimmed == "" {
+		return ""
+	}
+	return filepath.Clean(trimmed)
 }
 
-// ReadMemory 读取 <dataDir>/MEMORY.md。文件不存在时返回空内容与默认模板。
+// RegisterMemoryScopeProvider 为某个 dataDir 注册当前账号作用域读取器（用于多账号隔离 MEMORY.md）。
+func RegisterMemoryScopeProvider(dataDir string, fn func() (string, error)) {
+	key := memoryScopeKey(dataDir)
+	if key == "" {
+		return
+	}
+	memoryScopeMu.Lock()
+	defer memoryScopeMu.Unlock()
+	if fn == nil {
+		delete(memoryScopeProviders, key)
+	} else {
+		memoryScopeProviders[key] = fn
+	}
+}
+
+// UnregisterMemoryScopeProvider 注销 dataDir 对应的作用域读取器。
+func UnregisterMemoryScopeProvider(dataDir string) {
+	key := memoryScopeKey(dataDir)
+	if key == "" {
+		return
+	}
+	memoryScopeMu.Lock()
+	defer memoryScopeMu.Unlock()
+	delete(memoryScopeProviders, key)
+}
+
+func resolveMemoryScope(dataDir string) string {
+	key := memoryScopeKey(dataDir)
+	if key == "" {
+		return ""
+	}
+	memoryScopeMu.RLock()
+	fn := memoryScopeProviders[key]
+	memoryScopeMu.RUnlock()
+	if fn == nil {
+		return ""
+	}
+	scope, err := fn()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(scope)
+}
+
+// MemoryPathForScope 返回指定作用域对应的 MEMORY.md 路径。
+// scope 为空时返回 <dataDir>/MEMORY.md（兼容旧版及单测）；非空时按 sha256(scope)[:16] 分片。
+func MemoryPathForScope(dataDir, scope string) string {
+	base := strings.TrimSpace(dataDir)
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return filepath.Join(base, memoryFileName)
+	}
+	sum := sha256.Sum256([]byte(scope))
+	return filepath.Join(base, "memory", "MEMORY-"+hex.EncodeToString(sum[:])[:16]+".md")
+}
+
+func memoryFilePath(dataDir string) string {
+	return MemoryPathForScope(dataDir, resolveMemoryScope(dataDir))
+}
+
+// ReadMemory 读取当前作用域对应的阅读记忆文件。文件不存在时返回空内容与默认模板。
 func ReadMemory(dataDir string) (MemoryDoc, error) {
+	return ReadMemoryForScope(dataDir, resolveMemoryScope(dataDir))
+}
+
+// ReadMemoryForScope 读取指定作用域对应的阅读记忆文件。
+func ReadMemoryForScope(dataDir, scope string) (MemoryDoc, error) {
 	doc := MemoryDoc{
 		Content:         "",
 		UpdatedAt:       0,
@@ -50,7 +127,7 @@ func ReadMemory(dataDir string) (MemoryDoc, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return doc, nil
 	}
-	p := memoryFilePath(dataDir)
+	p := MemoryPathForScope(dataDir, scope)
 	info, err := os.Stat(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -67,18 +144,23 @@ func ReadMemory(dataDir string) (MemoryDoc, error) {
 	return doc, nil
 }
 
-// WriteMemory 保存 <dataDir>/MEMORY.md（0600 权限）。
+// WriteMemory 保存当前作用域对应的阅读记忆文件（0600 权限）。
 func WriteMemory(dataDir, content string) (MemoryDoc, error) {
+	return WriteMemoryForScope(dataDir, resolveMemoryScope(dataDir), content)
+}
+
+// WriteMemoryForScope 保存指定作用域对应的阅读记忆文件（0600 权限）。
+func WriteMemoryForScope(dataDir, scope, content string) (MemoryDoc, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return MemoryDoc{}, errors.New("dataDir 不能为空")
 	}
 	if len(content) > maxMemoryBytes {
 		return MemoryDoc{}, errors.New("MEMORY.md 内容过大（上限 64KB）")
 	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+	p := MemoryPathForScope(dataDir, scope)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return MemoryDoc{}, err
 	}
-	p := memoryFilePath(dataDir)
 	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 		return MemoryDoc{}, err
 	}

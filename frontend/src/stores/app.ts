@@ -4,6 +4,7 @@
  */
 import { create } from "zustand";
 import { usePlayerStore, resetPlayerAudioHealCache } from "./player";
+import { useCatalogStore } from "./catalog";
 import { useReaderBridge } from "../components/reader/bridge";
 import {
   api,
@@ -450,7 +451,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     const reset: Partial<AppState> = changed ? {
       route: { view: "catalog" }, activeCourseEnid: null, activeCourseKind: null, activeCourseFromCatalog: false,
       bookPosition: undefined, past: [], future: [], prevRoute: null, searchVisit: undefined,
-      commandOpen: false, focused: false, aiSelectionDraft: null, noteSelectionDraft: null, posterDraft: null,
+      commandOpen: false, aiMemoryOpen: false, activityCenterOpen: false, shortcutsOpen: false,
+      focused: false, aiSelectionDraft: null, noteSelectionDraft: null, posterDraft: null,
       sidebarCollapsed: get().sidebarBeforeFocus ?? get().sidebarCollapsed, sidebarBeforeFocus: null,
     } : {};
     if (changed) {
@@ -458,7 +460,22 @@ export const useAppStore = create<AppState>((set, get) => ({
       player.close();
       player.clearQueue();
       resetPlayerAudioHealCache();
-      useReaderBridge.setState({ detail: null, highlights: [], loading: false, focusReq: null });
+      useCatalogStore.setState({
+        initialized: false,
+        items: [],
+        searchResults: [],
+        total: 0,
+        hasMore: false,
+        page: 0,
+        requestId: "",
+        filterData: null,
+        error: null,
+        searchInput: "",
+        activeSearchQuery: "",
+        searching: false,
+        searchError: null,
+        scrollTop: 0,
+      });
     }
     if (loggedIn) {
       const [accounts, counts] = await Promise.all([
@@ -466,6 +483,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         api.libraryCounts().catch(() => []),
       ]);
       setLearningUid(meRes.user?.uidHazy ?? "");
+      if (changed) {
+        useReaderBridge.setState({ detail: null, highlights: [], loading: false, focusReq: null });
+      }
       set({
         appInfo: info,
         ...reset,
@@ -476,6 +496,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
     } else {
       setLearningUid(meRes.user?.uidHazy ?? "");
+      if (changed) {
+        useReaderBridge.setState({ detail: null, highlights: [], loading: false, focusReq: null });
+      }
       set({
         appInfo: info,
         ...reset,
@@ -595,7 +618,26 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   goBack: () => {
     const state = get();
-    state.navigate(state.past.at(-1)?.route ?? { view: "catalog" }, "back");
+    const prev = state.past.at(-1);
+    if (prev) {
+      state.navigate(prev.route, "back");
+      return;
+    }
+    if (state.route.view !== "catalog") {
+      const focusPatch: Partial<AppState> =
+        state.sidebarBeforeFocus !== null
+          ? { sidebarCollapsed: state.sidebarBeforeFocus, sidebarBeforeFocus: null }
+          : {};
+      set({
+        route: { view: "catalog" },
+        prevRoute: null,
+        future: [],
+        focused: false,
+        bookPosition: undefined,
+        activeCourseFromCatalog: true,
+        ...focusPatch,
+      });
+    }
   },
   goForward: () => {
     const state = get();

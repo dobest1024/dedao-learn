@@ -22,6 +22,8 @@ export function useModalFocus(open: boolean, close: () => void) {
       const active = document.activeElement;
       if (!dialog.contains(active) && active?.closest('[role="dialog"]:not([aria-modal="true"])')) return;
       if (e.key === "Escape") {
+        // 若存在非模态浮层（如 Popover）则优先交由浮层自身处理 Escape，避免连带关闭外层对话框
+        if (document.querySelector('[role="dialog"]:not([aria-modal="true"])')) return;
         e.preventDefault();
         e.stopPropagation();
         closeRef.current();
@@ -42,7 +44,8 @@ export function useModalFocus(open: boolean, close: () => void) {
     return () => {
       window.removeEventListener("keydown", onKey, true);
       const wasTop = dialogs[dialogs.length - 1] === dialog;
-      dialogs.splice(dialogs.indexOf(dialog), 1);
+      const idx = dialogs.indexOf(dialog);
+      if (idx >= 0) dialogs.splice(idx, 1);
       if (wasTop && previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
     };
   }, [open]);

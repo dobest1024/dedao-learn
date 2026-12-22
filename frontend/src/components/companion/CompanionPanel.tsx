@@ -715,7 +715,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     refreshDraft(n => n + 1);
     clearAiSelectionDraft();
     if (!document.querySelector('[aria-modal="true"]')) chatInputRef.current?.focus();
-  }, [aiSelectionDraft, clearAiSelectionDraft]);
+  }, [aiSelectionDraft, clearAiSelectionDraft, contextKey, drafts]);
 
   // 接收来自电子书选文的「记笔记」草稿
   useEffect(() => {

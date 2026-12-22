@@ -572,7 +572,7 @@ export function CommandModal() {
   }, [isCommandMode, commands, results, catalogHits, navigate]);
 
   useEffect(() => {
-    if (activeIdx >= entries.length) setActiveIdx(0);
+    if (activeIdx >= entries.length) setActiveIdx(Math.max(0, entries.length - 1));
   }, [entries.length, activeIdx]);
 
   if (!open || typeof document === "undefined") return null;
@@ -592,7 +592,10 @@ export function CommandModal() {
       aria-modal="true"
       data-testid="command-modal"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) close();
+        if (e.target === e.currentTarget) {
+          close();
+          setOpen(false);
+        }
       }}
       style={{
         position: "fixed",
@@ -646,7 +649,7 @@ export function CommandModal() {
               setActiveIdx(0);
             }}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 if (entries.length) setActiveIdx((i) => (i + 1) % entries.length);
