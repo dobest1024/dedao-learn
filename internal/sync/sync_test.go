@@ -831,3 +831,66 @@ func TestWebDAVEndToEndBidirectionalSyncAndPasswordRedaction(t *testing.T) {
 		t.Fatalf("secret leaked in status.LastError")
 	}
 }
+
+func TestLegacyNoteKeepsMetadataAndExplicitClearPropagates(t *testing.T) {
+	now := time.Unix(1790000000, 0)
+	_, a, ea, setA := openTestDevice(t, now)
+	_, b, eb, setB := openTestDevice(t, now)
+	cfg := DefaultConfig()
+	cfg.Enabled, cfg.Mode, cfg.LocalFolderPath = true, ModeLocalFolder, t.TempDir()
+	run := func(e *Engine) {
+		t.Helper()
+		if _, err := e.SaveConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := e.Run(context.Background()); err != nil || r.Status != "ok" {
+			t.Fatal(err, r.Errors)
+		}
+	}
+	h, err := a.CreateHighlight(db.Highlight{LessonEnid: "l", Text: "旧文", Tags: []string{"学习"}, Anchor: &db.HighlightAnchor{BlockIndex: 2, Exact: "新文", EndOffset: 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(ea)
+	// 模拟旧版只认识笔记正文、颜色和偏移，编辑后重新序列化快照。
+	path := filepath.Join(cfg.LocalFolderPath, "_dedaosip", "sync", "highlights.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot DomainSnapshot
+	if err = json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	h.Tags, h.Anchor, h.Note, h.UpdatedAt = nil, nil, "来自旧版", now.Unix()+5
+	snapshot.Items[0], err = json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	setA(now.Add(10 * time.Second))
+	run(ea)
+	setB(now.Add(15 * time.Second))
+	run(eb)
+	for _, d := range []*db.DB{a, b} {
+		got, err := d.GetHighlight(h.ID)
+		if err != nil || got.Note != h.Note || len(got.Tags) != 1 || got.Anchor == nil || got.Anchor.Exact != "新文" {
+			t.Fatalf("旧端修改后丢失字段 %+v %v", got, err)
+		}
+	}
+	if _, err = b.UpdateHighlight(h.ID, db.HighlightPatch{Tags: &[]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	run(eb)
+	run(ea)
+	got, err := a.GetHighlight(h.ID)
+	if err != nil || len(got.Tags) != 0 || got.Anchor == nil {
+		t.Fatalf("显式清空失败 %+v %v", got, err)
+	}
+}

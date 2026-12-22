@@ -923,7 +923,7 @@ func (e *Engine) syncDomain(
 		// 5. 解析远端快照
 		remoteMap := map[string]syncRecord{}
 		remoteTombs := map[string]int64{}
-		remoteHadExpiredTombs := false
+		remoteNeedsRewrite := false
 		if found && len(rawRemote) > 0 {
 			var snap DomainSnapshot
 			if err := json.Unmarshal(rawRemote, &snap); err != nil {
@@ -939,6 +939,14 @@ func (e *Engine) syncDomain(
 				if err != nil || rec.ID == "" {
 					continue
 				}
+				if loc, ok := localMap[rec.ID]; ok && domain == DomainHighlights {
+					// 旧客户端编辑笔记会丢弃未知字段。只补缺失的键，保留新版显式清空。
+					merged := mergeHighlightMetadata(loc, rec, rawItem)
+					if merged.Hash != rec.Hash {
+						remoteNeedsRewrite = true
+						rec = merged
+					}
+				}
 				rec.Raw = stampUpdatedAtJSON(rec.Raw, rec.UpdatedAt)
 				if cur, ok := remoteMap[rec.ID]; !ok || rec.UpdatedAt > cur.UpdatedAt {
 					remoteMap[rec.ID] = rec
@@ -946,7 +954,7 @@ func (e *Engine) syncDomain(
 			}
 			remoteTombs = pruneTombstones(snap.Tombstones, nowUnix)
 			if len(snap.Tombstones) > len(remoteTombs) {
-				remoteHadExpiredTombs = true
+				remoteNeedsRewrite = true
 			}
 		}
 
@@ -1054,8 +1062,8 @@ func (e *Engine) syncDomain(
 			}
 		}
 
-		// 若远端包含超过 90 天的过期墓碑，触发写回以清理远端快照
-		if remoteHadExpiredTombs {
+		// 写回补齐的划线字段或清理过期墓碑。
+		if remoteNeedsRewrite {
 			needPush = true
 		}
 
@@ -1245,6 +1253,36 @@ func highlightHash(h db.Highlight) string {
 	return SHA256Hex(raw)
 }
 
+// 同步快照总是携带两个字段，避免把主动清空和旧版本不支持混淆。
+func marshalHighlight(h db.Highlight) (json.RawMessage, error) {
+	return json.Marshal(struct {
+		db.Highlight
+		Tags   []string            `json:"tags"`
+		Anchor *db.HighlightAnchor `json:"anchor"`
+	}{h, h.Tags, h.Anchor})
+}
+
+func mergeHighlightMetadata(local, remote syncRecord, raw json.RawMessage) syncRecord {
+	var keys struct{ Tags, Anchor json.RawMessage }
+	if json.Unmarshal(raw, &keys) != nil || (keys.Tags != nil && keys.Anchor != nil) {
+		return remote
+	}
+	var old, next db.Highlight
+	if json.Unmarshal(local.Raw, &old) != nil || json.Unmarshal(remote.Raw, &next) != nil {
+		return remote
+	}
+	if keys.Tags == nil {
+		next.Tags = old.Tags
+	}
+	if keys.Anchor == nil && old.Anchor != nil {
+		next.Anchor = old.Anchor
+		next.BlockIndex, next.StartOffset, next.EndOffset = old.Anchor.BlockIndex, old.Anchor.StartOffset, old.Anchor.EndOffset
+	}
+	remote.Raw, _ = marshalHighlight(next)
+	remote.Hash = highlightHash(next)
+	return remote
+}
+
 func (highlightsAdapter) LoadLocal(e *Engine) ([]syncRecord, error) {
 	list, err := e.db.ExportHighlights("")
 	if err != nil {
@@ -1252,7 +1290,7 @@ func (highlightsAdapter) LoadLocal(e *Engine) ([]syncRecord, error) {
 	}
 	out := make([]syncRecord, 0, len(list))
 	for _, h := range list {
-		raw, err := json.Marshal(h)
+		raw, err := marshalHighlight(h)
 		if err != nil {
 			return nil, err
 		}
@@ -1279,7 +1317,7 @@ func (highlightsAdapter) ParseRemote(raw json.RawMessage) (syncRecord, error) {
 	if h.CreatedAt > ts {
 		ts = h.CreatedAt
 	}
-	canon, _ := json.Marshal(h)
+	canon, _ := marshalHighlight(h)
 	return syncRecord{
 		ID:        h.ID,
 		UpdatedAt: ts,
