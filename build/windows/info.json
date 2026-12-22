@@ -1,0 +1,15 @@
+{
+	"fixed": {
+		"file_version": "0.1.0.0"
+	},
+	"info": {
+		"0409": {
+			"ProductVersion": "0.1.0",
+			"CompanyName": "DedaoSip",
+			"ProductName": "细品得到",
+			"FileDescription": "细品得到 - 个人课程深度学习与知识内化工作台",
+			"LegalCopyright": "Copyright © 2026 DedaoSip",
+			"Comments": "细品得到个人课程深度学习与知识内化工作台"
+		}
+	}
+}

@@ -308,7 +308,7 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 
 - 后端独立 web 模式：`go run ./cmd/server -addr 127.0.0.1:<port>`（内嵌 `frontend/dist`，`-dev` 时不嵌入只提供 API）。
 - 端口分配：core 自测 `5281`，shell/reader 前端开发 vite 用 `5173/5174`（vite 代理 `/api` → `127.0.0.1:5280`），集成验证 `5280`，verifier 用 `5290+`。
-- 桌面构建使用 `make desktop`，交叉构建 Windows 使用 `make desktop PLATFORM=windows/amd64`（纯 Go 无 CGO）。macOS 最低版本为 13，需安装 Xcode 命令行工具。Wails v3 模式下 `main.go` 将 `App` 注册为 Service 并在 127.0.0.1 随机端口启动同一个 HTTP 服务（同时经 AssetServer Middleware 转发 `/api/`），前端通过 `frontend/src/utils/desktopBridge.ts` 按需动态加载 `@wailsio/runtime` 调用 `Call.ByName("main.App.<Method>", ...)`（并保留 `window.go.main.App` 兼容单测 mock）；浏览器模式 base 为 ''。
+- 桌面构建使用 `make desktop`，交叉构建 Windows 使用 `make desktop PLATFORM=windows/amd64`（纯 Go 无 CGO）。构建 Windows NSIS 安装包使用 `make windows-installer`（默认 `WIN_ARCH=amd64`、`INSTALL_SCOPE=user` 免 UAC 安装至 `%LOCALAPPDATA%\Programs\细品得到`，可选 `INSTALL_SCOPE=machine` 或 `WIN_ARCH=arm64`），产物输出至 `build/bin/DedaoSip-windows-<arch>-installer.exe`；需本机安装 `makensis`（`brew install makensis`），卸载时仅清理程序与 WebView2 缓存，保留 `%USERPROFILE%\.dedao-learn`。macOS 最低版本为 13，需安装 Xcode 命令行工具。Wails v3 模式下 `main.go` 将 `App` 注册为 Service 并在 127.0.0.1 随机端口启动同一个 HTTP 服务（同时经 AssetServer Middleware 转发 `/api/`），前端通过 `frontend/src/utils/desktopBridge.ts` 按需动态加载 `@wailsio/runtime` 调用 `Call.ByName("main.App.<Method>", ...)`（并保留 `window.go.main.App` 兼容单测 mock）；浏览器模式 base 为 ''。
 
 ## 7. 提交规范
 

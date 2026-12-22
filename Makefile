@@ -5,8 +5,11 @@ TARGET_ARCH := $(lastword $(subst /, ,$(PLATFORM)))
 APP_NAME := DedaoSip
 EXEC_NAME := 细品得到
 APP_BUNDLE := build/bin/$(APP_NAME).app
+WIN_ARCH ?= amd64
+INSTALL_SCOPE ?= user
+UPPER_WIN_ARCH := $(shell echo $(WIN_ARCH) | tr '[:lower:]' '[:upper:]')
 
-.PHONY: desktop frontend-install frontend-build
+.PHONY: desktop windows-installer frontend-install frontend-build
 desktop: frontend-build
 ifeq ($(TARGET_OS),darwin)
 	rm -rf "$(APP_BUNDLE)"
@@ -23,9 +26,19 @@ ifeq ($(TARGET_OS),darwin)
 	cp build/darwin/Info.plist "$(APP_BUNDLE)/Contents/Info.plist"
 	codesign --force --deep --sign - "$(APP_BUNDLE)"
 else ifeq ($(TARGET_OS),windows)
-	mkdir -p build/bin
+	mkdir -p build/bin build/windows
+	TMP_ICNS="$$(mktemp)" && \
+	trap 'rm -f "$$TMP_ICNS" "wails_windows_$(TARGET_ARCH).syso"' EXIT && \
+	wails3 generate icons -input build/appicon.png \
+		-windowsfilename build/windows/icon.ico \
+		-macfilename "$$TMP_ICNS" && \
+	wails3 generate syso -arch $(TARGET_ARCH) \
+		-icon build/windows/icon.ico \
+		-manifest build/windows/wails.exe.manifest \
+		-info build/windows/info.json \
+		-out "wails_windows_$(TARGET_ARCH).syso" && \
 	GOOS=windows GOARCH=$(TARGET_ARCH) CGO_ENABLED=0 \
-	go build -tags production -ldflags "-H windowsgui -s -w" \
+	go build -tags production -trimpath -buildvcs=false -ldflags "-H windowsgui -s -w" \
 	-o "build/bin/$(EXEC_NAME).exe" .
 else
 	mkdir -p build/bin
@@ -33,6 +46,17 @@ else
 	go build -tags production -ldflags "-s -w" \
 	-o "build/bin/$(EXEC_NAME)" .
 endif
+
+windows-installer:
+	$(MAKE) desktop PLATFORM=windows/$(WIN_ARCH)
+	@if [ ! -s build/windows/nsis/MicrosoftEdgeWebview2Setup.exe ]; then \
+		wails3 generate webview2bootstrapper -dir build/windows/nsis && \
+		test -s build/windows/nsis/MicrosoftEdgeWebview2Setup.exe; \
+	fi
+	cd build/windows/nsis && \
+	makensis -V3 -DWAILS_INSTALL_SCOPE=$(INSTALL_SCOPE) \
+		-DARG_WAILS_$(UPPER_WIN_ARCH)_BINARY="$(CURDIR)/build/bin/$(EXEC_NAME).exe" \
+		project.nsi
 
 frontend-install:
 	cd frontend && npm ci --no-audit --no-fund --ignore-scripts
