@@ -51,30 +51,101 @@ func normalizeReply(r *CommentReply) {
 	}
 }
 
-func (s *Server) canPostComment(kind, enid string) (bool, string) {
+func commentCachePrefix(kind, enid string) string {
+	return fmt.Sprintf("v2:%s:%s:", kind, enid)
+}
+
+func commentCacheKey(kind, enid, tab, sortBy string, onlyReplied bool, page int, uid string) string {
+	return fmt.Sprintf("v2:%s:%s:%s:%s:r%d:p%d:uid:%s", kind, enid, tab, sortBy, boolToInt(onlyReplied), page, uid)
+}
+
+func (s *Server) localOdobTargetAndAuth(enid string) (topicEnid string, localAuth bool) {
+	if art, err := s.db.GetOdobArticle(enid); err == nil {
+		prodEnid := strings.TrimSpace(art.ProductEnid)
+		if prodEnid != "" {
+			if prod, pErr := s.db.GetProduct(prodEnid); pErr == nil && prod.Category == "odob" && prod.Kind != "odobGroup" && prod.AliasID == art.Enid {
+				topicEnid = prodEnid
+				if prod.InLibrary {
+					localAuth = true
+				}
+			}
+		}
+		if strings.TrimSpace(art.DetailJSON) != "" {
+			var det cachedLessonDetail
+			if json.Unmarshal([]byte(art.DetailJSON), &det) == nil && det.HasFullManuscript && !det.IsSummaryFallback {
+				localAuth = true
+			}
+		}
+	}
+	if topicEnid == "" {
+		if prod, err := s.db.GetProductByEnidOrAlias(enid); err == nil && prod.Category == "odob" && prod.Kind != "odobGroup" && prod.Enid != "" {
+			topicEnid = prod.Enid
+			if prod.InLibrary {
+				localAuth = true
+			}
+		}
+	}
+	return topicEnid, localAuth
+}
+
+func (s *Server) resolveOdobTargetAndAuth(enid string) (topicEnid string, canComment bool) {
+	topicEnid, localAuth := s.localOdobTargetAndAuth(enid)
+	if topicEnid != "" && localAuth {
+		return topicEnid, true
+	}
+	if s.backend != nil && s.backend.LoggedIn() {
+		if resolved, hasPlayAuth, err := s.backend.ResolveOdobCommentTarget(enid); err == nil {
+			if strings.TrimSpace(resolved) != "" {
+				topicEnid = strings.TrimSpace(resolved)
+			}
+			if localAuth || hasPlayAuth {
+				return topicEnid, true
+			}
+		}
+	}
+	return topicEnid, localAuth
+}
+
+func (s *Server) commentAuthAndTarget(kind, enid string) (targetEnid string, canPost bool, postHint string) {
 	if s.backend == nil || !s.backend.LoggedIn() {
-		return false, "登录后可发表评论"
-	}
-	if kind != "course" {
-		return false, "仅已购课程可发表评论"
-	}
-	art, err := s.db.GetArticle(kind, enid)
-	if err != nil {
-		return false, "仅已购课程可发表评论"
-	}
-	prodEnid := strings.TrimSpace(art.ProductEnid)
-	if prodEnid == "" && strings.TrimSpace(art.DetailJSON) != "" {
-		var det cachedLessonDetail
-		if json.Unmarshal([]byte(art.DetailJSON), &det) == nil {
-			prodEnid = strings.TrimSpace(det.ProductEnid)
+		if kind == "odob" {
+			targetEnid, _ = s.localOdobTargetAndAuth(enid)
 		}
+		return targetEnid, false, "登录后可发表评论"
 	}
-	if prodEnid != "" {
-		if prod, pErr := s.db.GetProduct(prodEnid); pErr == nil && prod.InLibrary {
-			return true, ""
+	switch kind {
+	case "course":
+		art, err := s.db.GetArticle(kind, enid)
+		if err != nil {
+			return "", false, "仅已购课程可发表评论"
 		}
+		prodEnid := strings.TrimSpace(art.ProductEnid)
+		if prodEnid == "" && strings.TrimSpace(art.DetailJSON) != "" {
+			var det cachedLessonDetail
+			if json.Unmarshal([]byte(art.DetailJSON), &det) == nil {
+				prodEnid = strings.TrimSpace(det.ProductEnid)
+			}
+		}
+		if prodEnid != "" {
+			if prod, pErr := s.db.GetProduct(prodEnid); pErr == nil && prod.InLibrary {
+				return "", true, ""
+			}
+		}
+		return "", false, "仅已购课程可发表评论"
+	case "odob":
+		topicEnid, ok := s.resolveOdobTargetAndAuth(enid)
+		if ok {
+			return topicEnid, true, ""
+		}
+		return topicEnid, false, "仅已购或听书会员可发表评论"
+	default:
+		return "", false, "仅已购课程可发表评论"
 	}
-	return false, "仅已购课程可发表评论"
+}
+
+func (s *Server) canPostComment(kind, enid string) (bool, string) {
+	_, canPost, postHint := s.commentAuthAndTarget(kind, enid)
+	return canPost, postHint
 }
 
 // reserveCommentLimit 尝试占用一个写操作限流槽，返回 (是否放行, 占位时间戳)。
@@ -133,9 +204,8 @@ func (s *Server) handleComments(w http.ResponseWriter, r *http.Request) {
 		page = 1
 	}
 	refresh := isRefreshQuery(r)
-	cacheKey := fmt.Sprintf("%s:%s:%s:%s:r%d:p%d", kind, enid, tab, sortBy, boolToInt(onlyReplied), page)
-	cacheKey += ":uid:" + s.activeUID()
-	canPost, postHint := s.canPostComment(kind, enid)
+	cacheKey := commentCacheKey(kind, enid, tab, sortBy, onlyReplied, page, s.activeUID())
+	targetEnid, canPost, postHint := s.commentAuthAndTarget(kind, enid)
 
 	if !refresh {
 		if payload, authState, _, ok, err := s.db.GetEntityCache("lesson_comments", cacheKey); err == nil && ok && payload != "" && authState == s.authStateInt() {
@@ -164,6 +234,7 @@ func (s *Server) handleComments(w http.ResponseWriter, r *http.Request) {
 	cp, err := s.backend.Comments(CommentQuery{
 		Kind:        kind,
 		Enid:        enid,
+		TargetEnid:  targetEnid,
 		Tab:         tab,
 		Sort:        sortBy,
 		OnlyReplied: onlyReplied,
@@ -216,8 +287,9 @@ func (s *Server) handleMyComments(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateComment(w http.ResponseWriter, r *http.Request) {
+	kind := r.PathValue("kind")
 	enid := strings.TrimSpace(r.PathValue("enid"))
-	if enid == "" {
+	if !validLessonKind(kind) || enid == "" {
 		writeErr(w, http.StatusBadRequest, "bad_request", "无效的单讲参数")
 		return
 	}
@@ -225,7 +297,8 @@ func (s *Server) handleCreateComment(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "unauthorized", "请先登录得到账号")
 		return
 	}
-	if ok, hint := s.canPostComment("course", enid); !ok {
+	targetEnid, ok, hint := s.commentAuthAndTarget(kind, enid)
+	if !ok {
 		writeErr(w, http.StatusForbidden, "forbidden", nz(hint, "仅已购课程可发表评论"))
 		return
 	}
@@ -261,17 +334,22 @@ func (s *Server) handleCreateComment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cm, err := s.backend.CreateComment(CreateCommentParams{
-		Enid:    enid,
-		Content: content,
-		Public:  pub,
-		TopicID: strings.TrimSpace(req.TopicID),
+		Kind:       kind,
+		Enid:       enid,
+		TargetEnid: targetEnid,
+		Content:    content,
+		Public:     pub,
+		TopicID:    strings.TrimSpace(req.TopicID),
 	})
 	if err != nil {
 		s.releaseCommentLimit(limitKey, stamp)
 		s.writeBackendErr(w, err)
 		return
 	}
-	_ = s.db.DeleteEntityCacheByPrefix("lesson_comments", "course:"+enid+":")
+	_ = s.db.DeleteEntityCacheByPrefix("lesson_comments", commentCachePrefix(kind, enid))
+	if targetEnid != "" && targetEnid != enid {
+		_ = s.db.DeleteEntityCacheByPrefix("lesson_comments", commentCachePrefix(kind, targetEnid))
+	}
 	normalizeComment(cm)
 	writeOK(w, cm)
 }
@@ -356,7 +434,12 @@ func (s *Server) handleDeleteComment(w http.ResponseWriter, r *http.Request) {
 		if !validLessonKind(kind) {
 			kind = "course"
 		}
-		_ = s.db.DeleteEntityCacheByPrefix("lesson_comments", kind+":"+enid+":")
+		_ = s.db.DeleteEntityCacheByPrefix("lesson_comments", commentCachePrefix(kind, enid))
+		if kind == "odob" {
+			if targetEnid, _ := s.localOdobTargetAndAuth(enid); targetEnid != "" && targetEnid != enid {
+				_ = s.db.DeleteEntityCacheByPrefix("lesson_comments", commentCachePrefix(kind, targetEnid))
+			}
+		}
 	}
 	writeOK(w, map[string]any{"deleted": true})
 }

@@ -1073,7 +1073,7 @@ export class ApiError extends Error {
 
 declare global {
   interface Window {
-    go?: { main?: { App?: { ReadClip?: (text: string) => Promise<string>; CancelRead?: () => Promise<void>; SaveStudyPDF?: (title: string, data: string) => Promise<boolean>; APIBase?: () => Promise<string> | string } } };
+    go?: { main?: { App?: { ReadClip?: (text: string) => Promise<string>; CancelRead?: () => Promise<void>; SaveStudyPDF?: (title: string, data: string) => Promise<boolean>; SaveImage?: (filename: string, data: string) => Promise<boolean>; APIBase?: () => Promise<string> | string } } };
   }
 }
 
@@ -1593,9 +1593,9 @@ export const api = {
   },
   myComments: (kind: LessonKind, enid: string) =>
     get<{ list: Comment[] }>(`/api/lesson/${kind}/${enc(enid)}/comments/mine`),
-  /** 写：发表留言（仅课程单讲；调用前必须经用户确认） */
-  createComment: (enid: string, body: NewComment, expectedUid?: string) =>
-    post<Comment>(`/api/lesson/course/${enc(enid)}/comments${qs({ expectedUid })}`, body),
+  /** 写：发表留言（支持课程单讲与听书；调用前必须经用户确认） */
+  createComment: (enid: string, body: NewComment, expectedUid?: string, kind: LessonKind = "course") =>
+    post<Comment>(`/api/lesson/${kind}/${enc(enid)}/comments${qs({ expectedUid })}`, body),
   commentReplies: (noteId: string, cursor = "", count = 20) =>
     get<CommentReplyPage>(`/api/comments/${enc(noteId)}/replies${qs({ cursor, count })}`),
   /** 写：点赞 / 取消点赞 */

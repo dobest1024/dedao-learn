@@ -10,6 +10,7 @@ interface LegacyDesktopApp {
   ReadClip?: (text: string) => Promise<string>;
   CancelRead?: () => Promise<void> | void;
   SaveStudyPDF?: (title: string, data: string) => Promise<boolean>;
+  SaveImage?: (filename: string, data: string) => Promise<boolean>;
 }
 
 function getLegacyApp(): LegacyDesktopApp | undefined {
@@ -112,4 +113,14 @@ export async function saveDesktopStudyPdf(title: string, base64: string): Promis
   }
   if (!isWailsV3Host()) return null;
   return await callByName<boolean>("main.App.SaveStudyPDF", title, base64);
+}
+
+/** 调用桌面端原生保存对话框写入图片；返回 null 表示非桌面环境，返回 false 表示用户取消 */
+export async function saveDesktopImage(filename: string, base64: string): Promise<boolean | null> {
+  const legacy = getLegacyApp()?.SaveImage;
+  if (legacy) {
+    return await legacy(filename, base64);
+  }
+  if (!isWailsV3Host()) return null;
+  return await callByName<boolean>("main.App.SaveImage", filename, base64);
 }

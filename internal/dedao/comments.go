@@ -12,6 +12,7 @@ import (
 
 const (
 	commentSourceTypeCourse = 65
+	commentSourceTypeOdob   = 13
 	commentNoteType         = 2
 	// CommentStatePublic 公开留言（网页「公开」）。
 	CommentStatePublic = 5
@@ -20,6 +21,13 @@ const (
 	// commentStateElite 上游精选留言 state。
 	commentStateElite = 6
 )
+
+func resolveCommentSourceType(st int) int {
+	if st <= 0 {
+		return commentSourceTypeCourse
+	}
+	return st
+}
 
 // CommentImage 留言配图。
 type CommentImage struct {
@@ -64,6 +72,7 @@ type CommentPage struct {
 // CommentListQuery 单讲留言列表查询参数。
 type CommentListQuery struct {
 	Enid        string
+	SourceType  int    // <=0 默认 65（课程）；听书传 13
 	Elite       bool   // true=精选（is_new:false），false=全部（is_new:true）
 	SortBy      string // like（综合排序）| create（最新发布）
 	OnlyReplied bool   // 只看作者回复
@@ -240,7 +249,7 @@ func (c *Client) ArticleCommentList(q CommentListQuery) (*CommentPage, error) {
 		"page":         q.Page,
 		"page_count":   q.Limit,
 		"sort_by":      sortBy,
-		"source_type":  commentSourceTypeCourse,
+		"source_type":  resolveCommentSourceType(q.SourceType),
 	}, &raw)
 	if err != nil {
 		return nil, err
@@ -254,13 +263,18 @@ func (c *Client) ArticleCommentList(q CommentListQuery) (*CommentPage, error) {
 
 // MyArticleComments 我在本讲的留言（POST /pc/ledgers/notes/article_user_comment_list）。
 func (c *Client) MyArticleComments(enid string) ([]Comment, error) {
+	return c.MyArticleCommentsWithSource(enid, commentSourceTypeCourse)
+}
+
+// MyArticleCommentsWithSource 指定 source_type 查询我在本讲或本本听书的留言（<=0 默认 65）。
+func (c *Client) MyArticleCommentsWithSource(enid string, sourceType int) ([]Comment, error) {
 	var raw struct {
 		List []rawComment `json:"list"`
 	}
 	err := c.postJSON("/pc/ledgers/notes/article_user_comment_list", map[string]any{
 		"detail_enid": enid,
 		"note_type":   commentNoteType,
-		"source_type": commentSourceTypeCourse,
+		"source_type": resolveCommentSourceType(sourceType),
 	}, &raw)
 	if err != nil {
 		return nil, err
@@ -508,16 +522,24 @@ func (c *Client) postWrite(path, referer string, body any, out any) error {
 	return decodeEnvelopeResponse(resp, err, out)
 }
 
-func articleReferer(enid string) string {
+func commentReferer(sourceType int, enid string) string {
 	if enid == "" {
 		return "https://www.dedao.cn/"
 	}
+	if resolveCommentSourceType(sourceType) == commentSourceTypeOdob {
+		return "https://www.dedao.cn/audioBook/detail?id=" + enid
+	}
 	return "https://www.dedao.cn/course/article?id=" + enid
+}
+
+func articleReferer(enid string) string {
+	return commentReferer(commentSourceTypeCourse, enid)
 }
 
 // CreateCommentInput 发表留言参数。
 type CreateCommentInput struct {
 	DetailEnid string
+	SourceType int // <=0 默认 65（课程）；听书传 13
 	Content    string
 	Private    bool
 	TopicID    string
@@ -529,13 +551,14 @@ func (c *Client) CreateComment(in CreateCommentInput) (*Comment, error) {
 	if in.Private {
 		state = CommentStatePrivate
 	}
+	st := resolveCommentSourceType(in.SourceType)
 	var raw rawComment
-	err := c.postWrite("/api/pc/ledgers/discuss/create", articleReferer(in.DetailEnid), map[string]any{
+	err := c.postWrite("/api/pc/ledgers/discuss/create", commentReferer(st, in.DetailEnid), map[string]any{
 		"detail_enid":         in.DetailEnid,
 		"note":                in.Content,
 		"note_type":           commentNoteType,
 		"notes_topic_id_hazy": in.TopicID,
-		"source_type":         commentSourceTypeCourse,
+		"source_type":         st,
 		"state":               state,
 	}, &raw)
 	if err != nil {
@@ -555,7 +578,12 @@ func (c *Client) CreateComment(in CreateCommentInput) (*Comment, error) {
 
 // DeleteComment 删除自己的留言（POST /api/pc/ledgers/notes/destory）。
 func (c *Client) DeleteComment(noteIDHazy, enid string) error {
-	return c.postWrite("/api/pc/ledgers/notes/destory", articleReferer(enid), map[string]any{"note_id_hazy": noteIDHazy}, nil)
+	return c.DeleteCommentWithSource(noteIDHazy, enid, commentSourceTypeCourse)
+}
+
+// DeleteCommentWithSource 指定 source_type 删除自己的留言（<=0 默认 65）。
+func (c *Client) DeleteCommentWithSource(noteIDHazy, enid string, sourceType int) error {
+	return c.postWrite("/api/pc/ledgers/notes/destory", commentReferer(sourceType, enid), map[string]any{"note_id_hazy": noteIDHazy}, nil)
 }
 
 // LikeComment 点赞 / 取消点赞（POST /pc/ledgers/notes/note_like_unlike）。

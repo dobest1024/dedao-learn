@@ -260,6 +260,10 @@ func (f *fakeBackend) LessonAudioURL(_, _, _ string) (string, error) {
 	return f.mediaServer + "/hls/master.m3u8", nil
 }
 
+func (f *fakeBackend) ResolveOdobCommentTarget(_ string) (string, bool, error) {
+	return "", false, nil
+}
+
 func (f *fakeBackend) Comments(q CommentQuery) (*CommentPage, error) {
 	return &CommentPage{
 		List:    []Comment{{ID: "c1", Author: "同学甲", Content: "醍醐灌顶", Likes: 42, CreateTime: 1700000100}},

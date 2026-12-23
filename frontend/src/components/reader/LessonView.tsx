@@ -5,6 +5,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
   Loader2,
   Lock,
@@ -39,6 +40,7 @@ import {
 } from "../../api/client";
 import { DEFAULT_SETTINGS, detectWailsHost, resolveContentBackTarget, useAppStore } from "../../stores/app";
 import { isMacWails } from "../../utils/platform";
+import { copyImageToClipboard, saveImageToDisk } from "../../utils/imageActions";
 import { trackFromDetail, usePlayerStore } from "../../stores/player";
 import {
   READER_FONTS,
@@ -1952,14 +1954,49 @@ export function LessonView(props: LessonViewProps) {
       {lightbox && typeof document !== "undefined"
         ? createPortal(
             <div className="dd-lightbox" role="dialog" aria-modal="true" onClick={() => setLightbox(null)}>
-              <button
-                type="button"
-                className="sip-btn sip-btn--secondary sip-btn--icon dd-lightbox-close"
-                aria-label="关闭灯箱"
-                onClick={() => setLightbox(null)}
-              >
-                <X size={16} />
-              </button>
+              <div className="dd-lightbox-actions" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  data-testid="lightbox-copy-btn"
+                  className="dd-lightbox-action-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void copyImageToClipboard(lightbox.url)
+                      .then(() => toast("已复制图片到剪贴板", "success"))
+                      .catch((err: unknown) => toast((err as Error)?.message || "复制图片失败", "error"));
+                  }}
+                >
+                  <Copy size={13} />
+                  <span>复制图片</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="lightbox-save-btn"
+                  className="dd-lightbox-action-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void saveImageToDisk(lightbox.url, lightbox.legend)
+                      .then((saved) => {
+                        if (saved) toast("图片已保存", "success");
+                      })
+                      .catch((err: unknown) => toast((err as Error)?.message || "保存图片失败", "error"));
+                  }}
+                >
+                  <Download size={13} />
+                  <span>保存图片</span>
+                </button>
+                <button
+                  type="button"
+                  className="sip-btn sip-btn--secondary sip-btn--icon dd-lightbox-close"
+                  aria-label="关闭灯箱"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setLightbox(null);
+                  }}
+                >
+                  <X size={16} />
+                </button>
+              </div>
               <img
                 className="dd-lightbox-img"
                 src={lightbox.url}

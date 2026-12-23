@@ -344,3 +344,296 @@ func TestCommentsWriteFlowsRateLimitAndCacheInvalidation(t *testing.T) {
 		t.Fatalf("mine comments failed: %d %+v", code, body)
 	}
 }
+
+func setupOdobCommentsTestServer(t *testing.T, hasPlayAuth bool, hasFullManuscript bool, inLibrary bool) (*Server, *httptest.Server, *[]map[string]any, *int, *int) {
+	t.Helper()
+	var mu sync.Mutex
+	var calls []map[string]any
+	detailHits := 0
+	listHits := 0
+	const (
+		topicEnid = "topic_odob_123"
+		aliasID   = "alias_odob_456"
+	)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		writeEnv := func(c any) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"h": map[string]any{"c": 0, "e": ""}, "c": c})
+		}
+
+		switch r.URL.Path {
+		case "/pc/odob/pc/audio/detail":
+			mu.Lock()
+			detailHits++
+			mu.Unlock()
+			writeEnv(map[string]any{
+				"detail": map[string]any{
+					"topic_encode_id": topicEnid,
+					"alias_id":        aliasID,
+					"title":           "测试听书",
+					"is_vip":          hasPlayAuth,
+					"is_buy":          inLibrary,
+					"in_bookrack":     inLibrary,
+					"has_play_auth":   hasPlayAuth,
+				},
+			})
+		case "/pc/odob/pc/audio/detail/alias":
+			writeEnv(map[string]any{
+				"audio_detail": map[string]any{
+					"topic_encode_id": topicEnid,
+					"alias_id":        aliasID,
+					"title":           "测试听书",
+					"is_vip":          hasPlayAuth,
+					"has_play_auth":   hasPlayAuth,
+				},
+			})
+		case "/pc/ledgers/notes/article_comment_list":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			listHits++
+			body["_path"] = r.URL.Path
+			calls = append(calls, body)
+			mu.Unlock()
+			// 复现真实得到行为：source_type=13 + topic_encode_id 所有组合均有数据；旧协议返回空列表。
+			if body["source_type"] == float64(13) && body["detail_enid"] == topicEnid {
+				writeEnv(map[string]any{
+					"total":   72,
+					"is_more": 0,
+					"list": []map[string]any{
+						{
+							"note_id_hazy": "odob_c1",
+							"note":         "听书笔记很精彩",
+							"state":        6,
+							"create_time":  1700001000,
+							"notes_owner":  map[string]any{"name": "听友A", "avatar": "https://piccdn2.umiwi.com/a.jpg", "uid_hazy": "u_a"},
+							"notes_count":  map[string]any{"like_count": 12, "comment_count": 0},
+						},
+					},
+				})
+				return
+			}
+			writeEnv(map[string]any{"total": 57, "is_more": 0, "list": []map[string]any{}})
+		case "/pc/ledgers/notes/article_user_comment_list":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			body["_path"] = r.URL.Path
+			calls = append(calls, body)
+			mu.Unlock()
+			writeEnv(map[string]any{
+				"list": []map[string]any{
+					{"note_id_hazy": "odob_mine_1", "note": "我的听书思考", "state": 5, "create_time": 1700000900},
+				},
+			})
+		case "/api/pc/ledgers/discuss/create":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			body["_path"] = r.URL.Path
+			body["_referer"] = r.Header.Get("Referer")
+			calls = append(calls, body)
+			mu.Unlock()
+			writeEnv(map[string]any{
+				"note_id_hazy": "odob_new_1",
+				"note":         body["note"],
+				"state":        body["state"],
+				"is_from_me":   1,
+				"create_time":  1700001200,
+			})
+		case "/api/pc/ledgers/notes/destory":
+			writeEnv(map[string]any{"status": 1})
+		default:
+			t.Errorf("unexpected upstream path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	dir := t.TempDir()
+	st, err := config.OpenSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Upsert(config.Account{
+		UIDHazy: "u_odob_vip",
+		Name:    "听书会员",
+		Cookies: dedao.CookieOptions{GAT: "TEST_GAT_DUMMY", CsrfToken: "TEST_CSRF_DUMMY"},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	backend, err := NewDedaoBackend(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.SetBaseURLForTest(upstream.URL)
+
+	srv, err := New(Config{
+		DataDir:                      dir,
+		Backend:                      backend,
+		AllowLoopbackUpstreamForTest: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+
+	prod := db.Product{
+		Enid:     topicEnid,
+		Category: "odob",
+		Kind:     "odob",
+		AliasID:  aliasID,
+		Title:    "测试听书",
+	}
+	if inLibrary {
+		if err := srv.db.UpsertProduct(prod); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := srv.db.UpsertCatalogProduct(prod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	detRaw := ""
+	if hasFullManuscript {
+		b, _ := json.Marshal(cachedLessonDetail{
+			ProductEnid:       topicEnid,
+			HasFullManuscript: true,
+			IsSummaryFallback: false,
+		})
+		detRaw = string(b)
+	}
+	row := db.ArticleRow{
+		Kind:        "odob",
+		Enid:        aliasID,
+		ProductEnid: topicEnid,
+		Title:       "测试听书",
+		DetailJSON:  detRaw,
+	}
+	if err := srv.db.SyncCourseArticles(topicEnid, []db.ArticleRow{row}); err != nil {
+		t.Fatal(err)
+	}
+	if hasFullManuscript {
+		if err := srv.db.SaveLessonContent(row, []db.Block{{Type: "paragraph", Text: "完整逐字稿正文"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	return srv, ts, &calls, &detailHits, &listHits
+}
+
+func TestOdobCommentsProtocolVIPAndCacheV2(t *testing.T) {
+	const (
+		topicEnid = "topic_odob_123"
+		aliasID   = "alias_odob_456"
+	)
+
+	// 1. VIP 未入书架（in_library=0, hasPlayAuth=true）：
+	//    - 应忽略旧的无 v2: 前缀空缓存
+	//    - elite+like, all+like, all+create, mine, create 均使用 source_type=13 和 topic_encode_id
+	//    - canPost=true 且 POST /api/lesson/odob/{aliasID}/comments 返回 200
+	srv, ts, calls, _, listHits := setupOdobCommentsTestServer(t, true, false, false)
+
+	// 预埋旧格式空缓存（无 v2: 前缀），v2 必须忽略它重新请求上游。
+	staleKey := "odob:" + aliasID + ":elite:like:r0:p1:uid:u_odob_vip"
+	if err := srv.db.PutEntityCache("lesson_comments", staleKey, `{"list":[],"total":57,"hasMore":false,"tab":"elite"}`, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		query string
+		isNew bool
+		sort  string
+	}{
+		{"tab=elite&sort=like", false, "like"},
+		{"tab=all&sort=like", true, "like"},
+		{"tab=all&sort=create", true, "create"},
+	} {
+		code, body, _ := apiCall(t, ts.URL, http.MethodGet, "/api/lesson/odob/"+aliasID+"/comments?"+tc.query, nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET %s failed: %d %+v", tc.query, code, body)
+		}
+		data := body["data"].(map[string]any)
+		if !data["canPost"].(bool) {
+			t.Fatalf("expected VIP canPost=true for %s, got %+v", tc.query, data)
+		}
+		list := data["list"].([]any)
+		if len(list) != 1 {
+			t.Fatalf("expected non-empty odob comments for %s, got %+v", tc.query, data)
+		}
+	}
+
+	// 我的留言
+	code, body, _ := apiCall(t, ts.URL, http.MethodGet, "/api/lesson/odob/"+aliasID+"/comments/mine", nil)
+	if code != http.StatusOK || len(body["data"].(map[string]any)["list"].([]any)) != 1 {
+		t.Fatalf("odob mine failed: %d %+v", code, body)
+	}
+
+	// 发表留言 -> 200 并校验 source_type=13, detail_enid=topicEnid, referer=/audioBook/detail?id=topicEnid
+	code, body, _ = apiCall(t, ts.URL, http.MethodPost, "/api/lesson/odob/"+aliasID+"/comments", map[string]any{"content": "听书很有启发"})
+	if code != http.StatusOK {
+		t.Fatalf("POST odob comment failed: %d %+v", code, body)
+	}
+	if body["data"].(map[string]any)["id"] != "odob_new_1" {
+		t.Fatalf("unexpected created odob comment: %+v", body)
+	}
+
+	// 验证所有上游评论请求都用了 source_type=13 和 topic_encode_id
+	if len(*calls) < 5 {
+		t.Fatalf("expected >=5 upstream comment calls, got %d", len(*calls))
+	}
+	for i, c := range *calls {
+		if c["source_type"] != float64(13) || c["detail_enid"] != topicEnid {
+			t.Fatalf("call %d (%v) wrong source/target: %+v", i, c["_path"], c)
+		}
+		if c["_path"] == "/api/pc/ledgers/discuss/create" && c["_referer"] != "https://www.dedao.cn/audioBook/detail?id="+topicEnid {
+			t.Fatalf("wrong odob referer: %v", c["_referer"])
+		}
+	}
+
+	// 发表后 v2 缓存应被清除（再次 GET all+create 会重新命中上游）
+	beforeHits := *listHits
+	code, _, _ = apiCall(t, ts.URL, http.MethodGet, "/api/lesson/odob/"+aliasID+"/comments?tab=all&sort=create", nil)
+	if code != http.StatusOK || *listHits != beforeHits+1 {
+		t.Fatalf("expected v2 cache invalidated after odob post: before=%d after=%d", beforeHits, *listHits)
+	}
+
+	// 2. 本地已缓存完整逐字文稿（in_library=0, hasPlayAuth=false, hasFullManuscript=true）：0 次额外 detail 请求，canPost=true
+	_, tsLocal, _, detailHitsLocal, _ := setupOdobCommentsTestServer(t, false, true, false)
+	code, body, _ = apiCall(t, tsLocal.URL, http.MethodGet, "/api/lesson/odob/"+aliasID+"/comments?tab=elite&sort=like", nil)
+	if code != http.StatusOK || !body["data"].(map[string]any)["canPost"].(bool) {
+		t.Fatalf("expected full manuscript local auth canPost=true: %d %+v", code, body)
+	}
+	if *detailHitsLocal != 0 {
+		t.Fatalf("expected 0 extra OdobAudioDetail calls for local full manuscript, got %d", *detailHitsLocal)
+	}
+	code, _, _ = apiCall(t, tsLocal.URL, http.MethodPost, "/api/lesson/odob/"+aliasID+"/comments", map[string]any{"content": "完整文稿权限发表"})
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 for local full manuscript odob post, got %d", code)
+	}
+
+	// 3. 非 VIP 未购听书（in_library=0, hasPlayAuth=false, hasFullManuscript=false）：canPost=false，POST 返回 403
+	_, tsDenied, _, _, _ := setupOdobCommentsTestServer(t, false, false, false)
+	code, body, _ = apiCall(t, tsDenied.URL, http.MethodGet, "/api/lesson/odob/"+aliasID+"/comments?tab=elite&sort=like", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET denied odob comments failed: %d", code)
+	}
+	data := body["data"].(map[string]any)
+	if data["canPost"].(bool) || data["postHint"].(string) != "仅已购或听书会员可发表评论" {
+		t.Fatalf("expected denied odob canPost=false with hint, got %+v", data)
+	}
+	code, body, _ = apiCall(t, tsDenied.URL, http.MethodPost, "/api/lesson/odob/"+aliasID+"/comments", map[string]any{"content": "不应成功"})
+	if code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-VIP unowned odob post, got %d %+v", code, body)
+	}
+
+	// 4. 非法 kind -> 400
+	code, _, _ = apiCall(t, tsDenied.URL, http.MethodPost, "/api/lesson/ebook/foo/comments", map[string]any{"content": "bad"})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid kind, got %d", code)
+	}
+}

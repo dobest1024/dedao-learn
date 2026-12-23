@@ -290,3 +290,78 @@ func TestCommentReadHelpers(t *testing.T) {
 		t.Fatalf("search topics failed: err=%v list=%+v", err, searched)
 	}
 }
+
+func TestOdobCommentSourceTypeAndReferer(t *testing.T) {
+	type captured struct {
+		path    string
+		referer string
+		body    map[string]any
+	}
+	var calls []captured
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := map[string]any{}
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		calls = append(calls, captured{
+			path:    r.URL.Path,
+			referer: r.Header.Get("Referer"),
+			body:    b,
+		})
+		switch r.URL.Path {
+		case "/pc/ledgers/notes/article_comment_list":
+			writeEnvelope(w, 0, "", map[string]any{
+				"total":   1,
+				"is_more": 0,
+				"list":    []map[string]any{{"note_id_hazy": "ob_1", "note": "听书感想", "state": 6}},
+			})
+		case "/pc/ledgers/notes/article_user_comment_list":
+			writeEnvelope(w, 0, "", map[string]any{
+				"list": []map[string]any{{"note_id_hazy": "ob_mine", "note": "我的听书留言", "state": 5}},
+			})
+		case "/api/pc/ledgers/discuss/create":
+			writeEnvelope(w, 0, "", map[string]any{"note_id_hazy": "ob_new", "note": b["note"], "state": b["state"], "is_from_me": 1})
+		case "/api/pc/ledgers/notes/destory":
+			writeEnvelope(w, 0, "", map[string]any{"status": 1})
+		default:
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	cli := New(CookieOptions{GAT: "FAKE_GAT", CsrfToken: "FAKE_CSRF"}).SetBaseURL(srv.URL)
+	if cp, err := cli.ArticleCommentList(CommentListQuery{
+		Enid:       "topic_odob_1",
+		SourceType: commentSourceTypeOdob,
+		Elite:      true,
+		SortBy:     "like",
+	}); err != nil || len(cp.List) != 1 {
+		t.Fatalf("odob list failed: err=%v cp=%+v", err, cp)
+	}
+	if mine, err := cli.MyArticleCommentsWithSource("topic_odob_1", commentSourceTypeOdob); err != nil || len(mine) != 1 {
+		t.Fatalf("odob mine failed: err=%v mine=%+v", err, mine)
+	}
+	if cm, err := cli.CreateComment(CreateCommentInput{
+		DetailEnid: "topic_odob_1",
+		SourceType: commentSourceTypeOdob,
+		Content:    "好书推荐",
+	}); err != nil || cm.ID != "ob_new" {
+		t.Fatalf("odob create failed: err=%v cm=%+v", err, cm)
+	}
+	if err := cli.DeleteCommentWithSource("ob_new", "topic_odob_1", commentSourceTypeOdob); err != nil {
+		t.Fatalf("odob delete failed: %v", err)
+	}
+
+	if len(calls) != 4 {
+		t.Fatalf("expected 4 calls, got %d", len(calls))
+	}
+	wantRef := "https://www.dedao.cn/audioBook/detail?id=topic_odob_1"
+	for i := 0; i < 3; i++ {
+		if calls[i].body["source_type"] != float64(13) || calls[i].body["detail_enid"] != "topic_odob_1" {
+			t.Fatalf("call %d (%s) expected source_type=13 & detail_enid=topic_odob_1, got %+v", i, calls[i].path, calls[i].body)
+		}
+	}
+	for i := 2; i < 4; i++ {
+		if calls[i].referer != wantRef {
+			t.Fatalf("call %d (%s) expected referer=%q, got %q", i, calls[i].path, wantRef, calls[i].referer)
+		}
+	}
+}

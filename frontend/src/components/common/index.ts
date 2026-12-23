@@ -6,3 +6,4 @@ export { Spinner, type SpinnerProps } from "./Spinner";
 export { Toast, ToastHost } from "./Toast";
 export { BrandMark } from "./BrandMark";
 export { Splitter, type SplitterProps } from "./Splitter";
+export { ImageContextMenu } from "./ImageContextMenu";

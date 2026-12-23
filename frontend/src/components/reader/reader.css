@@ -769,6 +769,89 @@
   right: 20px;
 }
 
+/* 灯箱快捷操作栏（复制图片 / 保存图片 / 关闭） */
+.dd-lightbox-actions {
+  position: fixed;
+  top: 18px;
+  right: 20px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dd-lightbox-actions .dd-lightbox-close,
+.dd-lightbox-actions .dd-comment-lightbox-close {
+  position: static;
+}
+
+.dd-lightbox-action-btn {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.dd-lightbox-action-btn:hover {
+  background: var(--list);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+/* 全局图片右键上下文菜单 */
+.dd-img-ctx-menu {
+  position: fixed;
+  z-index: 12000;
+  min-width: 156px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--ink) 18%, transparent);
+  font-family: var(--font-sans);
+  animation: sip-fade-in 100ms ease;
+}
+
+.dd-img-ctx-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.dd-img-ctx-item:hover {
+  background: var(--list);
+  color: var(--accent);
+}
+
+.dd-img-ctx-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 3px 6px;
+}
+
 /* 加载与错误占位 */
 .dd-state-box {
   padding: 56px 24px;

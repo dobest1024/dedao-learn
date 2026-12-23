@@ -4,7 +4,7 @@ import { api, type Category, type CourseDetail, type LessonKind } from "../../ap
 import { useAppStore } from "../../stores/app";
 import { SIP_LAYOUT } from "../../theme/tokens";
 import { LoginPanel, LoginView } from "../auth/LoginView";
-import { Dialog, EmptyState, Splitter } from "../common";
+import { Dialog, EmptyState, ImageContextMenu, Splitter } from "../common";
 import { ActivityCenterDialog, type ActivityJumpTarget } from "../hub/ActivityCenterDialog";
 import { AskLibraryView } from "../hub/AskLibraryView";
 import { CommandModal } from "../hub/CommandModal";
@@ -487,6 +487,7 @@ export function SipShell() {
         saveMemory={(content) => api.saveAiMemory(content)}
       />
       {PosterModalComp ? <PosterModalComp /> : null}
+      <ImageContextMenu />
       {!focused && <UpdateWhatsNewCard />}
       <Dialog
         open={loginModalOpen}

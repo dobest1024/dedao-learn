@@ -131,9 +131,9 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 - `GET /api/lesson/{kind}/{enid}/comments?tab=elite|all&sort=like|create&onlyReplied=0|1&page=1&refresh=0|1` → `{list:[Comment], total, hasMore, tab, canPost, postHint}`
   - `tab=elite`（默认，精选）→ 上游 `is_new:false`；`tab=all`（全部）→ `is_new:true`。`sort=like`（默认，网页「综合排序」）/ `create`（「最新发布」）；`onlyReplied=1` 对应「只看作者回复」。
   - `total` 为上游总留言数（两个标签相同）；精选标签在单页取完时 `total` 改为精选条数。`isElite` = 上游 `state==6`，`isPrivate` = `state==3`。
-  - 列表走 SQLite `entity_cache("lesson_comments", "kind:enid:tab:sort:r{0|1}:p{page}")` 0ms 返回；`canPost/postHint` 每次实时计算不入缓存（未登录 → `"登录后可发表评论"`；非课程或未购 → `"仅已购课程可发表评论"`）。
+  - 列表走 SQLite `entity_cache("lesson_comments", "v2:kind:enid:tab:sort:r{0|1}:p{page}:uid:{uid}")` 0ms 返回；`canPost/postHint` 每次实时计算不入缓存（未登录 → `"登录后可发表评论"`；课程未购 → `"仅已购课程可发表评论"`；听书未购且非会员 → `"仅已购或听书会员可发表评论"`）。听书（`kind=odob`）上游使用 `source_type:13` 与 `detail_enid=topic_encode_id`。
 - `GET /api/lesson/{kind}/{enid}/comments/mine` → `{list:[Comment]}`（我在本讲的留言，含私密；未登录返回空列表）
-- `POST /api/lesson/course/{enid}/comments` `{content, public?:bool(默认 true), topicId?}` → `Comment`（**写**；需登录 401、该讲所属课程已购 403 `forbidden`「仅已购课程可发表评论」、`content` 去首尾空白后 1–5000 字 400、同一账号 10 秒 1 条 429；成功后清除该讲全部 `lesson_comments` 缓存）
+- `POST /api/lesson/{kind}/{enid}/comments` `{content, public?:bool(默认 true), topicId?}` → `Comment`（**写**；支持 `kind=course|odob`，需登录 401、课程已购或听书已购/听书会员 403 `forbidden`、`content` 去首尾空白后 1–5000 字 400、同一账号 10 秒 1 条 429；成功后清除该讲全部 `v2:` `lesson_comments` 缓存）
 - `GET /api/comments/{noteId}/replies?cursor=&count=20` → `{list:[{id, author, avatar, authorUid, replyTo?, content, createTime, replies:[同结构], replyCount}], total, hasMore, cursor}`（楼中楼，只读）
 - `POST /api/comments/{noteId}/like` `{like:bool}` → `{liked}`（**写**，同一留言 1 秒 1 次，否则 429）
 - `DELETE /api/comments/{noteId}` → `{deleted:true}`（**写**，仅自己的留言，前端须确认；成功后清除本讲缓存需前端带 `?kind=&enid=`）
@@ -146,9 +146,9 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 
 | 用途 | 方法 路径 | 关键参数 |
 | --- | --- | --- |
-| 列表（全部/精选/筛选） | POST `/pc/ledgers/notes/article_comment_list` | `detail_enid, is_new(true 全部/false 精选), sort_by(like/create), only_replied, page, page_count, note_type:2, source_type:65` |
-| 我的留言 | POST `/pc/ledgers/notes/article_user_comment_list` | `detail_enid, note_type:2, source_type:65` |
-| 发表 | POST `/api/pc/ledgers/discuss/create` | `detail_enid, note, note_type:2, source_type:65, state(5 公开/3 私密), notes_topic_id_hazy` |
+| 列表（全部/精选/筛选） | POST `/pc/ledgers/notes/article_comment_list` | `detail_enid, is_new(true 全部/false 精选), sort_by(like/create), only_replied, page, page_count, note_type:2, source_type(65 课程/13 听书)` |
+| 我的留言 | POST `/pc/ledgers/notes/article_user_comment_list` | `detail_enid, note_type:2, source_type(65 课程/13 听书)` |
+| 发表 | POST `/api/pc/ledgers/discuss/create` | `detail_enid, note, note_type:2, source_type(65 课程/13 听书), state(5 公开/3 私密), notes_topic_id_hazy` |
 | 删除 | POST `/api/pc/ledgers/notes/destory` | `note_id_hazy` |
 | 点赞/取消 | POST `/pc/ledgers/notes/note_like_unlike` | `is_like(1/0), note_id_hazy` |
 | 楼中楼 | POST `/pc/ledgers/comment/list_v2` | `note_id_hazy, count, max_id_and_timestamp` |

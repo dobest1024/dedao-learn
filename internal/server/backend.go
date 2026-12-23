@@ -159,6 +159,7 @@ type Comment struct {
 type CommentQuery struct {
 	Kind        string
 	Enid        string
+	TargetEnid  string // odob 评论上游 detail_enid（topic_encode_id）
 	Tab         string // "elite" | "all"
 	Sort        string // "like" | "create"
 	OnlyReplied bool
@@ -214,10 +215,12 @@ type CommentTopic struct {
 
 // CreateCommentParams 发表评论参数。
 type CreateCommentParams struct {
-	Enid    string
-	Content string
-	Public  bool
-	TopicID string
+	Kind       string // 空默认为 "course"
+	Enid       string
+	TargetEnid string // odob 评论上游 detail_enid（topic_encode_id）
+	Content    string
+	Public     bool
+	TopicID    string
 }
 
 // RecentEntry 远端最近学习条目。
@@ -398,6 +401,7 @@ type Backend interface {
 	Course(enid string, cached *db.Product) (*CourseBundle, error)
 	Lesson(kind, enid string) (*LessonBundle, error)
 	LessonAudioURL(kind, enid, audioAliasID string) (string, error)
+	ResolveOdobCommentTarget(enid string) (topicEnid string, hasPlayAuth bool, err error)
 	Comments(q CommentQuery) (*CommentPage, error)
 	MyComments(kind, enid string) ([]Comment, error)
 	CreateComment(p CreateCommentParams) (*Comment, error)

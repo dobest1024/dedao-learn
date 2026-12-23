@@ -302,7 +302,7 @@ describe("LessonCommentsSection", () => {
       content: "这是一条新留言",
       public: true,
       topicId: undefined,
-    }, "u_me");
+    }, "u_me", "course");
     // 成功后刷新我的留言，并切到「全部」把新留言置顶
     expect(mySpy.mock.calls.length).toBeGreaterThanOrEqual(2);
     const firstCard = container.querySelector('[data-testid^="comment-card-list-"]');
@@ -508,5 +508,94 @@ describe("LessonCommentsSection", () => {
 
     expect(repliesSpy).toHaveBeenCalledWith("cm_img", "", 20);
     expect(container.querySelector('[data-testid="comment-replies-list-cm_img"]')?.textContent).toContain("好图，收藏了");
+  });
+
+  it("allows publishing comments on odob lessons when canPost is true and passes kind='odob'", async () => {
+    const created = mkComment({
+      id: "cm_odob_1",
+      author: "细品同学",
+      content: "听完这本收获很大",
+      isMine: true,
+      isElite: false,
+    });
+    vi.spyOn(api, "comments").mockResolvedValue({
+      list: [],
+      total: 0,
+      hasMore: false,
+      tab: "elite",
+      canPost: true,
+    });
+    vi.spyOn(api, "myComments").mockResolvedValue({ list: [] });
+    const createSpy = vi.spyOn(api, "createComment").mockResolvedValue(created);
+
+    await act(async () => {
+      root.render(
+        <LessonCommentsSection
+          kind="odob"
+          enid="odob_1"
+          productTitle="思考，快与慢"
+          lessonTitle="《思考，快与慢》精华解读"
+          active
+          onSaveQuote={() => {}}
+          onOpenPoster={() => {}}
+        />,
+      );
+    });
+    await flush();
+
+    const textarea = container.querySelector('[data-testid="comment-textarea"]') as HTMLTextAreaElement;
+    const publishBtn = container.querySelector('[data-testid="comment-publish-btn"]') as HTMLButtonElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      setter.call(textarea, "听完这本收获很大");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    await act(async () => {
+      publishBtn.click();
+    });
+    const confirmBtn = document.body.querySelector('[data-testid="publish-confirm-btn"]') as HTMLButtonElement;
+    await act(async () => {
+      confirmBtn.click();
+    });
+    await flush();
+
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(createSpy).toHaveBeenCalledWith(
+      "odob_1",
+      { content: "听完这本收获很大", public: true, topicId: undefined },
+      "u_me",
+      "odob",
+    );
+  });
+
+  it("shows odob-specific fallback post hint when canPost is false without postHint", async () => {
+    vi.spyOn(api, "comments").mockResolvedValue({
+      list: [],
+      total: 0,
+      hasMore: false,
+      tab: "elite",
+      canPost: false,
+    });
+    vi.spyOn(api, "myComments").mockResolvedValue({ list: [] });
+
+    await act(async () => {
+      root.render(
+        <LessonCommentsSection
+          kind="odob"
+          enid="odob_2"
+          productTitle="原则"
+          lessonTitle="《原则》精华解读"
+          active
+          onSaveQuote={() => {}}
+          onOpenPoster={() => {}}
+        />,
+      );
+    });
+    await flush();
+
+    expect(container.querySelector('[data-testid="comment-post-hint"]')?.textContent).toBe(
+      "仅已购或听书会员可发表评论",
+    );
   });
 });

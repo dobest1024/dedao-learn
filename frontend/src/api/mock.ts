@@ -1594,7 +1594,7 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
       };
       return resp;
     }
-    case seg[0] === "lesson" && seg[1] === "course" && seg[3] === "comments" && method === "POST": {
+    case seg[0] === "lesson" && (seg[1] === "course" || seg[1] === "odob") && seg[3] === "comments" && method === "POST": {
       if (!loggedIn) throw new ApiError("unauthorized", "登录后可发表评论", 401);
       const enid = seg[2];
       const content = String(body?.content ?? "").trim();

@@ -13,11 +13,23 @@ import (
 	"dedao-learn/internal/dedao"
 )
 
+const (
+	dedaoCommentSourceCourse = 65
+	dedaoCommentSourceOdob   = 13
+	odobCommentMetaTTL       = 5 * time.Minute
+)
+
 type courseBriefMeta struct {
 	cover        string
 	author       string
 	intro        string
 	episodeCount int
+}
+
+type odobCommentMeta struct {
+	topicEnid   string
+	hasPlayAuth bool
+	expiresAt   time.Time
 }
 
 // DedaoBackend 将 internal/config.SessionStore 与 internal/dedao.Client 适配为 server.Backend。
@@ -27,6 +39,9 @@ type DedaoBackend struct {
 
 	briefMu     sync.Mutex
 	courseBrief map[string]courseBriefMeta
+
+	odobMetaMu sync.Mutex
+	odobMeta   map[string]odobCommentMeta
 }
 
 // NewDedaoBackend 打开 dataDir 下的 session.json 并返回真实得到后端适配器。
@@ -38,6 +53,7 @@ func NewDedaoBackend(dataDir string) (*DedaoBackend, error) {
 	return &DedaoBackend{
 		sessions:    st,
 		courseBrief: make(map[string]courseBriefMeta),
+		odobMeta:    make(map[string]odobCommentMeta),
 	}, nil
 }
 
@@ -1066,6 +1082,69 @@ func convertDedaoReply(r dedao.CommentReply) CommentReply {
 	}
 }
 
+// resolveOdobMeta 通过 OdobAudioDetail 解析听书的 topic_encode_id 与播放/评论授权（按 uid:enid 缓存 5 分钟）。
+func (b *DedaoBackend) resolveOdobMeta(enid string) (topicEnid string, hasPlayAuth bool, err error) {
+	enid = strings.TrimSpace(enid)
+	if enid == "" {
+		return "", false, nil
+	}
+	uid := ""
+	if b.sessions != nil {
+		if acc := b.sessions.Active(); acc != nil {
+			uid = strings.TrimSpace(acc.UIDHazy)
+		}
+	}
+	cacheKey := uid + ":" + enid
+	now := time.Now()
+	b.odobMetaMu.Lock()
+	if entry, ok := b.odobMeta[cacheKey]; ok && now.Before(entry.expiresAt) {
+		b.odobMetaMu.Unlock()
+		return entry.topicEnid, entry.hasPlayAuth, nil
+	}
+	b.odobMetaMu.Unlock()
+
+	cli := b.clientOrAnon()
+	od, err := cli.OdobAudioDetail(enid)
+	if err != nil {
+		return "", false, mapDedaoErr(err)
+	}
+	topicEnid = strings.TrimSpace(od.Enid)
+	hasPlayAuth = od.HasPlayAuth || od.IsBuy || od.InShelf
+
+	b.odobMetaMu.Lock()
+	if b.odobMeta == nil || len(b.odobMeta) > 512 {
+		b.odobMeta = make(map[string]odobCommentMeta)
+	}
+	b.odobMeta[cacheKey] = odobCommentMeta{
+		topicEnid:   topicEnid,
+		hasPlayAuth: hasPlayAuth,
+		expiresAt:   time.Now().Add(odobCommentMetaTTL),
+	}
+	b.odobMetaMu.Unlock()
+	return topicEnid, hasPlayAuth, nil
+}
+
+// ResolveOdobCommentTarget 解析听书评论上游所需的 topic_encode_id 与当前账号是否有播放授权。
+func (b *DedaoBackend) ResolveOdobCommentTarget(enid string) (string, bool, error) {
+	return b.resolveOdobMeta(enid)
+}
+
+func (b *DedaoBackend) resolveCommentTarget(kind, enid, targetEnid string) (detailEnid string, sourceType int) {
+	if kind != "odob" {
+		return enid, dedaoCommentSourceCourse
+	}
+	detailEnid = strings.TrimSpace(targetEnid)
+	if detailEnid == "" {
+		if resolved, _, err := b.resolveOdobMeta(enid); err == nil && resolved != "" {
+			detailEnid = resolved
+		}
+	}
+	if detailEnid == "" {
+		detailEnid = enid
+	}
+	return detailEnid, dedaoCommentSourceOdob
+}
+
 // Comments 获取单讲留言（支持精选/全部、综合排序/最新发布、只看作者回复）。
 func (b *DedaoBackend) Comments(q CommentQuery) (*CommentPage, error) {
 	cli := b.clientOrAnon()
@@ -1077,8 +1156,10 @@ func (b *DedaoBackend) Comments(q CommentQuery) (*CommentPage, error) {
 	if sortBy != "create" {
 		sortBy = "like"
 	}
+	detailEnid, sourceType := b.resolveCommentTarget(q.Kind, q.Enid, q.TargetEnid)
 	cp, err := cli.ArticleCommentList(dedao.CommentListQuery{
-		Enid:        q.Enid,
+		Enid:        detailEnid,
+		SourceType:  sourceType,
 		Elite:       tab == "elite",
 		SortBy:      sortBy,
 		OnlyReplied: q.OnlyReplied,
@@ -1105,7 +1186,7 @@ func (b *DedaoBackend) Comments(q CommentQuery) (*CommentPage, error) {
 }
 
 // MyComments 获取我在本讲已发表的留言。
-func (b *DedaoBackend) MyComments(_, enid string) ([]Comment, error) {
+func (b *DedaoBackend) MyComments(kind, enid string) ([]Comment, error) {
 	cli, _, err := b.activeClient()
 	if err != nil {
 		if errors.Is(err, ErrNotLoggedIn) {
@@ -1113,7 +1194,8 @@ func (b *DedaoBackend) MyComments(_, enid string) ([]Comment, error) {
 		}
 		return nil, err
 	}
-	list, err := cli.MyArticleComments(enid)
+	detailEnid, sourceType := b.resolveCommentTarget(kind, enid, "")
+	list, err := cli.MyArticleCommentsWithSource(detailEnid, sourceType)
 	if err != nil {
 		return nil, mapDedaoErr(err)
 	}
@@ -1124,14 +1206,20 @@ func (b *DedaoBackend) MyComments(_, enid string) ([]Comment, error) {
 	return out, nil
 }
 
-// CreateComment 发表课程单讲留言（写接口，用户已授权）。
+// CreateComment 发表课程单讲或听书留言（写接口，用户已授权）。
 func (b *DedaoBackend) CreateComment(p CreateCommentParams) (*Comment, error) {
 	cli, acc, err := b.activeClient()
 	if err != nil {
 		return nil, err
 	}
+	kind := p.Kind
+	if kind == "" {
+		kind = "course"
+	}
+	detailEnid, sourceType := b.resolveCommentTarget(kind, p.Enid, p.TargetEnid)
 	c, err := cli.CreateComment(dedao.CreateCommentInput{
-		DetailEnid: p.Enid,
+		DetailEnid: detailEnid,
+		SourceType: sourceType,
 		Content:    p.Content,
 		Private:    !p.Public,
 		TopicID:    p.TopicID,

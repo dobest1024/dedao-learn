@@ -343,7 +343,7 @@ func (s *Server) buildMux() http.Handler {
 	mux.HandleFunc("GET /api/lesson/{kind}/{enid}", s.accountHandler(s.handleLesson, false))
 	mux.HandleFunc("GET /api/lesson/{kind}/{enid}/comments", s.accountHandler(s.handleComments, false))
 	mux.HandleFunc("GET /api/lesson/{kind}/{enid}/comments/mine", s.accountHandler(s.handleMyComments, false))
-	mux.HandleFunc("POST /api/lesson/course/{enid}/comments", s.accountHandler(s.handleCreateComment, false))
+	mux.HandleFunc("POST /api/lesson/{kind}/{enid}/comments", s.accountHandler(s.handleCreateComment, false))
 	mux.HandleFunc("GET /api/comments/report-reasons", s.handleReportReasons)
 	mux.HandleFunc("GET /api/comments/topics", s.handleCommentTopics)
 	mux.HandleFunc("GET /api/comments/{noteId}/replies", s.handleCommentReplies)

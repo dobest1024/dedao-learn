@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
+  Download,
   Flag,
   Hash,
   Heart,
@@ -36,6 +37,7 @@ import {
   type ReportReason,
 } from "../../api/client";
 import { useAppStore } from "../../stores/app";
+import { copyImageToClipboard, saveImageToDisk } from "../../utils/imageActions";
 import { Dialog, Popover } from "../common";
 import { CommentBody } from "./CommentBody";
 
@@ -358,7 +360,7 @@ function CommentSession({
         content: trimmedDraft,
         public: isPublic,
         topicId: selectedTopic?.id,
-      }, expectedUid);
+      }, expectedUid, kind);
       toast("已发表", "success");
       setDraft("");
       setSelectedTopic(null);
@@ -972,7 +974,7 @@ function CommentSession({
           </div>
         ) : (
           <div className="dd-comment-post-hint" data-testid="comment-post-hint">
-            {postHint || "仅已购课程可发表评论"}
+            {postHint || (kind === "odob" ? "仅已购或听书会员可发表评论" : "仅已购课程可发表评论")}
           </div>
         )}
 
@@ -1299,14 +1301,51 @@ function CommentSession({
           aria-modal="true"
           onClick={() => setLightbox(null)}
         >
-          <button
-            type="button"
-            className="dd-comment-lightbox-close"
-            aria-label="关闭预览"
-            onClick={() => setLightbox(null)}
-          >
-            <X size={18} />
-          </button>
+          <div className="dd-lightbox-actions" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              data-testid="comment-lightbox-copy-btn"
+              className="dd-lightbox-action-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                const url = imgUrl(lightbox.images[lightbox.index]?.url);
+                void copyImageToClipboard(url)
+                  .then(() => toast("已复制图片到剪贴板", "success"))
+                  .catch((err: unknown) => toast((err as Error)?.message || "复制图片失败", "error"));
+              }}
+            >
+              <Copy size={13} />
+              <span>复制图片</span>
+            </button>
+            <button
+              type="button"
+              data-testid="comment-lightbox-save-btn"
+              className="dd-lightbox-action-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                const url = imgUrl(lightbox.images[lightbox.index]?.url);
+                void saveImageToDisk(url, `留言配图_${lightbox.index + 1}`)
+                  .then((saved) => {
+                    if (saved) toast("图片已保存", "success");
+                  })
+                  .catch((err: unknown) => toast((err as Error)?.message || "保存图片失败", "error"));
+              }}
+            >
+              <Download size={13} />
+              <span>保存图片</span>
+            </button>
+            <button
+              type="button"
+              className="dd-comment-lightbox-close"
+              aria-label="关闭预览"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLightbox(null);
+              }}
+            >
+              <X size={18} />
+            </button>
+          </div>
           {lightbox.images.length > 1 ? (
             <button
               type="button"
