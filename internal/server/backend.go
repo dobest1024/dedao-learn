@@ -364,6 +364,7 @@ type CatalogItem struct {
 	InShelf        bool   `json:"inShelf"`
 	AliasID        string `json:"aliasId"`
 	DdURL          string `json:"ddUrl"`
+	PublishTime    string `json:"publishTime,omitempty"`
 }
 
 // CatalogPage 官方全库分页结果。

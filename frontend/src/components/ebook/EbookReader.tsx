@@ -1,5 +1,7 @@
 import {
   ArrowLeft,
+  ArrowLeftRight,
+  ArrowUpDown,
   ChevronLeft,
   ChevronRight,
   List,
@@ -363,6 +365,11 @@ export function EbookReader(props: EbookReaderProps) {
   targetChapterIdRef.current = targetChapterId;
   const lastAppliedChapterIdRef = useRef<string>("");
   const pointerSelectingRef = useRef<boolean>(false);
+  const mouseDownPointRef = useRef<{ x: number; y: number } | null>(null);
+  const pendingChapterTailRef = useRef<"page" | "scroll" | null>(null);
+  const loadedChapterIdRef = useRef<string>("");
+  const pagesRef = useRef<EbookPage[]>([]);
+  pagesRef.current = pages;
   const widthModeRef = useRef<EbookWidthMode>(effectiveWidthMode);
   widthModeRef.current = effectiveWidthMode;
   const activeChapterRef = useRef<EbookChapter | null>(null);
@@ -379,6 +386,10 @@ export function EbookReader(props: EbookReaderProps) {
   const restoringScrollRef = useRef(false);
   const scrollSaveTimerRef = useRef<number | null>(null);
   const latestScrollTopRef = useRef(0);
+  const [scrollEdges, setScrollEdges] = useState<{ atTop: boolean; atBottom: boolean }>({
+    atTop: true,
+    atBottom: false,
+  });
   const macTrafficInset = isMacWails(detectWailsHost());
 
   // 持久化阅读偏好（仅当用户已显式切过 widthMode 或已有存储时写入 widthMode）+ 防抖服务端版式参数
@@ -429,6 +440,8 @@ export function EbookReader(props: EbookReaderProps) {
     setLoadingInfo(true);
     setError(null);
     setPermDenied(false);
+    pendingChapterTailRef.current = null;
+    pagesRef.current = [];
     setPages([]);
     setFirstChunkReady(false);
     setPrefetchStatus(null);
@@ -628,7 +641,9 @@ export function EbookReader(props: EbookReaderProps) {
         loadedIndicesRef.current.add(indexToLoad);
 
         const incoming = res.pages || [];
-        setPages((prev) => (indexToLoad === 0 ? incoming : [...prev, ...incoming]));
+        const nextPages = indexToLoad === 0 ? incoming : [...pagesRef.current, ...incoming];
+        pagesRef.current = nextPages;
+        setPages(nextPages);
         const reachedEnd = Boolean(res.isEnd || incoming.length === 0);
         isEndRef.current = reachedEnd;
         setIsEnd(reachedEnd);
@@ -639,6 +654,7 @@ export function EbookReader(props: EbookReaderProps) {
         nextIndexRef.current = computedNext;
         setNextIndex(computedNext);
         if (indexToLoad === 0) {
+          loadedChapterIdRef.current = targetChapter.chapterId;
           setFirstChunkReady(true);
         }
         if (reachedEnd) {
@@ -676,8 +692,10 @@ export function EbookReader(props: EbookReaderProps) {
     inFlightRef.current = false;
     drainingRef.current = false;
     loadedIndicesRef.current = new Set();
+    loadedChapterIdRef.current = "";
     nextIndexRef.current = 0;
     isEndRef.current = false;
+    pendingChapterTailRef.current = null;
     setPageCursor(0);
     setNextIndex(0);
     setIsEnd(false);
@@ -756,7 +774,9 @@ export function EbookReader(props: EbookReaderProps) {
           const incoming = res.pages || [];
           if (incoming.length > 0) {
             loadedAny = true;
-            setPages((prev) => [...prev, ...incoming]);
+            const nextPages = [...pagesRef.current, ...incoming];
+            pagesRef.current = nextPages;
+            setPages(nextPages);
           }
           const reachedEnd = Boolean(res.isEnd || incoming.length === 0);
           isEndRef.current = reachedEnd;
@@ -811,9 +831,11 @@ export function EbookReader(props: EbookReaderProps) {
     inFlightRef.current = false;
     drainingRef.current = false;
     loadedIndicesRef.current = new Set();
+    loadedChapterIdRef.current = "";
     nextIndexRef.current = 0;
     isEndRef.current = false;
     setFirstChunkReady(false);
+    pagesRef.current = [];
     setPages([]);
     setPageCursor(0);
     setNextIndex(0);
@@ -980,11 +1002,90 @@ export function EbookReader(props: EbookReaderProps) {
     return () => window.clearInterval(timer);
   }, [enid, activeChapter?.chapterId]);
 
-  const selectChapter = (idx: number) => {
-    if (idx < 0 || idx >= chapters.length || idx === chapterIdx) return;
-    lastActivityRef.current = Date.now();
-    setChapterIdx(idx);
-  };
+  const syncScrollEdges = useCallback(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const atTop = el.scrollTop <= 12;
+    const atBottom = el.scrollHeight > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 12;
+    setScrollEdges((prev) =>
+      prev.atTop === atTop && prev.atBottom === atBottom ? prev : { atTop, atBottom },
+    );
+  }, []);
+
+  useEffect(() => {
+    syncScrollEdges();
+  }, [syncScrollEdges, pages.length, prefs.pageMode, chapterIdx, isEnd, firstChunkReady, dims]);
+
+  const selectChapter = useCallback(
+    (idx: number, preserveTail = false) => {
+      if (idx < 0 || idx >= chapters.length || idx === chapterIdx) return;
+      if (!preserveTail) {
+        pendingChapterTailRef.current = null;
+      }
+      pendingPosition.current = undefined;
+      lastActivityRef.current = Date.now();
+      setChapterIdx(idx);
+    },
+    [chapters.length, chapterIdx],
+  );
+
+  // 从下一章首屏/顶部回退到上一章时，待新章首批加载完成后自动落到最后一页或底部
+  useEffect(() => {
+    const mode = pendingChapterTailRef.current;
+    if (
+      !mode ||
+      !firstChunkReady ||
+      loadingInfo ||
+      !loadedIndicesRef.current.has(0) ||
+      loadedChapterIdRef.current !== activeChapterId
+    ) {
+      return;
+    }
+    const token = sessionTokenRef.current;
+    let alive = true;
+    const landAtTail = async () => {
+      if (!isEndRef.current && nextIndexRef.current > 0) {
+        await drainCachedChunks(token);
+      }
+      if (!alive || token !== sessionTokenRef.current || pendingChapterTailRef.current !== mode) {
+        return;
+      }
+      if (mode === "page") {
+        setPageCursor(Math.max(0, pagesRef.current.length - 1));
+      } else {
+        const scrollToBottom = () => {
+          const el = stageRef.current;
+          if (!el) return;
+          const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
+          if (typeof el.scrollTo === "function") {
+            try {
+              el.scrollTo({ top: targetTop });
+            } catch {
+              el.scrollTop = targetTop;
+            }
+          }
+          if (el.scrollTop !== targetTop) {
+            el.scrollTop = targetTop;
+          }
+          latestScrollTopRef.current = el.scrollTop;
+          syncScrollEdges();
+        };
+        scrollToBottom();
+        if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+          window.requestAnimationFrame(() => {
+            if (alive && token === sessionTokenRef.current) {
+              scrollToBottom();
+            }
+          });
+        }
+      }
+      pendingChapterTailRef.current = null;
+    };
+    void landAtTail();
+    return () => {
+      alive = false;
+    };
+  }, [firstChunkReady, loadingInfo, activeChapterId, drainCachedChunks, syncScrollEdges]);
 
   // 左右翻页动作（克制预取：仅当走到已加载最后一页且未完章时请求下一批）
   const turnPage = useCallback(
@@ -993,36 +1094,119 @@ export function EbookReader(props: EbookReaderProps) {
       lastActivityRef.current = Date.now();
       const target = pageCursor + delta;
       if (target < 0) {
-        if (chapterIdx > 0) selectChapter(chapterIdx - 1);
+        if (chapterIdx > 0) {
+          pendingChapterTailRef.current = "page";
+          selectChapter(chapterIdx - 1, true);
+        }
         return;
       }
-      if (target < pages.length) {
+      if (target < pagesRef.current.length) {
         setPageCursor(target);
-        if (delta > 0 && !isEnd && nextIndex > 0) {
-          if (target >= pages.length - 1) {
-            void fetchChunk(nextIndex, sessionTokenRef.current);
-          } else if (target >= pages.length - 4) {
+        if (delta > 0 && !isEndRef.current && nextIndexRef.current > 0) {
+          if (target >= pagesRef.current.length - 1) {
+            void fetchChunk(nextIndexRef.current, sessionTokenRef.current);
+          } else if (target >= pagesRef.current.length - 4) {
             void drainCachedChunks(sessionTokenRef.current);
           }
         }
         return;
       }
-      if (!isEnd && nextIndex > 0) {
-        const ok = await fetchChunk(nextIndex, sessionTokenRef.current);
-        if (ok) setPageCursor(target);
-      } else if (isEnd && chapterIdx < chapters.length - 1) {
+      if (!isEndRef.current && nextIndexRef.current > 0) {
+        const ok = await fetchChunk(nextIndexRef.current, sessionTokenRef.current);
+        if (ok && target < pagesRef.current.length) setPageCursor(target);
+      } else if (isEndRef.current && chapterIdx < chapters.length - 1) {
         selectChapter(chapterIdx + 1);
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pageCursor, pages.length, isEnd, nextIndex, chapterIdx, chapters.length, fetchChunk],
+    [pageCursor, chapterIdx, chapters.length, fetchChunk, drainCachedChunks, selectChapter],
   );
 
-  // 左右方向键翻页（page 模式下，输入框/可编辑区域内不拦截）
+  // 上下滚动模式下按一屏步进翻页
+  const stepScrollPage = useCallback(
+    async (delta: 1 | -1) => {
+      const stage = stageRef.current;
+      if (!stage) return;
+      pendingPosition.current = undefined;
+      lastActivityRef.current = Date.now();
+      const step = Math.max(240, Math.round(stage.clientHeight * 0.86));
+      const maxTop = Math.max(0, stage.scrollHeight - stage.clientHeight);
+      const scrollStageTo = (top: number) => {
+        const clamped = Math.max(0, Math.min(maxTop, top));
+        if (typeof stage.scrollTo === "function") {
+          try {
+            stage.scrollTo({ top: clamped, behavior: "smooth" });
+          } catch {
+            stage.scrollTop = clamped;
+          }
+        } else {
+          stage.scrollTop = clamped;
+        }
+        latestScrollTopRef.current = clamped;
+        setScrollEdges({
+          atTop: clamped <= 12,
+          atBottom: stage.scrollHeight > 0 && clamped + stage.clientHeight >= stage.scrollHeight - 12,
+        });
+      };
+
+      if (delta === 1) {
+        if (stage.scrollTop + stage.clientHeight < stage.scrollHeight - 12) {
+          const nextTop = Math.min(maxTop, stage.scrollTop + step);
+          scrollStageTo(nextTop);
+          if (!isEndRef.current && nextIndexRef.current > 0 && stage.scrollHeight - nextTop - stage.clientHeight < 960) {
+            void drainCachedChunks(sessionTokenRef.current);
+          }
+          return;
+        }
+        if (!isEndRef.current && nextIndexRef.current > 0) {
+          const loaded = await drainCachedChunks(sessionTokenRef.current);
+          if (!loaded) {
+            await fetchChunk(nextIndexRef.current, sessionTokenRef.current);
+          }
+          return;
+        }
+        if (isEndRef.current && chapterIdx < chapters.length - 1) {
+          selectChapter(chapterIdx + 1);
+        }
+        return;
+      }
+
+      if (stage.scrollTop > 12) {
+        scrollStageTo(Math.max(0, stage.scrollTop - step));
+        return;
+      }
+      if (chapterIdx > 0) {
+        pendingChapterTailRef.current = "scroll";
+        selectChapter(chapterIdx - 1, true);
+      }
+    },
+    [chapterIdx, chapters.length, drainCachedChunks, fetchChunk, selectChapter],
+  );
+
+  const handleStepPage = useCallback(
+    (delta: 1 | -1) => {
+      if (prefs.pageMode === "page") {
+        void turnPage(delta);
+      } else {
+        void stepScrollPage(delta);
+      }
+    },
+    [prefs.pageMode, turnPage, stepScrollPage],
+  );
+
+  // 双模式键盘翻页（page 与 scroll 模式均支持；输入框/弹窗/组合输入内不拦截）
   useEffect(() => {
-    if (prefs.pageMode !== "page") return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.altKey || e.ctrlKey || e.metaKey || document.querySelector('[aria-modal="true"]')) return;
+      if (
+        e.defaultPrevented ||
+        e.altKey ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        document.querySelector('[aria-modal="true"]')
+      ) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -1033,17 +1217,40 @@ export function EbookReader(props: EbookReaderProps) {
       ) {
         return;
       }
-      if (e.key === "ArrowRight") {
-        e.preventDefault();
-        void turnPage(1);
-      } else if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        void turnPage(-1);
+      const isSpace = e.key === " " || e.code === "Space";
+      if (prefs.pageMode === "page") {
+        if (
+          e.key === "ArrowRight" ||
+          e.key === "PageDown" ||
+          (isSpace && !e.shiftKey) ||
+          e.key === "j" ||
+          e.key === "J"
+        ) {
+          e.preventDefault();
+          void turnPage(1);
+        } else if (
+          e.key === "ArrowLeft" ||
+          e.key === "PageUp" ||
+          (isSpace && e.shiftKey) ||
+          e.key === "k" ||
+          e.key === "K"
+        ) {
+          e.preventDefault();
+          void turnPage(-1);
+        }
+      } else {
+        if (e.key === "ArrowRight" || e.key === "PageDown" || (isSpace && !e.shiftKey)) {
+          e.preventDefault();
+          void stepScrollPage(1);
+        } else if (e.key === "ArrowLeft" || e.key === "PageUp" || (isSpace && e.shiftKey)) {
+          e.preventDefault();
+          void stepScrollPage(-1);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [prefs.pageMode, turnPage]);
+  }, [prefs.pageMode, turnPage, stepScrollPage]);
 
   const currentPage = useMemo(() => pages[pageCursor] || null, [pages, pageCursor]);
   const [bookMark, setBookMark] = useState<Highlight | null>(null);
@@ -1490,6 +1697,29 @@ export function EbookReader(props: EbookReaderProps) {
             <span>全面撑开</span>
           </button>
 
+          <button
+            type="button"
+            data-testid="ebook-page-mode-btn"
+            aria-pressed={prefs.pageMode === "page"}
+            className={`sip-btn sip-btn--ghost sip-btn--sm ${
+              prefs.pageMode === "page" ? "is-active" : ""
+            }`}
+            title={
+              prefs.pageMode === "page"
+                ? "当前为左右翻页，点击切换为上下滚动"
+                : "当前为上下滚动，点击切换为左右翻页"
+            }
+            onClick={() =>
+              setPrefs((p) => ({
+                ...p,
+                pageMode: p.pageMode === "page" ? "scroll" : "page",
+              }))
+            }
+          >
+            {prefs.pageMode === "page" ? <ArrowLeftRight size={13.5} /> : <ArrowUpDown size={13.5} />}
+            <span>{prefs.pageMode === "page" ? "左右翻页" : "上下滚动"}</span>
+          </button>
+
           <div ref={settingsAnchorRef} className="dd-popover-anchor">
             <button
               type="button"
@@ -1783,57 +2013,112 @@ export function EbookReader(props: EbookReaderProps) {
           </>
         ) : null}
 
-        {/* 主 SVG 阅读舞台 */}
-        <div
-          ref={stageRef}
-          data-testid="ebook-stage"
-          className={`dd-ebook-stage ${effectiveWidthMode === "full" ? "is-full" : ""}`}
-          onMouseDown={() => {
-            pointerSelectingRef.current = true;
-          }}
-          onMouseUp={() => {
-            pointerSelectingRef.current = false;
-            inspectSvgSelection();
-          }}
-          onScroll={(e) => {
-            const scrollTop = e.currentTarget.scrollTop;
-            latestScrollTopRef.current = scrollTop;
-            if (!restoringScrollRef.current && pendingPosition.current) {
-              pendingPosition.current = undefined;
+        {/* 主 SVG 阅读舞台（外层 wrap 承载悬浮侧边翻页按钮，不改变 stageRef 尺寸测量） */}
+        <div className="dd-ebook-stage-wrap">
+          <button
+            type="button"
+            data-testid="ebook-side-prev"
+            className="dd-ebook-side-btn is-prev"
+            title="上一页 (← / PageUp)"
+            aria-label="上一页"
+            disabled={
+              loadingPages ||
+              (pages.length === 0 && !firstChunkReady) ||
+              (prefs.pageMode === "page"
+                ? pageCursor <= 0 && chapterIdx <= 0
+                : chapterIdx <= 0 && scrollEdges.atTop)
             }
-            if (firstChunkReady && scrollSaveTimerRef.current === null) {
-              const snapEnid = enid;
-              const snapChapter = activeChapterId;
-              const snapPage = pageCursor;
-              scrollSaveTimerRef.current = window.setTimeout(() => {
-                scrollSaveTimerRef.current = null;
-                if (activeChapterRef.current?.chapterId !== snapChapter) return;
-                useAppStore.setState({
-                  bookPosition: {
-                    enid: snapEnid,
-                    chapterId: snapChapter,
-                    top: latestScrollTopRef.current,
-                    page: snapPage,
-                  },
-                });
-              }, 120);
-            }
-            lastActivityRef.current = Date.now();
-            if (toolbarTarget) setToolbarTarget(null);
-            if (prefs.pageMode !== "scroll" || loadingPages || isEnd || error || nextIndex <= 0) {
-              return;
-            }
-            const el = e.currentTarget;
-            const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
-            if (el.scrollTop > 20 && remaining < 960 && remaining >= 320) {
-              // 接近底部前顺手把本地 SQLite 已预取的分片无缝接上（零上游请求、零 loading）
-              void drainCachedChunks(sessionTokenRef.current);
-            } else if (el.scrollTop > 20 && remaining < 320) {
-              // 用户主动滚至距底部 320px 内拉取下一批
-              void fetchChunk(nextIndex, sessionTokenRef.current);
-            }
-          }}
-        >
+            onClick={() => handleStepPage(-1)}
+          >
+            <ChevronLeft size={20} />
+          </button>
+
+          <div
+            ref={stageRef}
+            data-testid="ebook-stage"
+            className={`dd-ebook-stage ${effectiveWidthMode === "full" ? "is-full" : ""} ${
+              prefs.pageMode === "page" ? "is-page-mode" : ""
+            }`}
+            onMouseDown={(e) => {
+              pointerSelectingRef.current = true;
+              mouseDownPointRef.current = { x: e.clientX, y: e.clientY };
+            }}
+            onMouseUp={() => {
+              pointerSelectingRef.current = false;
+              inspectSvgSelection();
+            }}
+            onClick={(e) => {
+              const down = mouseDownPointRef.current;
+              mouseDownPointRef.current = null;
+              if (e.button !== 0 || pages.length === 0) return;
+              const targetEl = e.target as HTMLElement | null;
+              if (
+                targetEl?.closest?.(
+                  'button, a, input, select, textarea, [role="button"], [data-testid="selection-toolbar"]',
+                )
+              ) {
+                return;
+              }
+              if (down && (Math.abs(e.clientX - down.x) > 6 || Math.abs(e.clientY - down.y) > 6)) {
+                return;
+              }
+              if (typeof window !== "undefined" && window.getSelection()?.toString().trim()) {
+                return;
+              }
+              if (toolbarTarget) {
+                setToolbarTarget(null);
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+              if (prefs.pageMode === "page") {
+                if (ratio <= 0.3) void turnPage(-1);
+                else if (ratio >= 0.7) void turnPage(1);
+              } else {
+                if (ratio <= 0.18) void stepScrollPage(-1);
+                else if (ratio >= 0.82) void stepScrollPage(1);
+              }
+            }}
+            onScroll={(e) => {
+              const scrollTop = e.currentTarget.scrollTop;
+              latestScrollTopRef.current = scrollTop;
+              syncScrollEdges();
+              if (!restoringScrollRef.current && pendingPosition.current) {
+                pendingPosition.current = undefined;
+              }
+              if (firstChunkReady && scrollSaveTimerRef.current === null) {
+                const snapEnid = enid;
+                const snapChapter = activeChapterId;
+                const snapPage = pageCursor;
+                scrollSaveTimerRef.current = window.setTimeout(() => {
+                  scrollSaveTimerRef.current = null;
+                  if (activeChapterRef.current?.chapterId !== snapChapter) return;
+                  useAppStore.setState({
+                    bookPosition: {
+                      enid: snapEnid,
+                      chapterId: snapChapter,
+                      top: latestScrollTopRef.current,
+                      page: snapPage,
+                    },
+                  });
+                }, 120);
+              }
+              lastActivityRef.current = Date.now();
+              if (toolbarTarget) setToolbarTarget(null);
+              if (prefs.pageMode !== "scroll" || loadingPages || isEnd || error || nextIndex <= 0) {
+                return;
+              }
+              const el = e.currentTarget;
+              const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
+              if (el.scrollTop > 20 && remaining < 960 && remaining >= 320) {
+                // 接近底部前顺手把本地 SQLite 已预取的分片无缝接上（零上游请求、零 loading）
+                void drainCachedChunks(sessionTokenRef.current);
+              } else if (el.scrollTop > 20 && remaining < 320) {
+                // 用户主动滚至距底部 320px 内拉取下一批
+                void fetchChunk(nextIndex, sessionTokenRef.current);
+              }
+            }}
+          >
           <div
             data-testid="ebook-column"
             className={`dd-ebook-column ${
@@ -1990,6 +2275,25 @@ export function EbookReader(props: EbookReaderProps) {
               </>
             )}
           </div>
+          </div>
+
+          <button
+            type="button"
+            data-testid="ebook-side-next"
+            className="dd-ebook-side-btn is-next"
+            title="下一页 (→ / PageDown)"
+            aria-label="下一页"
+            disabled={
+              loadingPages ||
+              (pages.length === 0 && !firstChunkReady) ||
+              (prefs.pageMode === "page"
+                ? isEnd && pageCursor >= pages.length - 1 && chapterIdx >= chapters.length - 1
+                : isEnd && chapterIdx >= chapters.length - 1 && scrollEdges.atBottom)
+            }
+            onClick={() => handleStepPage(1)}
+          >
+            <ChevronRight size={20} />
+          </button>
         </div>
 
         {/* 右侧可拖拽调宽（340~440px）四标签伴读工作台 */}

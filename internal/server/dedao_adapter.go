@@ -538,6 +538,7 @@ func mapDedaoCatalogItem(it dedao.CatalogItem) CatalogItem {
 		InShelf:        it.InShelf,
 		AliasID:        it.AliasID,
 		DdURL:          it.DdURL,
+		PublishTime:    it.PublishTime,
 	}
 }
 

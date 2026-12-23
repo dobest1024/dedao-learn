@@ -40,6 +40,8 @@ function buildShortcutGroups(mac: boolean): ShortcutGroup[] {
         { desc: "专注阅读 / 退出", combos: [["F"], ["Esc"]] },
         { desc: "收起 / 展开左侧导航栏", combos: [[mod, "B"]] },
         { desc: "上一讲 / 下一讲（或列表上下移动）", combos: [["J"], ["K"]] },
+        { desc: "电子书上一页 / 下一页", combos: [["←"], ["→"], ["PageUp"], ["PageDown"]] },
+        { desc: "电子书翻页（翻页模式可用 J / K）", combos: [["Space"], ["Shift", "Space"]] },
         { desc: "收起 / 展开右侧 AI 伴读面板", combos: [[mod, "\\"]] },
       ],
     },

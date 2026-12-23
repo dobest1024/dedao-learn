@@ -166,8 +166,10 @@ describe("EbookReader helpers & full-width / 120-chapter TOC", () => {
     expect(pagesSpy.mock.calls[0][1].w).toBe(820);
 
     const stage = host.querySelector('[data-testid="ebook-stage"]') as HTMLElement;
-    stage.scrollTop = 430;
-    stage.dispatchEvent(new Event("scroll"));
+    await act(async () => {
+      stage.scrollTop = 430;
+      stage.dispatchEvent(new Event("scroll"));
+    });
 
     // 点击顶栏「全面撑开」按钮：UI 立即加上 is-full，520ms 防抖后才按全宽重新请求 get_pages
     const fullBtn = host.querySelector('[data-testid="ebook-fullwidth-btn"]') as HTMLButtonElement;
@@ -768,5 +770,292 @@ describe("EbookReader helpers & full-width / 120-chapter TOC", () => {
     } finally {
       globalThis.IntersectionObserver = origIO;
     }
+  });
+
+  it("supports keyboard (ArrowRight/PageDown/ArrowLeft/PageUp) and floating side buttons in scroll mode", async () => {
+    vi.spyOn(api, "ebookInfo").mockResolvedValue({
+      title: "滚动翻屏测试书",
+      author: "作者",
+      cover: "",
+      chapters: [
+        { chapterId: "ch_0", title: "第一章", index: 0, level: 1 },
+        { chapterId: "ch_1", title: "第二章", index: 1, level: 1 },
+      ],
+    });
+    vi.spyOn(api, "ebookPages").mockImplementation(async (_enid, q) => ({
+      pages: [
+        { svg: `<svg viewBox="0 0 820 832"><text>${q.chapterId}-p1</text></svg>`, width: q.w, height: q.h },
+      ],
+      isEnd: true,
+      nextIndex: 1,
+      cached: true,
+    }));
+
+    await act(async () => {
+      root.render(<EbookReader enid="eb_scroll_kb" />);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const stage = host.querySelector('[data-testid="ebook-stage"]') as HTMLElement;
+    Object.defineProperty(stage, "clientHeight", { value: 600, configurable: true });
+    Object.defineProperty(stage, "scrollHeight", { value: 2400, configurable: true });
+    stage.scrollTop = 0;
+
+    // 预期步长: Math.max(240, Math.round(600 * 0.86)) = 516
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(stage.scrollTop).toBe(516);
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }));
+    });
+    expect(stage.scrollTop).toBe(1032);
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    });
+    expect(stage.scrollTop).toBe(516);
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+    });
+    expect(stage.scrollTop).toBe(0);
+
+    // 悬浮侧边按钮在 scroll 模式下也可翻屏
+    const nextBtn = host.querySelector('[data-testid="ebook-side-next"]') as HTMLButtonElement;
+    const prevBtn = host.querySelector('[data-testid="ebook-side-prev"]') as HTMLButtonElement;
+    expect(nextBtn).toBeTruthy();
+    expect(prevBtn).toBeTruthy();
+    await act(async () => {
+      nextBtn.click();
+    });
+    expect(stage.scrollTop).toBe(516);
+    await act(async () => {
+      prevBtn.click();
+    });
+    expect(stage.scrollTop).toBe(0);
+
+    // 组合输入 / aria-modal / 输入框内不拦截
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", isComposing: true, bubbles: true }),
+      );
+    });
+    expect(stage.scrollTop).toBe(0);
+    // ArrowDown 不被劫持
+    const arrowDownEv = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true });
+    window.dispatchEvent(arrowDownEv);
+    expect(arrowDownEv.defaultPrevented).toBe(false);
+
+    // 滚动到第二章顶部后按 ArrowLeft -> 回到第一章底部
+    await act(async () => {
+      (host.querySelector('[data-testid="ebook-toc-item-1"]') as HTMLButtonElement).click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-testid="ebook-toc-item-1"]')?.classList.contains("is-active")).toBe(true);
+    stage.scrollTop = 0;
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-testid="ebook-toc-item-0"]')?.classList.contains("is-active")).toBe(true);
+    expect(stage.scrollTop).toBe(1800);
+  });
+
+  it("toggles between scroll and page mode via topbar button and persists preference", async () => {
+    vi.spyOn(api, "ebookInfo").mockResolvedValue({
+      title: "模式切换测试书",
+      author: "作者",
+      cover: "",
+      chapters: [{ chapterId: "ch_0", title: "第一章", index: 0, level: 1 }],
+    });
+    vi.spyOn(api, "ebookPages").mockImplementation(async (_enid, q) => ({
+      pages: [
+        { svg: `<svg viewBox="0 0 820 832"><text>p1</text></svg>`, width: q.w, height: q.h },
+        { svg: `<svg viewBox="0 0 820 832"><text>p2</text></svg>`, width: q.w, height: q.h },
+      ],
+      isEnd: true,
+      nextIndex: 2,
+      cached: true,
+    }));
+
+    await act(async () => {
+      root.render(<EbookReader enid="eb_toggle_mode" />);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const toggleBtn = host.querySelector('[data-testid="ebook-page-mode-btn"]') as HTMLButtonElement;
+    expect(toggleBtn).toBeTruthy();
+    expect(toggleBtn.textContent).toContain("上下滚动");
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(host.querySelectorAll('[data-testid="ebook-svg-page"]').length).toBe(2);
+
+    await act(async () => {
+      toggleBtn.click();
+    });
+    expect(toggleBtn.textContent).toContain("左右翻页");
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelectorAll('[data-testid="ebook-svg-page"]').length).toBe(1);
+    expect(window.localStorage.getItem("dedao-ebook-reader-prefs")).toContain('"pageMode":"page"');
+
+    await act(async () => {
+      toggleBtn.click();
+    });
+    expect(toggleBtn.textContent).toContain("上下滚动");
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(host.querySelectorAll('[data-testid="ebook-svg-page"]').length).toBe(2);
+    expect(window.localStorage.getItem("dedao-ebook-reader-prefs")).toContain('"pageMode":"scroll"');
+  });
+
+  it("supports page mode keyboard (Arrows/PageUp/PageDown/Space/Shift+Space), click zones, and ignores drags/selections", async () => {
+    window.localStorage.setItem(
+      "dedao-ebook-reader-prefs",
+      JSON.stringify({ pageMode: "page" }),
+    );
+    vi.spyOn(api, "ebookInfo").mockResolvedValue({
+      title: "翻页交互测试书",
+      author: "作者",
+      cover: "",
+      chapters: [
+        { chapterId: "ch_0", title: "第一章", index: 0, level: 1 },
+        { chapterId: "ch_1", title: "第二章", index: 1, level: 1 },
+      ],
+    });
+    vi.spyOn(api, "ebookPages").mockImplementation(async (_enid, q) => ({
+      pages: [
+        { svg: `<svg viewBox="0 0 820 832"><text>${q.chapterId}-1</text></svg>`, width: q.w, height: q.h },
+        { svg: `<svg viewBox="0 0 820 832"><text>${q.chapterId}-2</text></svg>`, width: q.w, height: q.h },
+        { svg: `<svg viewBox="0 0 820 832"><text>${q.chapterId}-3</text></svg>`, width: q.w, height: q.h },
+      ],
+      isEnd: true,
+      nextIndex: 3,
+      cached: true,
+    }));
+
+    await act(async () => {
+      root.render(<EbookReader enid="eb_page_ux" />);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const pagerText = () => host.querySelector(".dd-ebook-pager")?.textContent || "";
+    expect(pagerText()).toContain("1 / 3");
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(pagerText()).toContain("2 / 3");
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }));
+    });
+    expect(pagerText()).toContain("3 / 3");
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+    });
+    expect(pagerText()).toContain("2 / 3");
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true }));
+    });
+    expect(pagerText()).toContain("3 / 3");
+
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: " ", code: "Space", shiftKey: true, bubbles: true }),
+      );
+    });
+    expect(pagerText()).toContain("2 / 3");
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    });
+    expect(pagerText()).toContain("1 / 3");
+
+    // 点击区域测试（宽 1000px，left=0）
+    const stage = host.querySelector('[data-testid="ebook-stage"]') as HTMLElement;
+    stage.getBoundingClientRect = () =>
+      ({ left: 0, right: 1000, width: 1000, top: 0, bottom: 800, height: 800, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+    const clickAt = async (downX: number, upX: number, button = 0) => {
+      await act(async () => {
+        stage.dispatchEvent(new MouseEvent("mousedown", { clientX: downX, clientY: 300, button, bubbles: true }));
+        stage.dispatchEvent(new MouseEvent("mouseup", { clientX: upX, clientY: 300, button, bubbles: true }));
+        stage.dispatchEvent(new MouseEvent("click", { clientX: upX, clientY: 300, button, bubbles: true }));
+      });
+    };
+
+    // 中间 40% 点击不翻页
+    await clickAt(500, 500);
+    expect(pagerText()).toContain("1 / 3");
+
+    // 右侧 30% 点击下一页
+    await clickAt(850, 850);
+    expect(pagerText()).toContain("2 / 3");
+
+    // 拖拽划选 (>6px) 不翻页
+    await clickAt(820, 860);
+    expect(pagerText()).toContain("2 / 3");
+
+    // 存在非空文本选中时不翻页
+    const dummyRange = {
+      commonAncestorContainer: document.body,
+      startContainer: document.body,
+      getBoundingClientRect: () =>
+        ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect,
+    } as unknown as Range;
+    const selSpy = vi.spyOn(window, "getSelection").mockReturnValue({
+      rangeCount: 1,
+      isCollapsed: false,
+      toString: () => "选中文本",
+      getRangeAt: () => dummyRange,
+    } as unknown as Selection);
+    await clickAt(850, 850);
+    expect(pagerText()).toContain("2 / 3");
+    selSpy.mockRestore();
+
+    // 左侧 30% 点击上一页
+    await clickAt(120, 120);
+    expect(pagerText()).toContain("1 / 3");
+
+    // 在第二章第 1 页向左翻页 -> 回到第一章最后一页 (3 / 3)
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+    });
+    expect(pagerText()).toContain("2 / 3");
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+    });
+    expect(pagerText()).toContain("3 / 3");
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-testid="ebook-toc-item-1"]')?.classList.contains("is-active")).toBe(true);
+    expect(pagerText()).toContain("1 / 3");
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-testid="ebook-toc-item-0"]')?.classList.contains("is-active")).toBe(true);
+    expect(pagerText()).toContain("3 / 3");
   });
 });

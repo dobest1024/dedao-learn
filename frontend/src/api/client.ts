@@ -881,6 +881,7 @@ export interface CatalogItem {
   inShelf: boolean;
   aliasId?: string;
   ddUrl?: string;
+  publishTime?: string;
 }
 
 export interface CatalogProductsResp {

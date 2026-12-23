@@ -5,9 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"dedao-learn/internal/config"
+	"dedao-learn/internal/db"
 	"dedao-learn/internal/dedao"
 )
 
@@ -491,5 +494,149 @@ func TestAnonymousCatalogAndPreviewEndToEnd(t *testing.T) {
 	code, odobLesAuth, _ := apiCall(t, ts.URL, http.MethodGet, "/api/lesson/odob/alias_pub_1", nil)
 	if code != 200 || odobLesAuth["data"].(map[string]any)["audio"] == nil {
 		t.Fatalf("logged-in odob lesson should auto-upgrade cached transcript with audio stream: %+v", odobLesAuth)
+	}
+}
+
+func TestCatalogPublishTimeAndCacheTTL(t *testing.T) {
+	var hits atomic.Int32
+	var mode atomic.Int32 // 1 = v1, 2 = v2, 3 = error
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/pc/label/v2/algo/pc/product/list" {
+			http.NotFound(w, r)
+			return
+		}
+		hits.Add(1)
+		switch mode.Load() {
+		case 1:
+			writeMockDedaoEnvelope(w, 0, "", map[string]any{
+				"total":      1,
+				"is_more":    0,
+				"request_id": "req_v1",
+				"product_list": []map[string]any{
+					{
+						"item_type":    2,
+						"product_type": 2,
+						"id_out":       "eb_old_1",
+						"name":         "经典旧书（今日上架）",
+						"author_list":  []string{"作者甲"},
+						"publish_time": " 2018-09-01 ",
+						"index_img":    "https://piccdn3.umiwi.com/img/eb_old.png",
+					},
+				},
+			})
+		case 2:
+			writeMockDedaoEnvelope(w, 0, "", map[string]any{
+				"total":      1,
+				"is_more":    0,
+				"request_id": "req_v2",
+				"product_list": []map[string]any{
+					{
+						"item_type":    2,
+						"product_type": 2,
+						"id_out":       "eb_new_2",
+						"name":         "新出版图书",
+						"author_list":  []string{"作者乙"},
+						"publish_time": "2024-05-01",
+						"index_img":    "https://piccdn3.umiwi.com/img/eb_new.png",
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusBadGateway)
+			writeMockDedaoEnvelope(w, 5000, "upstream offline", nil)
+		}
+	}))
+	defer upstream.Close()
+
+	dataDir := t.TempDir()
+	backend, err := NewDedaoBackend(dataDir)
+	if err != nil {
+		t.Fatalf("NewDedaoBackend: %v", err)
+	}
+	backend.SetBaseURLForTest(upstream.URL)
+
+	srv, err := New(Config{
+		DataDir:                      dataDir,
+		Dev:                          true,
+		Backend:                      backend,
+		AllowLoopbackUpstreamForTest: true,
+		DisableMCP:                   true,
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	defer srv.Close()
+
+	now := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
+	srv.DB().SetClock(func() time.Time { return now })
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	// 1. 首次拉取：透传 publish_time（去除首尾空白）为 publishTime
+	mode.Store(1)
+	code, resp1, _ := apiCall(t, ts.URL, http.MethodGet, "/api/catalog/products?productType=2&sort=NEW&page=0&pageSize=18", nil)
+	if code != 200 {
+		t.Fatalf("first catalog/products: %d %+v", code, resp1)
+	}
+	item1 := resp1["data"].(map[string]any)["list"].([]any)[0].(map[string]any)
+	if item1["enid"] != "eb_old_1" || item1["publishTime"] != "2018-09-01" {
+		t.Fatalf("expected eb_old_1 with publishTime 2018-09-01, got %+v", item1)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected 1 upstream hit, got %d", got)
+	}
+
+	// 2. TTL 内（5h59m）：直接命中缓存，不请求上游
+	now = now.Add(6*time.Hour - time.Minute)
+	mode.Store(2)
+	code, respCached, _ := apiCall(t, ts.URL, http.MethodGet, "/api/catalog/products?productType=2&sort=NEW&page=0&pageSize=18", nil)
+	if code != 200 {
+		t.Fatalf("cached catalog/products: %d %+v", code, respCached)
+	}
+	itemCached := respCached["data"].(map[string]any)["list"].([]any)[0].(map[string]any)
+	if itemCached["enid"] != "eb_old_1" {
+		t.Fatalf("expected cached eb_old_1 within TTL, got %+v", itemCached)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected cache hit with 1 total upstream hit, got %d", got)
+	}
+
+	// 3. 超过 6 小时 TTL：自动回源刷新并更新缓存
+	now = now.Add(time.Minute)
+	code, resp2, _ := apiCall(t, ts.URL, http.MethodGet, "/api/catalog/products?productType=2&sort=NEW&page=0&pageSize=18", nil)
+	if code != 200 {
+		t.Fatalf("refreshed catalog/products: %d %+v", code, resp2)
+	}
+	item2 := resp2["data"].(map[string]any)["list"].([]any)[0].(map[string]any)
+	if item2["enid"] != "eb_new_2" || item2["publishTime"] != "2024-05-01" {
+		t.Fatalf("expected refreshed eb_new_2 with publishTime 2024-05-01, got %+v", item2)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("expected 2 upstream hits after TTL expiry, got %d", got)
+	}
+
+	// 4. 再次过期且上游故障：优雅回退旧缓存，并叠加最新 inShelf 状态
+	if err := srv.DB().SyncProducts("ebook", []db.Product{{
+		Enid:     "eb_new_2",
+		Category: "ebook",
+		Kind:     "ebook",
+		Title:    "新出版图书",
+	}}); err != nil {
+		t.Fatalf("SyncProducts: %v", err)
+	}
+	now = now.Add(6*time.Hour + time.Second)
+	mode.Store(3)
+	code, respStale, _ := apiCall(t, ts.URL, http.MethodGet, "/api/catalog/products?productType=2&sort=NEW&page=0&pageSize=18", nil)
+	if code != 200 {
+		t.Fatalf("stale fallback catalog/products: %d %+v", code, respStale)
+	}
+	itemStale := respStale["data"].(map[string]any)["list"].([]any)[0].(map[string]any)
+	if itemStale["enid"] != "eb_new_2" || itemStale["publishTime"] != "2024-05-01" || itemStale["inShelf"] != true {
+		t.Fatalf("expected stale fallback eb_new_2 with publishTime 2024-05-01 and inShelf=true, got %+v", itemStale)
+	}
+	if got := hits.Load(); got != 3 {
+		t.Fatalf("expected 3 upstream hits after fallback attempt, got %d", got)
 	}
 }

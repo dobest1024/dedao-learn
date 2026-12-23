@@ -291,6 +291,7 @@ type CatalogItem struct {
 	InShelf        bool   `json:"inShelf"`
 	AliasID        string `json:"aliasId"`
 	DdURL          string `json:"ddUrl"`
+	PublishTime    string `json:"publishTime,omitempty"`
 }
 
 // CatalogPage 表示官方全库分页商品列表响应。
@@ -331,9 +332,10 @@ type rawAlgoProduct struct {
 	InBookrack           flexibleBool `json:"in_bookrack"`
 	IsSubscribe          flexibleBool `json:"is_subscribe"`
 	IsOnBookshelf        flexibleBool `json:"is_on_bookshelf"`
-	Duration             int          `json:"duration"`
-	DdURL                string       `json:"dd_url"`
-	Score                string       `json:"score"`
+	Duration             int            `json:"duration"`
+	DdURL                string         `json:"dd_url"`
+	PublishTime          flexibleString `json:"publish_time"`
+	Score                string         `json:"score"`
 	UserScoreCount       int          `json:"user_score_count"`
 	CostIntro            struct {
 		Price string `json:"price"`
@@ -434,6 +436,7 @@ func (p rawAlgoProduct) toCatalogItem() (CatalogItem, bool) {
 		InShelf:        inShelf,
 		AliasID:        strings.TrimSpace(firstNonEmpty(p.AliasID, p.AudioID)),
 		DdURL:          strings.TrimSpace(p.DdURL),
+		PublishTime:    strings.TrimSpace(string(p.PublishTime)),
 	}, true
 }
 

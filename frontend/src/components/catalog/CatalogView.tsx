@@ -112,11 +112,27 @@ function FilterPill({
   );
 }
 
+/** 从电子书原始出版日期字符串中提取 4 位年份 */
+function parsePublishYear(raw?: string): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^((?:19|20)\d{2})(?:\b|[-/年.])/);
+  if (match) return match[1];
+  if (/^\d{10,13}$/.test(trimmed)) {
+    const n = Number(trimmed);
+    const ms = trimmed.length === 13 ? n : n * 1000;
+    const y = new Date(ms).getUTCFullYear();
+    if (y >= 1900 && y <= 2099) return String(y);
+  }
+  return null;
+}
+
 /** 单张官方全库内容卡片（出版级克制排版，零写接口操作） */
 function CatalogCard({ item, onOpen }: { item: CatalogItem; onOpen: (item: CatalogItem) => void }) {
   const [imgBroken, setImgBroken] = useState(false);
   const coverSrc = item.cover ? imgUrl(item.cover) : "";
   const scaleText = formatCatalogScale(item);
+  const publishYear = item.kind === "ebook" ? parsePublishYear(item.publishTime) : null;
   const badgeText = catalogKindLabel(item.kind);
 
   return (
@@ -303,6 +319,19 @@ function CatalogCard({ item, onOpen }: { item: CatalogItem; onOpen: (item: Catal
             >
               {item.author || "得到官方出品"}
             </span>
+            {publishYear && (
+              <span
+                style={{
+                  flexShrink: 0,
+                  fontSize: 11,
+                  color: "var(--muted)",
+                  opacity: 0.85,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {publishYear} 年出版
+              </span>
+            )}
             {scaleText && (
               <span
                 style={{
@@ -940,6 +969,20 @@ export function CatalogView() {
 
             {!isSearchMode && (
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                {sort === "NEW" && (productType === "2" || productType === "0") && (
+                  <span
+                    data-testid="catalog-sort-new-hint"
+                    style={{
+                      fontSize: 11.5,
+                      color: "var(--muted)",
+                      opacity: 0.8,
+                      marginRight: 4,
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    按得到上架时间排序
+                  </span>
+                )}
                 {sorts.map((s) => {
                   const active = sort === s.value;
                   return (
@@ -947,6 +990,7 @@ export function CatalogView() {
                       key={s.value}
                       type="button"
                       data-testid={`catalog-sort-${s.value}`}
+                      title={s.value === "NEW" ? "按得到官方最新上架/入库时间排序" : undefined}
                       onClick={() => void selectSort(s.value)}
                       style={{
                         height: 26,

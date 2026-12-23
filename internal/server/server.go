@@ -41,6 +41,8 @@ const (
 	libraryAutoRefreshTTL = 6 * time.Hour
 	// 最近学习列表过期自动刷新周期
 	recentAutoRefreshTTL = 2 * time.Hour
+	// 官方全库商品列表缓存周期（过期后刷新，离线/上游失败时回退旧缓存）
+	catalogProductsCacheTTL = 6 * time.Hour
 )
 
 // Config 服务启动配置。
@@ -1219,26 +1221,40 @@ func (s *Server) handleCatalogProducts(w http.ResponseWriter, r *http.Request) {
 	cacheKey := normalizeCatalogProductsCacheKey(q)
 	refresh := isRefreshQuery(r)
 
+	var staleCached *CatalogPage
 	if !refresh {
-		if payload, _, _, ok, err := s.db.GetEntityCache("catalog_products", cacheKey); err == nil && ok && payload != "" {
+		if payload, _, updatedAt, ok, err := s.db.GetEntityCache("catalog_products", cacheKey); err == nil && ok && payload != "" {
 			var cached CatalogPage
 			if json.Unmarshal([]byte(payload), &cached) == nil {
 				if cached.List == nil {
 					cached.List = []CatalogItem{}
 				}
-				s.overlayCatalogInShelf(cached.List)
-				writeOK(w, &cached)
-				return
+				if updatedAt > 0 && s.db.Now().Unix()-updatedAt < int64(catalogProductsCacheTTL.Seconds()) {
+					s.overlayCatalogInShelf(cached.List)
+					writeOK(w, &cached)
+					return
+				}
+				staleCached = &cached
 			}
 		}
 	}
 
 	if s.backend == nil {
+		if staleCached != nil {
+			s.overlayCatalogInShelf(staleCached.List)
+			writeOK(w, staleCached)
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "internal", "得到服务未就绪")
 		return
 	}
 	page, err := s.backend.CatalogProducts(q)
 	if err != nil {
+		if staleCached != nil {
+			s.overlayCatalogInShelf(staleCached.List)
+			writeOK(w, staleCached)
+			return
+		}
 		s.writeBackendErr(w, err)
 		return
 	}

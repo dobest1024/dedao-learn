@@ -407,6 +407,14 @@
   opacity: 0.82;
 }
 
+.dd-ebook-stage-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+}
+
 .dd-ebook-stage {
   flex: 1;
   min-width: 0;
@@ -416,6 +424,54 @@
   display: flex;
   flex-direction: column;
   align-items: center;
+}
+
+.dd-ebook-side-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 6;
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.42;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--ink) 8%, transparent);
+  transition: opacity 160ms ease, border-color 140ms ease, color 140ms ease,
+    background-color 140ms ease, transform 140ms ease;
+}
+
+.dd-ebook-side-btn.is-prev {
+  left: 14px;
+}
+
+.dd-ebook-side-btn.is-next {
+  right: 14px;
+}
+
+.dd-ebook-stage-wrap:hover .dd-ebook-side-btn:not(:disabled) {
+  opacity: 0.78;
+}
+
+.dd-ebook-side-btn:hover:not(:disabled),
+.dd-ebook-side-btn:focus-visible:not(:disabled) {
+  opacity: 1;
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--card);
+  transform: translateY(-50%) scale(1.05);
+}
+
+.dd-ebook-side-btn:disabled {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .dd-ebook-stage.is-full {
