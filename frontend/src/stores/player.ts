@@ -27,7 +27,12 @@ export interface PlayerTrack {
 }
 
 export function trackFromDetail(d: LessonDetail): PlayerTrack | null {
-  if (!d.audio && d.lesson.duration <= 0) return null;
+  const hasDirectAudio = Boolean(d.audio?.src);
+  const hasCachedAudio = Boolean(d.lesson.audioCached);
+  if (!hasDirectAudio && !hasCachedAudio) {
+    // 纯视频课（无音频流且无离线 MP3）不伪造音频轨，避免出现「音频加载失败」；mock 模式保留合成音频演示
+    if (!isMock || d.lesson.duration <= 0 || Boolean(d.video?.src)) return null;
+  }
   const rawSrc = d.audio?.src || (!isMock ? api.lessonMediaUrl(d.lesson.kind, d.lesson.enid) : "");
   return {
     enid: d.lesson.enid,

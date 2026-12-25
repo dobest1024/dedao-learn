@@ -783,7 +783,7 @@ export function LessonView(props: LessonViewProps) {
   const blockAudioOffsets = useMemo<Record<number, number>>(() => {
     const out: Record<number, number> = {};
     const dur = detail?.audio?.duration || detail?.lesson.duration || 0;
-    if (!detail || dur <= 0 || (!detail.audio && detail.lesson.duration <= 0)) return out;
+    if (!detail || dur <= 0 || !trackFromDetail(detail)) return out;
     let totalChars = 0;
     const lengths = detail.blocks.map((b) => {
       const len = (b.text || "").trim().length;

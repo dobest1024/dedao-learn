@@ -1005,7 +1005,7 @@ func (b *DedaoBackend) LessonAudioURL(kind, enid, audioAliasID string) (string, 
 		alias = enid
 	}
 	if alias != "" {
-		if list, aErr := cli.AudioByAlias(alias); aErr == nil && len(list) > 0 && list[0].MP3PlayURL != "" {
+		if list, aErr := cli.AudioByAlias(alias); aErr == nil && len(list) > 0 && list[0].MP3PlayURL != "" && !dedao.IsDRMMediaURL(list[0].MP3PlayURL) {
 			return list[0].MP3PlayURL, nil
 		}
 	}
@@ -1013,10 +1013,14 @@ func (b *DedaoBackend) LessonAudioURL(kind, enid, audioAliasID string) (string, 
 	if err != nil {
 		return "", err
 	}
-	if lb.Audio == nil || lb.Audio.URL == "" {
-		return "", nil
+	if lb.Audio != nil && lb.Audio.URL != "" && !dedao.IsDRMMediaURL(lb.Audio.URL) {
+		return lb.Audio.URL, nil
 	}
-	return lb.Audio.URL, nil
+	// 纯视频课：以非加密 HLS 视频源兜底，供 ffmpeg 抽取离线音频
+	if lb.Video != nil && lb.Video.URL != "" && !dedao.IsDRMMediaURL(lb.Video.URL) {
+		return lb.Video.URL, nil
+	}
+	return "", nil
 }
 
 func proxyImgURL(u string) string {

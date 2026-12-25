@@ -399,6 +399,14 @@ export function CompanionPlayer({ detail }: { detail: LessonDetail }) {
   );
 }
 
+// 每讲仅自动刷新一次播放签名，避免失效源反复请求上游
+const autoRefreshedVideoKeys = new Set<string>();
+
+/** 测试用：清空视频签名自愈记录 */
+export function resetVideoHealCache() {
+  autoRefreshedVideoKeys.clear();
+}
+
 /**
  * 视频播放与 VTT 字幕跟随（Sip DESIGN.md §频道与播客：点击暂停/播放、双击全屏、音频互斥、点字幕句定位）。
  */
@@ -409,11 +417,67 @@ export function LessonVideoCard({ detail }: { detail: LessonDetail }) {
   const [cues, setCues] = useState<VttCue[]>([]);
   const [currentTime, setCurrentTime] = useState(0);
   const [showTranscript, setShowTranscript] = useState(true);
+  // 播放签名过期自愈：首次失败自动强制刷新一次单讲详情换取新签名，仍失败则展示手动重试
+  const [overrideSrc, setOverrideSrc] = useState<string | null>(null);
+  const [overrideCaption, setOverrideCaption] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const [refreshingVideo, setRefreshingVideo] = useState(false);
+  const failureHandledRef = useRef(false);
+
+  const healKey = `${detail.lesson.kind}:${detail.lesson.enid}`;
+  const effectiveSrc = overrideSrc || video?.src || "";
+  const effectiveCaption = overrideCaption ?? video?.caption;
+
+  useEffect(() => {
+    setOverrideSrc(null);
+    setOverrideCaption(null);
+    setVideoError(null);
+    setRefreshingVideo(false);
+  }, [detail.lesson.enid, video?.src]);
+
+  const refreshVideoSource = async (): Promise<boolean> => {
+    setRefreshingVideo(true);
+    try {
+      const fresh = await api.lesson(detail.lesson.kind, detail.lesson.enid, true);
+      const freshSrc = fresh?.video?.src;
+      if (!freshSrc) return false;
+      setOverrideSrc(freshSrc);
+      if (fresh.video?.caption && fresh.video.caption !== video?.caption) {
+        setOverrideCaption(fresh.video.caption);
+      }
+      setReloadNonce((n) => n + 1);
+      setVideoError(null);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      setRefreshingVideo(false);
+    }
+  };
+
+  const handleVideoFailure = async () => {
+    if (failureHandledRef.current) return;
+    failureHandledRef.current = true;
+    if (!autoRefreshedVideoKeys.has(healKey)) {
+      autoRefreshedVideoKeys.add(healKey);
+      if (await refreshVideoSource()) return;
+    }
+    setVideoError("视频加载失败，播放签名可能已过期");
+  };
+  const failureRef = useRef(handleVideoFailure);
+  failureRef.current = handleVideoFailure;
+
+  const handleManualRetry = async () => {
+    if (!(await refreshVideoSource())) {
+      setVideoError("视频加载失败，播放签名可能已过期");
+    }
+  };
 
   // 加载 VTT 字幕
   useEffect(() => {
     let cancelled = false;
-    const captionUrl = video?.caption;
+    const captionUrl = effectiveCaption;
     if (!captionUrl) {
       setCues([]);
       return;
@@ -429,13 +493,14 @@ export function LessonVideoCard({ detail }: { detail: LessonDetail }) {
     return () => {
       cancelled = true;
     };
-  }, [video?.caption]);
+  }, [effectiveCaption]);
 
   // 挂载 HLS / 原生视频源 + 声音互斥
   useEffect(() => {
     const el = videoRef.current;
-    const rawSrc = video?.src;
+    const rawSrc = effectiveSrc;
     if (!el || !rawSrc) return;
+    failureHandledRef.current = false;
     const url = apiUrl(rawSrc);
     let hls: Hls | null = null;
     const isHls = /\.m3u8(\?|#|$)/i.test(url) || /[?&]u=[^&]*\.m3u8/i.test(decodeURIComponent(url));
@@ -443,6 +508,12 @@ export function LessonVideoCard({ detail }: { detail: LessonDetail }) {
 
     if (isHls && !nativeHls && Hls.isSupported()) {
       hls = new Hls({ enableWorker: true });
+      hls.on(Hls.Events.ERROR, (_evt, data) => {
+        if (!data?.fatal) return;
+        hls?.destroy();
+        hls = null;
+        void failureRef.current();
+      });
       hls.loadSource(url);
       hls.attachMedia(el);
     } else {
@@ -458,7 +529,7 @@ export function LessonVideoCard({ detail }: { detail: LessonDetail }) {
       window.removeEventListener("dedao:audio-play", onAudioPlay);
       if (hls) hls.destroy();
     };
-  }, [video?.src]);
+  }, [effectiveSrc, reloadNonce]);
 
   // 视频播放期间同样每 5s 存进度、每 15s 记脉冲
   useEffect(() => {
@@ -494,7 +565,7 @@ export function LessonVideoCard({ detail }: { detail: LessonDetail }) {
     return () => window.clearInterval(timer);
   }, [detail.lesson.enid, detail.lesson.kind, detail.lesson.duration, detail.productEnid]);
 
-  if (!video?.src) return null;
+  if (!effectiveSrc) return null;
 
   const activeIdx = findActiveCueIndex(cues, currentTime);
   const activeCue = activeIdx >= 0 ? cues[activeIdx] : null;
@@ -517,10 +588,29 @@ export function LessonVideoCard({ detail }: { detail: LessonDetail }) {
           className="dd-video-el"
           controls
           playsInline
-          poster={video.cover ? imgUrl(video.cover) : undefined}
+          poster={video?.cover ? imgUrl(video.cover) : undefined}
+          data-testid="lesson-video-el"
           onPlay={() => usePlayerStore.getState().pause()}
           onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+          onError={() => void failureRef.current()}
+          onLoadedData={() => setVideoError(null)}
+          onCanPlay={() => setVideoError(null)}
         />
+        {videoError || refreshingVideo ? (
+          <div className="dd-video-error" data-testid="video-error" role="alert">
+            <span>{refreshingVideo ? "正在刷新视频源…" : videoError}</span>
+            {!refreshingVideo ? (
+              <button
+                type="button"
+                className="sip-btn sip-btn--secondary sip-btn--sm"
+                data-testid="video-retry-btn"
+                onClick={() => void handleManualRetry()}
+              >
+                <RotateCw size={13} /> 刷新视频源
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {activeCue ? (
           <div className="dd-vtt-overlay">
             <span className="dd-vtt-pill">{activeCue.text}</span>

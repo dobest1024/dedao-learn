@@ -24,6 +24,7 @@ import (
 	"dedao-learn/internal/ai"
 	"dedao-learn/internal/cache"
 	"dedao-learn/internal/db"
+	"dedao-learn/internal/dedao"
 	"dedao-learn/internal/mcp"
 	"dedao-learn/internal/sysutil"
 )
@@ -1810,7 +1811,13 @@ func (s *Server) handleLesson(w http.ResponseWriter, r *http.Request) {
 					(meta.Audio == nil || meta.Audio.URL == "") &&
 					(kind == "odob" || row.AudioAliasID != "")
 
-				if needOdobManuscriptUpgrade || needAnonAudioUpgrade {
+				// 3) 历史缓存中毒：保存了得到 DRM 密文直链（/ddmedia/drm/），浏览器与 ffmpeg 均无法播放，需重新解析为 Web 网关 HLS
+				hasPoisonedDrmMedia := s.backend != nil && ((meta.Video != nil && dedao.IsDRMMediaURL(meta.Video.URL)) ||
+					(meta.Audio != nil && dedao.IsDRMMediaURL(meta.Audio.URL)))
+				// 4) 视频课缓存缺失视频源（此前解析失败），已登录态补拉
+				needMissingVideoUpgrade := loggedIn && row.HasVideo && (meta.Video == nil || strings.TrimSpace(meta.Video.URL) == "")
+
+				if needOdobManuscriptUpgrade || needAnonAudioUpgrade || hasPoisonedDrmMedia || needMissingVideoUpgrade {
 					uid := s.activeUID()
 					if s.shouldTryLessonUpgrade(uid, kind, row.Enid) {
 						s.coursePrefetch.beginForeground()
@@ -1818,7 +1825,14 @@ func (s *Server) handleLesson(w http.ResponseWriter, r *http.Request) {
 						s.coursePrefetch.endForeground()
 						if upErr == nil {
 							ar, blocks, meta, loaded = upAr, upBlocks, upMeta, true
+							stillPoisoned := (meta.Video != nil && dedao.IsDRMMediaURL(meta.Video.URL)) ||
+								(meta.Audio != nil && dedao.IsDRMMediaURL(meta.Audio.URL))
+							stillMissingVideo := needMissingVideoUpgrade && (meta.Video == nil || strings.TrimSpace(meta.Video.URL) == "")
+							if stillPoisoned || stillMissingVideo {
+								s.markLessonUpgradeTried(uid, kind, nz(ar.Enid, row.Enid))
+							}
 						} else {
+							s.markLessonUpgradeTried(uid, kind, row.Enid)
 							ar = row
 							blocks = rewriteBlocksImages(blocks)
 							loaded = true
@@ -1888,7 +1902,7 @@ func (s *Server) handleLesson(w http.ResponseWriter, r *http.Request) {
 			Duration: dur,
 			Title:    title,
 		}
-	} else if meta.Audio != nil && meta.Audio.URL != "" {
+	} else if meta.Audio != nil && meta.Audio.URL != "" && !dedao.IsDRMMediaURL(meta.Audio.URL) {
 		audioDTO = &lessonAudioDTO{
 			Src:      "/api/media?u=" + url.QueryEscape(meta.Audio.URL),
 			Duration: nzInt(meta.Audio.Duration, ar.Duration),
@@ -1897,7 +1911,7 @@ func (s *Server) handleLesson(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var videoDTO *lessonVideoDTO
-	if meta.Video != nil && meta.Video.URL != "" {
+	if meta.Video != nil && meta.Video.URL != "" && !dedao.IsDRMMediaURL(meta.Video.URL) {
 		capURL := ""
 		if meta.Video.Caption != "" {
 			capURL = "/api/media?u=" + url.QueryEscape(meta.Video.Caption)

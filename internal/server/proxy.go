@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"dedao-learn/internal/cache"
+	"dedao-learn/internal/dedao"
 )
 
 const (
@@ -196,7 +197,7 @@ func (s *Server) handleMediaProxy(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) resolveLessonAudioURL(kind, enid string) (mediaURL, title, canonicalEnid string, err error) {
 	canonicalEnid = enid
-	var aliasID string
+	var aliasID, videoFallbackURL string
 	if ar, dbErr := s.lookupArticle(kind, enid); dbErr == nil {
 		if ar.Enid != "" {
 			canonicalEnid = ar.Enid
@@ -205,10 +206,19 @@ func (s *Server) resolveLessonAudioURL(kind, enid string) (mediaURL, title, cano
 		aliasID = ar.AudioAliasID
 		if ar.DetailJSON != "" {
 			var meta cachedLessonDetail
-			if json.Unmarshal([]byte(ar.DetailJSON), &meta) == nil && meta.Audio != nil && meta.Audio.URL != "" {
-				return meta.Audio.URL, title, canonicalEnid, nil
+			if json.Unmarshal([]byte(ar.DetailJSON), &meta) == nil {
+				if meta.Audio != nil && meta.Audio.URL != "" && !dedao.IsDRMMediaURL(meta.Audio.URL) {
+					return meta.Audio.URL, title, canonicalEnid, nil
+				}
+				// 纯视频课：无独立音频流时以非加密 HLS 视频源兜底（ffmpeg 可从中抽取离线 MP3）
+				if meta.Video != nil && meta.Video.URL != "" && !dedao.IsDRMMediaURL(meta.Video.URL) {
+					videoFallbackURL = meta.Video.URL
+				}
 			}
 		}
+	}
+	if videoFallbackURL != "" && aliasID == "" {
+		return videoFallbackURL, title, canonicalEnid, nil
 	}
 	if kind == "odob" && aliasID == "" {
 		if p, pErr := s.db.GetProduct(enid); pErr == nil && p.Kind != "odobGroup" && p.AliasID != "" {
@@ -220,8 +230,14 @@ func (s *Server) resolveLessonAudioURL(kind, enid string) (mediaURL, title, cano
 		return "", title, canonicalEnid, &UpstreamError{Kind: "not_found", Code: 404, Msg: "未找到音频地址"}
 	}
 	u, err := s.backend.LessonAudioURL(kind, canonicalEnid, aliasID)
+	if (err != nil || u == "" || dedao.IsDRMMediaURL(u)) && videoFallbackURL != "" {
+		u, err = videoFallbackURL, nil
+	}
 	if err != nil {
 		return "", title, canonicalEnid, err
+	}
+	if dedao.IsDRMMediaURL(u) {
+		u = ""
 	}
 	if title == "" {
 		if ar, dbErr := s.lookupArticle(kind, enid); dbErr == nil {

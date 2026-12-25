@@ -518,8 +518,12 @@ func (c *Client) resolveLessonAudio(aType int, enid string, info *ArticleInfo, b
 		aliasID = enid
 	}
 
+	if IsDRMMediaURL(candidate.MP3PlayURL) {
+		candidate.MP3PlayURL = ""
+	}
+
 	if candidate.MP3PlayURL == "" && aliasID != "" {
-		if list, err := c.AudioByAlias(aliasID); err == nil && len(list) > 0 && list[0].MP3PlayURL != "" {
+		if list, err := c.AudioByAlias(aliasID); err == nil && len(list) > 0 && list[0].MP3PlayURL != "" && !IsDRMMediaURL(list[0].MP3PlayURL) {
 			fetched := list[0]
 			if fetched.Duration == 0 {
 				fetched.Duration = candidate.Duration
@@ -529,7 +533,7 @@ func (c *Client) resolveLessonAudio(aType int, enid string, info *ArticleInfo, b
 			}
 			candidate = fetched
 		} else if aType == 2 {
-			if odobAud, err := c.odobAudioByAlias(aliasID); err == nil && odobAud != nil && odobAud.MP3PlayURL != "" {
+			if odobAud, err := c.odobAudioByAlias(aliasID); err == nil && odobAud != nil && odobAud.MP3PlayURL != "" && !IsDRMMediaURL(odobAud.MP3PlayURL) {
 				if odobAud.Duration == 0 {
 					odobAud.Duration = candidate.Duration
 				}
@@ -537,6 +541,21 @@ func (c *Client) resolveLessonAudio(aType int, enid string, info *ArticleInfo, b
 					odobAud.Title = firstNonEmpty(candidate.Title, info.ArticleTitle, info.ArticleInfo.Title)
 				}
 				candidate = *odobAud
+			}
+		}
+	}
+
+	if candidate.MP3PlayURL == "" && info != nil {
+		for _, m := range info.ArticleInfo.MediaBaseInfo {
+			if m.MediaType != 1 || m.SourceID == "" || m.SecurityToken == "" {
+				continue
+			}
+			if webURL, webDur, err := c.resolveWebMediaGate(m.SourceID, m.SecurityToken, 1); err == nil && webURL != "" {
+				candidate.MP3PlayURL = webURL
+				if candidate.Duration == 0 {
+					candidate.Duration = webDur
+				}
+				break
 			}
 		}
 	}
@@ -567,31 +586,140 @@ func (c *Client) odobAudioByAlias(aliasID string) (*Audio, error) {
 	return &aud, nil
 }
 
+// IsDRMMediaURL 判断是否为得到自定义 DRM 密文直链（/ddmedia/drm/），此类地址无法被 <video>/<audio>/ffmpeg 直接播放。
+func IsDRMMediaURL(u string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(u)), "/ddmedia/drm/")
+}
+
+type rawMediaWeb struct {
+	Tracks []struct {
+		TrackType    int    `json:"track_type"`
+		TrackTypeTag string `json:"track_type_tag"`
+		Duration     int    `json:"duration"`
+		Formats      []struct {
+			Type       string `json:"type"`
+			Format     string `json:"format"`
+			Resolution int    `json:"resolution"`
+			Tag        string `json:"tag"`
+			URL        string `json:"url"`
+			Size       int64  `json:"size"`
+		} `json:"formats"`
+	} `json:"tracks"`
+}
+
+// resolveWebMediaGate 走得到 Web 端 /media_gate/gate/api/v1/web，取非加密 HLS/MP4/MP3 播放地址。
+// wantTrackType：2=视频，1=音频。
+func (c *Client) resolveWebMediaGate(mediaID, securityToken string, wantTrackType int) (string, int, error) {
+	var web rawMediaWeb
+	if err := c.postJSON("/media_gate/gate/api/v1/web", map[string]any{
+		"media_id_str":   mediaID,
+		"security_token": securityToken,
+	}, &web); err != nil {
+		return "", 0, err
+	}
+	wantTag := "audio"
+	if wantTrackType == 2 {
+		wantTag = "video"
+	}
+	var bestURL string
+	var bestRank, bestDur int
+	for _, t := range web.Tracks {
+		trackMatch := t.TrackType == wantTrackType || (t.TrackType == 0 && strings.EqualFold(t.TrackTypeTag, wantTag))
+		for _, f := range t.Formats {
+			if !trackMatch && !(t.TrackType == 0 && strings.EqualFold(f.Type, wantTag)) {
+				continue
+			}
+			u := strings.TrimSpace(f.URL)
+			lf := strings.ToLower(f.Format)
+			if u == "" || IsDRMMediaURL(u) || strings.Contains(lf, "drm") || strings.Contains(lf, "dash") {
+				continue
+			}
+			rank := webFormatRank(f.Resolution, f.Tag)*10 + webContainerRank(lf, u)
+			if bestURL == "" || rank > bestRank {
+				bestURL, bestRank, bestDur = u, rank, t.Duration
+			}
+		}
+	}
+	return bestURL, bestDur, nil
+}
+
+func webFormatRank(resolution int, tag string) int {
+	tag = strings.TrimSpace(tag)
+	switch {
+	case resolution == 720 || tag == "高清":
+		return 4
+	case resolution == 1080 || tag == "超清" || tag == "蓝光":
+		return 3
+	case resolution == 480 || tag == "标清":
+		return 2
+	default:
+		return 1
+	}
+}
+
+func webContainerRank(format, u string) int {
+	lu := strings.ToLower(u)
+	if i := strings.IndexByte(lu, '?'); i >= 0 {
+		lu = lu[:i]
+	}
+	for _, ext := range []string{"m3u8", "mp4", "mp3"} {
+		if strings.Contains(format, ext) || strings.HasSuffix(lu, "."+ext) {
+			return 1
+		}
+	}
+	return 0
+}
+
+func nzDur(v, fallback int) int {
+	if v > 0 {
+		return v
+	}
+	return fallback
+}
+
 func (c *Client) resolveLessonVideo(info *ArticleInfo) *VideoSource {
 	intro := info.ArticleInfo
 	coverFallback := firstNonEmpty(info.ClassInfo.VideoCover, intro.Logo, info.ClassInfo.IndexImg)
+	var captionFallback string
+	var durationFallback int
 
 	if len(intro.Video) > 0 {
 		v := intro.Video[0]
 		playURL := firstNonEmpty(v.Bitrate720, v.Bitrate1080, v.Bitrate480)
-		caption := firstNonEmpty(v.VttCaption, v.Caption)
-		cover := firstNonEmpty(v.CoverImg, coverFallback)
-		if playURL != "" {
+		captionFallback = firstNonEmpty(v.VttCaption, v.Caption)
+		coverFallback = firstNonEmpty(v.CoverImg, coverFallback)
+		durationFallback = v.Duration
+		if playURL != "" && !v.IsDrm && !IsDRMMediaURL(playURL) {
 			return &VideoSource{
 				URL:      playURL,
-				Caption:  caption,
-				Cover:    cover,
-				Duration: v.Duration,
+				Caption:  captionFallback,
+				Cover:    coverFallback,
+				Duration: durationFallback,
 			}
 		}
 	}
 
-	// 失败或无直链时尽力走火山引擎 VOD GetPlayInfo
+	// DRM 或无直链：优先 Web 端媒体网关（非加密 HLS），失败再尽力走火山引擎 VOD GetPlayInfo
 	for _, m := range intro.MediaBaseInfo {
-		if m.MediaType == 2 && m.SourceID != "" && m.SecurityToken != "" {
-			if vs, err := c.resolveVolcVideo(m.SourceID, m.SecurityToken, coverFallback); err == nil && vs != nil && vs.URL != "" {
-				return vs
+		if m.MediaType != 2 || m.SourceID == "" || m.SecurityToken == "" {
+			continue
+		}
+		if webURL, webDur, err := c.resolveWebMediaGate(m.SourceID, m.SecurityToken, 2); err == nil && webURL != "" {
+			return &VideoSource{
+				URL:      webURL,
+				Caption:  captionFallback,
+				Cover:    coverFallback,
+				Duration: nzDur(webDur, durationFallback),
 			}
+		}
+		if vs, err := c.resolveVolcVideo(m.SourceID, m.SecurityToken, coverFallback); err == nil && vs != nil && vs.URL != "" {
+			if vs.Caption == "" {
+				vs.Caption = captionFallback
+			}
+			if vs.Duration <= 0 {
+				vs.Duration = durationFallback
+			}
+			return vs
 		}
 	}
 	return nil
@@ -601,6 +729,7 @@ type rawMediaVolc struct {
 	Tracks []struct {
 		Duration int `json:"duration"`
 		Formats  []struct {
+			Format            string `json:"format"`
 			VolcPlayAuthToken string `json:"volc_play_auth_token"`
 		} `json:"formats"`
 	} `json:"tracks"`
@@ -617,9 +746,12 @@ type rawVodPlayInfoResp struct {
 		AdaptiveInfo struct {
 			MainPlayURL   string `json:"MainPlayUrl"`
 			BackupPlayURL string `json:"BackupPlayUrl"`
+			AdaptiveType  string `json:"AdaptiveType"`
 		} `json:"AdaptiveInfo"`
 		PlayInfoList []struct {
 			Definition    string  `json:"Definition"`
+			Format        string  `json:"Format"`
+			FileType      string  `json:"FileType"`
 			MainPlayURL   string  `json:"MainPlayUrl"`
 			BackupPlayURL string  `json:"BackupPlayUrl"`
 			Duration      float64 `json:"Duration"`
@@ -644,6 +776,9 @@ func (c *Client) resolveVolcVideo(mediaID, securityToken, coverFallback string) 
 			trackDuration = t.Duration
 		}
 		for _, f := range t.Formats {
+			if lf := strings.ToLower(f.Format); strings.Contains(lf, "drm") && strings.TrimSpace(f.VolcPlayAuthToken) == "" {
+				continue
+			}
 			if strings.TrimSpace(f.VolcPlayAuthToken) != "" {
 				authToken = strings.TrimSpace(f.VolcPlayAuthToken)
 				break
@@ -679,7 +814,7 @@ func (c *Client) resolveVolcVideo(mediaID, securityToken, coverFallback string) 
 	var bestRank int
 	for _, pi := range vod.Result.PlayInfoList {
 		u := firstNonEmpty(pi.MainPlayURL, pi.BackupPlayURL)
-		if u == "" {
+		if u == "" || isEncryptedVolcEntry(pi.FileType, pi.Format, u) {
 			continue
 		}
 		rank := volcDefinitionRank(pi.Definition)
@@ -689,7 +824,16 @@ func (c *Client) resolveVolcVideo(mediaID, securityToken, coverFallback string) 
 		}
 	}
 	if bestURL == "" {
-		bestURL = firstNonEmpty(vod.Result.AdaptiveInfo.MainPlayURL, vod.Result.AdaptiveInfo.BackupPlayURL)
+		ai := vod.Result.AdaptiveInfo
+		if u := firstNonEmpty(ai.MainPlayURL, ai.BackupPlayURL); u != "" && !isEncryptedVolcEntry("", ai.AdaptiveType, u) {
+			lu := strings.ToLower(u)
+			if i := strings.IndexByte(lu, '?'); i >= 0 {
+				lu = lu[:i]
+			}
+			if !strings.HasSuffix(lu, ".mpd") {
+				bestURL = u
+			}
+		}
 	}
 	if bestURL == "" {
 		return nil, nil
@@ -704,6 +848,13 @@ func (c *Client) resolveVolcVideo(mediaID, securityToken, coverFallback string) 
 		Cover:    firstNonEmpty(vod.Result.PosterURL, coverFallback),
 		Duration: dur,
 	}, nil
+}
+
+// isEncryptedVolcEntry 识别火山 VOD 加密/不可直接播放条目（evideo/eaudio、DASH、DRM）。
+func isEncryptedVolcEntry(fileType, format, u string) bool {
+	lf := strings.ToLower(format)
+	return strings.EqualFold(fileType, "evideo") || strings.EqualFold(fileType, "eaudio") ||
+		strings.Contains(lf, "dash") || strings.Contains(lf, "drm") || IsDRMMediaURL(u)
 }
 
 func extractVolcPlayInfoQuery(authToken string) string {
