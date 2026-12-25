@@ -391,6 +391,9 @@ func (s *Server) buildMux() http.Handler {
 	s.registerActivityRoutes(mux)
 	s.registerDiagnosticsRoutes(mux)
 	s.registerSyncRoutes(mux)
+	s.registerAIChannelRoutes(mux)
+	s.registerPDFExportRoutes(mux)
+	mux.HandleFunc("POST /api/ai/merge-notes", s.handleMergeNotes)
 
 	// 海报与文件定位
 	mux.HandleFunc("POST /api/posters", s.handleSavePoster)

@@ -2,11 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowUpRight,
   Download,
+  ExternalLink,
+  FileText,
   Film,
   Image as ImageIcon,
   Layers,
   ListChecks,
   RefreshCw,
+  Settings as SettingsIcon,
   Trash2,
 } from "lucide-react";
 import { apiUrl, imgUrl } from "../../api/client";
@@ -19,11 +22,12 @@ import {
   type ActivityTask,
 } from "../../api/sipApi";
 import { useAppStore } from "../../stores/app";
+import { classifyAiError } from "../../utils/aiErrorAction";
 import { Button, Dialog } from "../common";
 import "./activity.css";
 
 export type ActivityCenterTab = "artifacts" | "tasks";
-export type ArtifactFilterKind = "all" | "video" | "image";
+export type ArtifactFilterKind = "all" | "video" | "image" | "pdf_export";
 
 export interface ActivityJumpTarget {
   targetKey?: string;
@@ -99,7 +103,14 @@ function triggerAssetDownload(artifact: ActivityArtifact) {
   if (!href) return;
   const a = document.createElement("a");
   a.href = href;
-  const ext = artifact.kind === "video" ? "mp4" : artifact.url.startsWith("data:image/svg") ? "svg" : "png";
+  const ext =
+    artifact.kind === "pdf_export"
+      ? "pdf"
+      : artifact.kind === "video"
+        ? "mp4"
+        : artifact.url.startsWith("data:image/svg")
+          ? "svg"
+          : "png";
   const safeName = (artifact.title || artifact.id)
     .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "-")
     .slice(0, 48);
@@ -108,6 +119,24 @@ function triggerAssetDownload(artifact: ActivityArtifact) {
   document.body.appendChild(a);
   a.click();
   a.remove();
+}
+
+function taskDefaultSection(kind: string): "ai" | "image" | "video" | "embedding" {
+  if (kind.includes("image")) return "image";
+  if (kind.includes("video")) return "video";
+  if (kind.includes("embed")) return "embedding";
+  return "ai";
+}
+
+function artifactKindLabel(kind: string): string {
+  if (kind === "video") return "讲解视频";
+  if (kind === "pdf_export") return "A4 学习资料 PDF";
+  return "视觉图解";
+}
+
+function taskKindLabel(kind: string): string {
+  if (kind === "pdf_export") return "A4 学习资料 PDF";
+  return kind;
 }
 
 /**
@@ -126,6 +155,7 @@ export function ActivityCenterDialog({
   pollMs = 3000,
 }: ActivityCenterDialogProps) {
   const toast = useAppStore((s) => s.toast);
+  const navigate = useAppStore((s) => s.navigate);
 
   const fns = useRef({ loadActivity, deleteTask, clearTasks });
   fns.current = { loadActivity, deleteTask, clearTasks };
@@ -177,11 +207,13 @@ export function ActivityCenterDialog({
   const artifactCounts = useMemo(() => {
     let video = 0;
     let image = 0;
+    let pdf = 0;
     for (const a of data.artifacts) {
       if (a.kind === "video") video += 1;
+      else if (a.kind === "pdf_export") pdf += 1;
       else if (a.kind === "image") image += 1;
     }
-    return { all: data.artifacts.length, video, image };
+    return { all: data.artifacts.length, video, image, pdf };
   }, [data.artifacts]);
 
   const filteredArtifacts = useMemo(() => {
@@ -334,6 +366,16 @@ export function ActivityCenterDialog({
               >
                 视觉图解 ({artifactCounts.image})
               </button>
+              {artifactCounts.pdf > 0 && (
+                <button
+                  type="button"
+                  className={`dd-act-filter-pill ${filterKind === "pdf_export" ? "is-active" : ""}`}
+                  onClick={() => setFilterKind("pdf_export")}
+                  data-testid="activity-filter-pdf"
+                >
+                  A4 PDF ({artifactCounts.pdf})
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -369,8 +411,14 @@ export function ActivityCenterDialog({
                         <img src={previewSrc} alt={art.title} loading="lazy" />
                       ) : (
                         <div className="dd-act-thumb-placeholder">
-                          {art.kind === "video" ? <Film size={22} /> : <ImageIcon size={22} />}
-                          <span>{art.kind === "video" ? "AI 讲解视频" : "视觉图解"}</span>
+                          {art.kind === "video" ? (
+                            <Film size={22} />
+                          ) : art.kind === "pdf_export" ? (
+                            <FileText size={22} />
+                          ) : (
+                            <ImageIcon size={22} />
+                          )}
+                          <span>{artifactKindLabel(art.kind)}</span>
                         </div>
                       )}
                       {dur && <span className="dd-act-thumb-badge">{dur}</span>}
@@ -381,7 +429,7 @@ export function ActivityCenterDialog({
                         {art.title}
                       </div>
                       <div className="dd-act-art-meta">
-                        <span>{art.kind === "video" ? "讲解视频" : "视觉图解"}</span>
+                        <span>{artifactKindLabel(art.kind)}</span>
                         {art.aspectRatio && <span>· {art.aspectRatio}</span>}
                         {sizeText && <span>· {sizeText}</span>}
                         {timeText && <span>· {timeText}</span>}
@@ -428,6 +476,17 @@ export function ActivityCenterDialog({
                   ? Math.max(0, Math.min(100, Math.round(task.progress)))
                   : undefined;
               const errMsg = task.errorMsg || task.error;
+              const isAiTask =
+                task.kind.includes("ai") ||
+                task.kind.includes("video") ||
+                task.kind.includes("image") ||
+                task.kind.includes("embed");
+              const errGuidance =
+                task.status === "error" && errMsg && isAiTask
+                  ? classifyAiError(errMsg, taskDefaultSection(task.kind))
+                  : null;
+              const assetHref = task.assetUrl ? apiUrl(task.assetUrl) : "";
+              const isPdfTask = task.kind === "pdf_export";
               const canJump = Boolean(onJumpTarget && hasJumpInfo(task));
               const canDelete = !task.live;
 
@@ -444,11 +503,38 @@ export function ActivityCenterDialog({
                         {st.label}
                       </span>
                       <span className="dd-act-task-title" title={task.title}>
-                        {task.title}
+                        {isPdfTask && !task.title.includes("PDF")
+                          ? `A4 学习资料 PDF · ${task.title}`
+                          : task.title}
                       </span>
                     </div>
 
                     <div className="dd-act-task-actions">
+                      {assetHref && isPdfTask && (
+                        <>
+                          <a
+                            href={assetHref}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="sip-btn sip-btn--ghost sip-btn--sm"
+                            style={{ textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 4 }}
+                            data-testid={`activity-task-open-${task.id}`}
+                          >
+                            <ExternalLink size={12} />
+                            打开
+                          </a>
+                          <a
+                            href={assetHref}
+                            download
+                            className="sip-btn sip-btn--secondary sip-btn--sm"
+                            style={{ textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 4 }}
+                            data-testid={`activity-task-download-${task.id}`}
+                          >
+                            <Download size={12} />
+                            下载
+                          </a>
+                        </>
+                      )}
                       {canJump && (
                         <Button
                           size="sm"
@@ -484,7 +570,8 @@ export function ActivityCenterDialog({
 
                   <div className="dd-act-task-meta">
                     <span>
-                      {task.summary || task.kind}
+                      {task.summary || taskKindLabel(task.kind)}
+                      {task.sizeBytes ? ` · ${formatBytes(task.sizeBytes)}` : ""}
                       {pct !== undefined && (task.status === "running" || task.status === "queued")
                         ? ` · ${pct}%`
                         : ""}
@@ -492,7 +579,34 @@ export function ActivityCenterDialog({
                     <span>{formatTimeLabel(task.updatedAt || task.createdAt)}</span>
                   </div>
 
-                  {errMsg && <div className="dd-act-task-error">{errMsg}</div>}
+                  {errMsg && (
+                    <div
+                      className="dd-act-task-error"
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        flexWrap: "wrap",
+                        gap: 8,
+                      }}
+                    >
+                      <span>{errMsg}</span>
+                      {errGuidance && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={<SettingsIcon size={12} />}
+                          onClick={() => {
+                            onClose();
+                            navigate({ view: "settings", tab: errGuidance.section });
+                          }}
+                          data-testid={`activity-task-cta-${task.id}`}
+                        >
+                          {errGuidance.ctaLabel}
+                        </Button>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}

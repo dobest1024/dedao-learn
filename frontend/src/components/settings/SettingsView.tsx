@@ -44,15 +44,82 @@ export function SettingsView() {
 
   const aiSectionRef = useRef<HTMLDivElement | null>(null);
   const integrationsSectionRef = useRef<HTMLDivElement | null>(null);
+  const pulseTimerRef = useRef<number | null>(null);
+  const pulsedElRef = useRef<HTMLElement | null>(null);
 
   // 离线下载任务
   const [downloads, setDownloads] = useState<DownloadTask[]>([]);
   const [loadingDownloads, setLoadingDownloads] = useState(true);
 
+  // 给嵌套在 SettingsAiPanel 内的 image / video / embedding 卡片同步补标 data-settings-section 属性
   useEffect(() => {
-    if (route.tab === "ai" && aiSectionRef.current) {
-      aiSectionRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
-    } else if (route.tab === "diagnostics") {
+    const syncSectionAttrs = () => {
+      const mapping: Array<[string, string]> = [
+        ["image", '[data-testid="settings-image-gen-card"]'],
+        ["video", '[data-testid="settings-video-gen-card"]'],
+        ["embedding", '[data-testid="settings-embedding-card"]'],
+      ];
+      for (const [sec, selector] of mapping) {
+        const el = document.querySelector(selector);
+        if (el && el.getAttribute("data-settings-section") !== sec) {
+          el.setAttribute("data-settings-section", sec);
+        }
+      }
+    };
+    syncSectionAttrs();
+    const t = window.setTimeout(syncSectionAttrs, 120);
+    return () => window.clearTimeout(t);
+  }, [route.tab]);
+
+  useEffect(() => {
+    const tab = route.tab;
+    const isAiSection = tab === "ai" || tab === "image" || tab === "video" || tab === "embedding";
+    if (isAiSection) {
+      const fallbackMap: Record<string, string> = {
+        image: '[data-testid="settings-image-gen-card"]',
+        video: '[data-testid="settings-video-gen-card"]',
+        embedding: '[data-testid="settings-embedding-card"]',
+      };
+      const focusSection = (): boolean => {
+        const el =
+          (document.querySelector(`[data-settings-section="${tab}"]`) as HTMLElement | null) ||
+          (fallbackMap[tab] ? (document.querySelector(fallbackMap[tab]) as HTMLElement | null) : null) ||
+          (tab === "ai" ? aiSectionRef.current : null);
+        if (!el) return false;
+        if (!el.getAttribute("data-settings-section")) {
+          el.setAttribute("data-settings-section", tab);
+        }
+        if (typeof el.scrollIntoView === "function") {
+          el.scrollIntoView({ behavior: "smooth", block: tab === "ai" ? "start" : "center" });
+        }
+        if (pulsedElRef.current && pulsedElRef.current !== el) {
+          pulsedElRef.current.classList.remove("dd-settings-section-pulse");
+        }
+        el.classList.remove("dd-settings-section-pulse");
+        void el.offsetWidth;
+        el.classList.add("dd-settings-section-pulse");
+        pulsedElRef.current = el;
+        if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
+        pulseTimerRef.current = window.setTimeout(() => {
+          el.classList.remove("dd-settings-section-pulse");
+          if (pulsedElRef.current === el) pulsedElRef.current = null;
+          pulseTimerRef.current = null;
+        }, 1800);
+        return true;
+      };
+      if (!focusSection()) {
+        const retry = window.setTimeout(() => {
+          focusSection();
+        }, 160);
+        return () => window.clearTimeout(retry);
+      }
+      return () => {
+        if (pulseTimerRef.current !== null) {
+          window.clearTimeout(pulseTimerRef.current);
+          pulseTimerRef.current = null;
+        }
+      };
+    } else if (tab === "diagnostics") {
       const diagEl = document.querySelector('[data-testid="settings-diagnostics-card"]');
       if (diagEl && typeof diagEl.scrollIntoView === "function") {
         diagEl.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -110,6 +177,25 @@ export function SettingsView() {
 
   return (
     <div style={{ flex: 1, minWidth: 0, height: "100%", display: "flex", flexDirection: "column", background: "var(--paper)" }}>
+      <style>{`
+        @keyframes dd-settings-accent-pulse {
+          0% {
+            box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-dot) 48%, transparent);
+            border-color: var(--accent-dot);
+          }
+          50% {
+            box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent-dot) 20%, transparent);
+            border-color: var(--accent-dot);
+          }
+          100% {
+            box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-dot) 0%, transparent);
+          }
+        }
+        .dd-settings-section-pulse {
+          border-radius: 12px;
+          animation: dd-settings-accent-pulse 1.8s ease-out 1;
+        }
+      `}</style>
       <header className="sip-topbar wails-drag">
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <SettingsIcon size={15} style={{ color: "var(--accent)" }} />
@@ -429,7 +515,7 @@ export function SettingsView() {
           </SettingsCard>
 
           {/* 3. AI 模型与路由（Sip 风格：本机 CLI Agent + 云端/本地大模型 + 按场景分配） */}
-          <div ref={aiSectionRef}>
+          <div ref={aiSectionRef} data-settings-section="ai">
             <SettingsCard
               icon={<Sparkles size={15} />}
               title="AI 模型与路由"

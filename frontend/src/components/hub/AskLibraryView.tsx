@@ -4,14 +4,18 @@ import {
   BookmarkPlus,
   BookOpen,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Filter,
   History,
   Library,
   MessageSquare,
+  Play,
   Plus,
   Search,
   Send,
+  Settings as SettingsIcon,
   Sparkles,
   Square,
   Trash2,
@@ -19,6 +23,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  fmtDuration,
   type AiThread,
   type BrainAskHandlers,
   type BrainAskReq,
@@ -26,7 +31,10 @@ import {
   type Product,
 } from "../../api/client";
 import { useAppStore } from "../../stores/app";
+import { trackFromDetail, usePlayerStore } from "../../stores/player";
+import { classifyAiError } from "../../utils/aiErrorAction";
 import { Button, EmptyState, Spinner } from "../common";
+import { VoiceDictateButton } from "../common/VoiceDictateButton";
 import { MarkdownBody } from "../companion/markdown";
 import "./brainHub.css";
 
@@ -42,6 +50,7 @@ export interface AskLibraryCitation {
   lessonTitle: string;
   author?: string;
   blockIndex?: number;
+  audioTime?: number;
   snippet: string;
   score?: number;
 }
@@ -162,6 +171,8 @@ export function AskLibraryView({
   const [citations, setCitations] = useState<AskLibraryCitation[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [savingNote, setSavingNote] = useState(false);
   const [savedNote, setSavedNote] = useState(false);
 
@@ -277,6 +288,8 @@ export function AskLibraryView({
     setActiveThreadId(null);
     setTurns([]);
     setCitations([]);
+    setSuggestions([]);
+    setExpandedCitations({});
     setErrorMsg(null);
     setSavedNote(false);
     setStreaming(false);
@@ -362,6 +375,39 @@ export function AskLibraryView({
     [navigate, onOpenCitation],
   );
 
+  const handlePlayCitationAudio = useCallback(
+    async (e: React.MouseEvent, cite: AskLibraryCitation) => {
+      e.stopPropagation();
+      const startAt = typeof cite.audioTime === "number" ? cite.audioTime : -1;
+      if (startAt < 0 || !cite.lessonEnid || isEbookCitation(cite)) return;
+      const lessonKind = cite.lessonKind === "odob" ? "odob" : "course";
+      handleOpenCitation(cite);
+      const player = usePlayerStore.getState();
+      if (
+        player.lesson &&
+        player.lesson.enid === cite.lessonEnid &&
+        player.lesson.kind === lessonKind
+      ) {
+        player.seek(startAt);
+        player.play();
+        return;
+      }
+      try {
+        const d = await api.lesson(lessonKind, cite.lessonEnid);
+        const tr = trackFromDetail(d);
+        if (tr) player.loadLesson(tr, { autoPlay: true, startAt });
+      } catch {
+        // 跳转到单讲后用户仍可手动播放
+      }
+    },
+    [handleOpenCitation],
+  );
+
+  const errorGuidance = useMemo(
+    () => classifyAiError(errorMsg, "ai"),
+    [errorMsg],
+  );
+
   const runAsk = useCallback(
     async (rawQ: string) => {
       const q = rawQ.trim();
@@ -379,6 +425,7 @@ export function AskLibraryView({
 
       setQuestion("");
       setErrorMsg(null);
+      setSuggestions([]);
       setSavedNote(false);
       setStreaming(true);
       setTurns((prev) => [
@@ -417,6 +464,10 @@ export function AskLibraryView({
           if (ctrl.signal.aborted || !tid) return;
           activeThreadIdRef.current = tid;
           setActiveThreadId(tid);
+        },
+        onSuggestions: (list) => {
+          if (ctrl.signal.aborted || !Array.isArray(list)) return;
+          setSuggestions(list.filter((s) => typeof s === "string" && s.trim()).slice(0, 2));
         },
         onDone: () => {
           if (ctrl.signal.aborted) return;
@@ -793,18 +844,59 @@ export function AskLibraryView({
                 </div>
               )}
 
+              {suggestions.length > 0 && !streaming && (
+                <div
+                  className="dd-ask-chips"
+                  data-testid="ask-suggestions"
+                  style={{ marginBottom: 2 }}
+                >
+                  <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                    追问建议（Tab 填入）：
+                  </span>
+                  {suggestions.slice(0, 2).map((sg, idx) => (
+                    <button
+                      key={`${idx}-${sg}`}
+                      type="button"
+                      className="dd-ask-chip"
+                      data-testid={`ask-suggestion-${idx}`}
+                      onClick={() => setQuestion(sg)}
+                    >
+                      {sg}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               <div className="dd-ask-input-row">
                 <input
                   type="text"
                   className="dd-ask-input"
                   value={question}
                   onChange={(e) => setQuestion(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === "Tab" &&
+                      !e.shiftKey &&
+                      !question.trim() &&
+                      suggestions.length > 0
+                    ) {
+                      e.preventDefault();
+                      setQuestion(suggestions[0]);
+                    }
+                  }}
                   placeholder={
                     turns.length > 0
                       ? "继续追问，结合上文深入对比或追问细节…"
                       : "输入你想跨课程对比的问题，例如：各位老师怎么看人口老龄化与资产配置？"
                   }
                   data-testid="ask-library-input"
+                />
+                <VoiceDictateButton
+                  onTranscript={(t) =>
+                    setQuestion((prev) => (prev.trim() ? `${prev.trimEnd()} ${t}` : t))
+                  }
+                  disabled={streaming}
+                  size="sm"
                 />
                 {streaming ? (
                   <Button
@@ -908,8 +1000,30 @@ export function AskLibraryView({
                   </div>
 
                   {errorMsg && (
-                    <div style={{ fontSize: 13, color: "var(--accent)", lineHeight: 1.6 }}>
-                      {errorMsg}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        flexWrap: "wrap",
+                        gap: 8,
+                        fontSize: 13,
+                        color: "var(--accent)",
+                        lineHeight: 1.6,
+                      }}
+                    >
+                      <span>{errorMsg}</span>
+                      {errorGuidance && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={<SettingsIcon size={12} />}
+                          onClick={() => navigate({ view: "settings", tab: errorGuidance.section })}
+                          data-testid="ask-error-cta"
+                        >
+                          {errorGuidance.ctaLabel}
+                        </Button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -949,41 +1063,133 @@ export function AskLibraryView({
                   ) : (
                     citations.map((cite, idx) => {
                       const ebook = isEbookCitation(cite);
+                      const citeKey = cite.id || `${cite.productEnid}-${cite.lessonEnid || idx}-${idx}`;
+                      const expanded = Boolean(expandedCitations[citeKey]);
+                      const hasAudio =
+                        !ebook &&
+                        typeof cite.audioTime === "number" &&
+                        cite.audioTime >= 0;
                       return (
-                        <button
-                          key={cite.id || `${cite.productEnid}-${cite.lessonEnid || idx}-${idx}`}
-                          type="button"
+                        <div
+                          key={citeKey}
                           className="dd-ask-cite-card"
-                          onClick={() => handleOpenCitation(cite)}
                           data-testid={`ask-citation-${idx}`}
+                          role="button"
+                          tabIndex={0}
+                          style={{ cursor: "pointer" }}
+                          onClick={() => handleOpenCitation(cite)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              handleOpenCitation(cite);
+                            }
+                          }}
                         >
-                          <div className="dd-ask-cite-meta">
-                            <span
+                          <div
+                            style={{
+                              width: "100%",
+                              textAlign: "left",
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 5,
+                            }}
+                          >
+                            <div className="dd-ask-cite-meta">
+                              <span
+                                style={{
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 4,
+                                }}
+                              >
+                                {typeof cite.index === "number" ? `[${cite.index}] ` : `[${idx + 1}] `}
+                                {cite.productTitle}
+                                {cite.author ? ` · ${cite.author}` : ""}
+                                {ebook ? " · 电子书" : cite.lessonKind === "odob" ? " · 听书" : ""}
+                              </span>
+                              <ArrowUpRight size={12} style={{ color: "var(--accent)", flexShrink: 0 }} />
+                            </div>
+                            <div
                               style={{
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
+                                fontSize: 12.5,
+                                fontWeight: 600,
+                                color: "var(--ink)",
+                                lineHeight: 1.4,
                               }}
                             >
-                              {typeof cite.index === "number" ? `[${cite.index}] ` : `[${idx + 1}] `}
-                              {cite.productTitle}
-                              {cite.author ? ` · ${cite.author}` : ""}
-                              {ebook ? " · 电子书" : cite.lessonKind === "odob" ? " · 听书" : ""}
-                            </span>
-                            <ArrowUpRight size={13} style={{ flexShrink: 0, color: "var(--accent)" }} />
+                              {cite.lessonTitle}
+                            </div>
+                            {cite.snippet && (
+                              <div
+                                className={expanded ? undefined : "dd-ask-cite-snippet"}
+                                style={
+                                  expanded
+                                    ? {
+                                        fontSize: 12.5,
+                                        fontFamily: "var(--font-serif)",
+                                        color: "var(--ink)",
+                                        lineHeight: 1.7,
+                                        whiteSpace: "pre-wrap",
+                                        padding: "8px 10px",
+                                        borderRadius: 7,
+                                        background: "var(--list)",
+                                        border: "1px solid var(--border)",
+                                      }
+                                    : undefined
+                                }
+                              >
+                                {cite.snippet}
+                              </div>
+                            )}
                           </div>
                           <div
                             style={{
-                              fontSize: 12.5,
-                              fontWeight: 600,
-                              color: "var(--ink)",
-                              lineHeight: 1.4,
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 6,
+                              paddingTop: 4,
+                              borderTop: "1px solid color-mix(in srgb, var(--border) 60%, transparent)",
                             }}
                           >
-                            {cite.lessonTitle}
+                            {hasAudio ? (
+                              <button
+                                type="button"
+                                className="dd-ask-btn-28"
+                                style={{ height: 24, fontSize: 11.5, color: "var(--accent)" }}
+                                onClick={(e) => void handlePlayCitationAudio(e, cite)}
+                                data-testid={`ask-citation-audio-${idx}`}
+                              >
+                                <Play size={11} />
+                                从 {fmtDuration(cite.audioTime!)} 播放
+                              </button>
+                            ) : (
+                              <span />
+                            )}
+                            {cite.snippet ? (
+                              <button
+                                type="button"
+                                className="dd-ask-btn-28"
+                                style={{ height: 24, fontSize: 11.5 }}
+                                aria-expanded={expanded}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExpandedCitations((prev) => ({
+                                    ...prev,
+                                    [citeKey]: !prev[citeKey],
+                                  }));
+                                }}
+                                data-testid={`ask-citation-expand-${idx}`}
+                              >
+                                {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                                <span>{expanded ? "收起引文" : "展开引文"}</span>
+                              </button>
+                            ) : null}
                           </div>
-                          {cite.snippet && <div className="dd-ask-cite-snippet">{cite.snippet}</div>}
-                        </button>
+                        </div>
                       );
                     })
                   )}

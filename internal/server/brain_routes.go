@@ -140,6 +140,44 @@ func (s *Server) handleBrainConnections(w http.ResponseWriter, r *http.Request) 
 	writeOK(w, map[string]any{"connections": conns})
 }
 
+func buildBrainFollowUpSuggestions(question string, citations []brain.AskCitation) []string {
+	clip := func(s string, maxRunes int) string {
+		r := []rune(strings.TrimSpace(s))
+		if len(r) <= maxRunes {
+			return string(r)
+		}
+		return string(r[:maxRunes])
+	}
+	seen := map[string]bool{}
+	var products []string
+	for _, c := range citations {
+		t := strings.TrimSpace(c.ProductTitle)
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		products = append(products, clip(t, 12))
+		if len(products) >= 2 {
+			break
+		}
+	}
+	var first, second string
+	if len(products) >= 2 {
+		first = fmt.Sprintf("《%s》和《%s》的观点有何分歧？", products[0], products[1])
+		second = "把以上共识整理成本周可执行的 3 步行动？"
+	} else if len(products) == 1 {
+		first = fmt.Sprintf("《%s》里还有哪些相关论据或案例？", products[0])
+		second = "这条认知在哪些边界条件下容易失效？"
+	} else if strings.Contains(question, "怎么") || strings.Contains(question, "如何") {
+		first = "如果只抓最关键的一步，应该先做什么？"
+		second = "这背后的底层原理有哪些经典书可以印证？"
+	} else {
+		first = "有哪些不同课程视角能与这个问题互补？"
+		second = "能不能提炼成一条可落地的行动清单？"
+	}
+	return []string{first, second}
+}
+
 func (s *Server) handleBrainAsk(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Question     string       `json:"question"`
@@ -184,7 +222,10 @@ func (s *Server) handleBrainAsk(w http.ResponseWriter, r *http.Request) {
 	// 可选持久化：传入 threadId 或 saveThread:true 时，流结束后校验账号未切换再写入 ai_threads
 	persist := strings.TrimSpace(req.ThreadID) != "" || req.SaveThread
 	finish := func(answer string) {
-		done := map[string]any{"done": true}
+		done := map[string]any{
+			"done":        true,
+			"suggestions": buildBrainFollowUpSuggestions(q, citations),
+		}
 		if persist && strings.TrimSpace(answer) != "" {
 			targetKey := "library"
 			if len(req.ProductEnids) > 0 {

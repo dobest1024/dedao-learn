@@ -229,9 +229,34 @@ export function LessonView(props: LessonViewProps) {
   const macTrafficInset = isMacWails(detectWailsHost());
   const account = useAppStore((s) => s.user?.uidHazy);
   const loadedKeyRef = useRef<string>("");
+  const undoStackRef = useRef<
+    Array<
+      | { kind: "create"; createdId: string }
+      | { kind: "delete"; snapshot: Highlight }
+      | { kind: "recolor"; id: string; prevColor: HighlightColor }
+    >
+  >([]);
+  const undoBusyRef = useRef(false);
   const prevReaderWidthRef = useRef<number>(
     settings.readerWidth > 0 ? settings.readerWidth : DEFAULT_SETTINGS.readerWidth,
   );
+
+  const pushUndo = useCallback(
+    (
+      entry:
+        | { kind: "create"; createdId: string }
+        | { kind: "delete"; snapshot: Highlight }
+        | { kind: "recolor"; id: string; prevColor: HighlightColor },
+    ) => {
+      const next = [...undoStackRef.current, entry];
+      undoStackRef.current = next.length > 20 ? next.slice(next.length - 20) : next;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    undoStackRef.current = [];
+  }, [kind, enid]);
 
   useEffect(() => {
     if (settings.readerWidth > 0) {
@@ -605,11 +630,15 @@ export function LessonView(props: LessonViewProps) {
       );
       try {
         if (dup) {
+          const prevColor = dup.color;
           const updated = await api.updateHighlight(dup.id, {
             color: opts.color,
             note: opts.note || dup.note,
             isQuote: opts.isQuote || dup.isQuote,
           });
+          if (prevColor !== opts.color) {
+            pushUndo({ kind: "recolor", id: dup.id, prevColor });
+          }
           if (useReaderBridge.getState().detail === detail) upsertBridgeHighlight(updated);
           bumpHighlights();
           toast(opts.note ? "已更新笔记" : opts.isQuote ? "已收录金句" : "已更新划线", "success");
@@ -632,6 +661,7 @@ export function LessonView(props: LessonViewProps) {
           color: opts.color,
           isQuote: opts.isQuote,
         });
+        pushUndo({ kind: "create", createdId: created.id });
         if (useReaderBridge.getState().detail === detail) upsertBridgeHighlight(created);
         bumpHighlights();
         toast(opts.note ? "已保存笔记" : opts.isQuote ? "已收录到金句库" : "已保存划线", "success");
@@ -641,7 +671,7 @@ export function LessonView(props: LessonViewProps) {
         return null;
       }
     },
-    [detail, highlights, upsertBridgeHighlight, bumpHighlights, toast],
+    [detail, highlights, upsertBridgeHighlight, bumpHighlights, pushUndo, toast],
   );
 
   const handleUpdateHighlight = useCallback(
@@ -649,8 +679,12 @@ export function LessonView(props: LessonViewProps) {
       id: string,
       patch: { color?: HighlightColor; note?: string; isQuote?: boolean },
     ): Promise<Highlight | null> => {
+      const prev = useReaderBridge.getState().highlights.find((h) => h.id === id);
       try {
         const updated = await api.updateHighlight(id, patch);
+        if (patch.color !== undefined && prev && prev.color !== patch.color) {
+          pushUndo({ kind: "recolor", id, prevColor: prev.color });
+        }
         if (useReaderBridge.getState().detail === detail) upsertBridgeHighlight(updated);
         bumpHighlights();
         if (patch.note !== undefined) toast("笔记已更新", "success");
@@ -660,13 +694,17 @@ export function LessonView(props: LessonViewProps) {
         return null;
       }
     },
-    [detail, upsertBridgeHighlight, bumpHighlights, toast],
+    [detail, upsertBridgeHighlight, bumpHighlights, pushUndo, toast],
   );
 
   const handleDeleteHighlight = useCallback(
     async (id: string) => {
+      const snapshot = useReaderBridge.getState().highlights.find((h) => h.id === id);
       try {
         await api.deleteHighlight(id);
+        if (snapshot) {
+          pushUndo({ kind: "delete", snapshot });
+        }
         removeBridgeHighlight(id);
         bumpHighlights();
         toast("已删除划线", "info");
@@ -674,8 +712,52 @@ export function LessonView(props: LessonViewProps) {
         toast((e as Error).message || "删除划线失败", "error");
       }
     },
-    [removeBridgeHighlight, bumpHighlights, toast],
+    [removeBridgeHighlight, bumpHighlights, pushUndo, toast],
   );
+
+  const undoLastHighlight = useCallback(async () => {
+    if (undoBusyRef.current || !detail) return;
+    const entry = undoStackRef.current.pop();
+    if (!entry) return;
+    undoBusyRef.current = true;
+    try {
+      if (entry.kind === "create") {
+        await api.deleteHighlight(entry.createdId);
+        removeBridgeHighlight(entry.createdId);
+      } else if (entry.kind === "delete") {
+        const s = entry.snapshot;
+        const restored = await api.createHighlight({
+          productEnid: s.productEnid,
+          productTitle: s.productTitle,
+          lessonEnid: s.lessonEnid,
+          lessonKind: s.lessonKind,
+          lessonTitle: s.lessonTitle,
+          author: s.author,
+          blockIndex: s.blockIndex,
+          startOffset: s.startOffset,
+          endOffset: s.endOffset,
+          anchor: s.anchor,
+          text: s.text,
+          note: s.note,
+          audioTime: s.audioTime,
+          color: s.color,
+          isQuote: s.isQuote,
+          tags: s.tags,
+        });
+        if (useReaderBridge.getState().detail === detail) upsertBridgeHighlight(restored);
+      } else if (entry.kind === "recolor") {
+        const updated = await api.updateHighlight(entry.id, { color: entry.prevColor });
+        if (useReaderBridge.getState().detail === detail) upsertBridgeHighlight(updated);
+      }
+      bumpHighlights();
+      toast("已撤销上次划线操作", "info");
+    } catch (e) {
+      undoStackRef.current.push(entry);
+      toast((e as Error).message || "撤销划线操作失败", "error");
+    } finally {
+      undoBusyRef.current = false;
+    }
+  }, [detail, removeBridgeHighlight, upsertBridgeHighlight, bumpHighlights, toast]);
 
   const handleDownloadOffline = async () => {
     if (!detail || downloadState !== "idle") return;
@@ -976,6 +1058,42 @@ export function LessonView(props: LessonViewProps) {
       alive = false;
     };
   }, [detail?.lesson.kind, detail?.lesson.enid]);
+
+  // ⌘Z / Ctrl+Z 撤销上次划线操作（输入框/弹层外生效）
+  useEffect(() => {
+    if (!detail) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+      if (e.key.toLowerCase() !== "z") return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const st = useAppStore.getState();
+      if (
+        st.commandOpen ||
+        st.activityCenterOpen ||
+        st.shortcutsOpen ||
+        st.loginModalOpen ||
+        feynmanOpen ||
+        lightbox ||
+        document.querySelector('[aria-modal="true"]')
+      ) {
+        return;
+      }
+      if (undoStackRef.current.length === 0) return;
+      e.preventDefault();
+      void undoLastHighlight();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [detail, feynmanOpen, lightbox, undoLastHighlight]);
 
   // J / K 顺滑翻讲快捷键（输入框 / 可编辑区 / 全局弹层打开时不触发）
   useEffect(() => {

@@ -100,10 +100,18 @@ func (c Config) toTarget() ResolvedTarget {
 	}
 }
 
+// ImageInput 伴读多模态图片输入（仅存在于单次内存请求，不持久化）。
+type ImageInput struct {
+	MediaType string `json:"mediaType"`
+	Base64    string `json:"base64"`
+	Label     string `json:"label,omitempty"`
+}
+
 // Message 对话消息。
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string       `json:"role"`
+	Content string       `json:"content"`
+	Images  []ImageInput `json:"images,omitempty"`
 }
 
 // ChatSourceRef 伴读回答中可点击溯源的原文段落引用（对应 [S1], [S2], ...）。
@@ -164,6 +172,7 @@ type ChatRequest struct {
 	Question  string
 	Selection string
 	History   []Message
+	Images    []ImageInput
 }
 
 // GuideRequest 导读请求。
@@ -458,7 +467,7 @@ func (s *Service) StreamChatTarget(ctx context.Context, target ResolvedTarget, r
 			msgs = append(msgs, Message{Role: role, Content: m.Content})
 		}
 	}
-	msgs = append(msgs, Message{Role: "user", Content: q})
+	msgs = append(msgs, Message{Role: "user", Content: q, Images: req.Images})
 	_, err := s.streamTarget(ctx, target, sys, msgs, false, true, onDelta)
 	return err
 }
@@ -628,6 +637,115 @@ func flattenMessagesForCLI(messages []Message) string {
 	return b.String()
 }
 
+type wireMessage struct {
+	Role    string `json:"role"`
+	Content any    `json:"content"`
+}
+
+func buildOpenAIWireMessages(systemPrompt string, messages []Message) []wireMessage {
+	wireMsgs := make([]wireMessage, 0, len(messages)+1)
+	if strings.TrimSpace(systemPrompt) != "" {
+		wireMsgs = append(wireMsgs, wireMessage{Role: "system", Content: systemPrompt})
+	}
+	for _, m := range messages {
+		validImgs := filterValidImages(m.Images)
+		if len(validImgs) == 0 {
+			wireMsgs = append(wireMsgs, wireMessage{Role: m.Role, Content: m.Content})
+			continue
+		}
+		parts := make([]map[string]any, 0, len(validImgs)+1)
+		parts = append(parts, map[string]any{
+			"type": "text",
+			"text": m.Content,
+		})
+		for _, img := range validImgs {
+			parts = append(parts, map[string]any{
+				"type": "image_url",
+				"image_url": map[string]string{
+					"url": "data:" + img.MediaType + ";base64," + img.Base64,
+				},
+			})
+		}
+		wireMsgs = append(wireMsgs, wireMessage{Role: m.Role, Content: parts})
+	}
+	return wireMsgs
+}
+
+func buildAnthropicWireMessages(messages []Message) []wireMessage {
+	var merged []Message
+	for _, m := range messages {
+		role := strings.TrimSpace(m.Role)
+		if role != "user" && role != "assistant" {
+			continue
+		}
+		validImgs := filterValidImages(m.Images)
+		if strings.TrimSpace(m.Content) == "" && len(validImgs) == 0 {
+			continue
+		}
+		if n := len(merged); n > 0 && merged[n-1].Role == role {
+			if strings.TrimSpace(m.Content) != "" {
+				if strings.TrimSpace(merged[n-1].Content) != "" {
+					merged[n-1].Content += "\n\n" + m.Content
+				} else {
+					merged[n-1].Content = m.Content
+				}
+			}
+			if len(validImgs) > 0 {
+				merged[n-1].Images = append(merged[n-1].Images, validImgs...)
+			}
+			continue
+		}
+		merged = append(merged, Message{Role: role, Content: m.Content, Images: validImgs})
+	}
+	if len(merged) == 0 || merged[0].Role != "user" {
+		merged = append([]Message{{Role: "user", Content: "请开始"}}, merged...)
+	}
+	wireMsgs := make([]wireMessage, 0, len(merged))
+	for _, m := range merged {
+		if len(m.Images) == 0 {
+			wireMsgs = append(wireMsgs, wireMessage{Role: m.Role, Content: m.Content})
+			continue
+		}
+		parts := make([]map[string]any, 0, len(m.Images)+1)
+		for _, img := range m.Images {
+			parts = append(parts, map[string]any{
+				"type": "image",
+				"source": map[string]string{
+					"type":       "base64",
+					"media_type": img.MediaType,
+					"data":       img.Base64,
+				},
+			})
+		}
+		parts = append(parts, map[string]any{
+			"type": "text",
+			"text": m.Content,
+		})
+		wireMsgs = append(wireMsgs, wireMessage{Role: m.Role, Content: parts})
+	}
+	return wireMsgs
+}
+
+func filterValidImages(imgs []ImageInput) []ImageInput {
+	if len(imgs) == 0 {
+		return nil
+	}
+	var out []ImageInput
+	for _, img := range imgs {
+		mt := strings.TrimSpace(img.MediaType)
+		b64 := strings.TrimSpace(img.Base64)
+		if mt == "" || b64 == "" {
+			continue
+		}
+		out = append(out, ImageInput{
+			MediaType: mt,
+			Base64:    b64,
+			Label:     img.Label,
+		})
+	}
+	return out
+}
+
 // streamOpenAIMessages 调用 OpenAI 兼容 /chat/completions 流式或非流式接口。
 func (s *Service) streamOpenAIMessages(
 	ctx context.Context,
@@ -637,11 +755,7 @@ func (s *Service) streamOpenAIMessages(
 	preserveThink bool,
 	onDelta func(string) error,
 ) (string, error) {
-	var wireMsgs []Message
-	if strings.TrimSpace(systemPrompt) != "" {
-		wireMsgs = append(wireMsgs, Message{Role: "system", Content: systemPrompt})
-	}
-	wireMsgs = append(wireMsgs, messages...)
+	wireMsgs := buildOpenAIWireMessages(systemPrompt, messages)
 
 	cfg := Config{
 		BaseURL: target.BaseURL,
@@ -858,24 +972,7 @@ func (s *Service) streamAnthropicMessages(
 	if key == "" && !target.FreeNoKey {
 		return "", ErrNotConfigured
 	}
-	var anthMsgs []Message
-	for _, m := range messages {
-		role := strings.TrimSpace(m.Role)
-		if role != "user" && role != "assistant" {
-			continue
-		}
-		if strings.TrimSpace(m.Content) == "" {
-			continue
-		}
-		if n := len(anthMsgs); n > 0 && anthMsgs[n-1].Role == role {
-			anthMsgs[n-1].Content += "\n\n" + m.Content
-			continue
-		}
-		anthMsgs = append(anthMsgs, Message{Role: role, Content: m.Content})
-	}
-	if len(anthMsgs) == 0 || anthMsgs[0].Role != "user" {
-		anthMsgs = append([]Message{{Role: "user", Content: "请开始"}}, anthMsgs...)
-	}
+	anthMsgs := buildAnthropicWireMessages(messages)
 
 	payload := map[string]any{
 		"model":      strings.TrimSpace(target.Model),

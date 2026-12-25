@@ -1556,3 +1556,143 @@ func (b *DedaoBackend) EbookNotes(enid string) ([]EbookNote, error) {
 	}
 	return out, nil
 }
+
+func firstNonEmptyTip(tips []string) string {
+	for _, tip := range tips {
+		if t := strings.TrimSpace(tip); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func mapDedaoChannelItem(it dedao.ChannelItem) AIChannelItem {
+	return AIChannelItem{
+		ProductType:     it.ProductType,
+		ProductID:       it.ProductID,
+		EnID:            it.EnID,
+		ClassID:         it.ClassID,
+		ClassEnID:       it.ClassEnID,
+		Title:           it.Title,
+		Cover:           proxyImgURL(nz(it.Cover, it.Logo)),
+		Summary:         it.Summary,
+		DifficultyLevel: it.DifficultyLevel,
+		HasVideo:        it.HasVideo,
+		HasLive:         it.HasLive,
+		Duration:        it.Duration,
+		Progress:        it.Progress,
+		PublishTime:     normUnixSec(it.PublishTime),
+		LearnCount:      it.LearnCount,
+		IsRead:          it.IsRead,
+		SourceName:      it.Source.SourceName,
+	}
+}
+
+func mapDedaoChannelTopic(t dedao.ChannelTopicCategory) AIChannelTopic {
+	items := make([]AIChannelItem, 0, len(t.Items))
+	for _, it := range t.Items {
+		items = append(items, mapDedaoChannelItem(it))
+	}
+	return AIChannelTopic{
+		ID:          t.ID,
+		Title:       t.Title,
+		Intro:       t.Intro,
+		Description: t.Description,
+		Length:      t.Length,
+		ContentType: t.ContentType,
+		Items:       items,
+	}
+}
+
+// AIChannelOverview 只读拉取得到 AI 学习圈频道信息、VIP 状态与首页分类（VIP 接口失败时优雅降级）。
+func (b *DedaoBackend) AIChannelOverview(channelID int) (*AIChannelOverview, error) {
+	if channelID <= 0 {
+		channelID = dedao.DefaultAIChannelID
+	}
+	cli := b.clientOrAnon()
+	info, err := cli.ChannelInfo(channelID)
+	if err != nil {
+		return nil, mapDedaoErr(err)
+	}
+	cats, err := cli.ChannelHomepage(channelID)
+	if err != nil {
+		return nil, mapDedaoErr(err)
+	}
+	if info == nil {
+		info = &dedao.ChannelInfo{ChannelID: channelID}
+	}
+
+	sellingPoints := make([]AIChannelSellingPoint, 0, len(info.Statistics.SellingPoints))
+	for _, sp := range info.Statistics.SellingPoints {
+		sellingPoints = append(sellingPoints, AIChannelSellingPoint{
+			CountDesc: sp.CountDesc,
+			Name:      sp.Name,
+		})
+	}
+	tips := make([]string, 0, len(info.Statistics.Tips))
+	for _, tip := range info.Statistics.Tips {
+		if t := strings.TrimSpace(tip); t != "" {
+			tips = append(tips, t)
+		}
+	}
+	firstTip := firstNonEmptyTip(tips)
+
+	vip := AIChannelVip{
+		IsVip: info.IsVIP,
+		Tip:   firstTip,
+	}
+	if vipInfo, vipErr := cli.ChannelVipInfo(channelID); vipErr == nil && vipInfo != nil {
+		vip = AIChannelVip{
+			IsVip:            vipInfo.IsVIP,
+			SurplusDays:      vipInfo.SurplusDays,
+			IsEverSubscribed: vipInfo.IsEverSubscribed,
+			ExpireTime:       normUnixSec(vipInfo.ExpireTime),
+			Tip:              firstTip,
+		}
+		if vip.Tip == "" && !vipInfo.IsVIP {
+			vip.Tip = strings.TrimSpace(vipInfo.ErrTips)
+		}
+	}
+
+	outCats := make([]AIChannelCategory, 0, len(cats))
+	for _, c := range cats {
+		topics := make([]AIChannelTopic, 0, len(c.List))
+		for _, t := range c.List {
+			topics = append(topics, mapDedaoChannelTopic(t))
+		}
+		outCats = append(outCats, AIChannelCategory{
+			CategoryID:   c.CategoryID,
+			CategoryName: c.CategoryName,
+			List:         topics,
+		})
+	}
+
+	return &AIChannelOverview{
+		Info: AIChannelInfo{
+			ChannelID:        info.ChannelID,
+			Title:            info.Title,
+			Description:      info.Description,
+			Logo:             proxyImgURL(info.Logo),
+			IsVip:            info.IsVIP,
+			TotalSubscribers: info.Statistics.TotalSubscribers,
+			SellingPoints:    sellingPoints,
+			Tips:             tips,
+		},
+		Vip:        vip,
+		Categories: outCats,
+	}, nil
+}
+
+// AIChannelTopicDetail 只读拉取得到 AI 学习圈二级主题详情。
+func (b *DedaoBackend) AIChannelTopicDetail(topicID int) (*AIChannelTopic, error) {
+	cli := b.clientOrAnon()
+	topic, err := cli.ChannelTopicDetail(topicID)
+	if err != nil {
+		return nil, mapDedaoErr(err)
+	}
+	if topic == nil {
+		return nil, nil
+	}
+	mapped := mapDedaoChannelTopic(*topic)
+	return &mapped, nil
+}

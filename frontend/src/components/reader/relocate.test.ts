@@ -65,3 +65,22 @@ test("findFoldedRange 支持跨行空白标点折叠查找并标记重复命中"
   expect(findFoldedRange(dup, "重复句子")?.repeated).toBe(true);
   expect(findFoldedRange(src, "不存在的片段")).toBeNull();
 });
+
+test("locateHighlights WeakMap 缓存命中且在同对象 text 变更时自动失效", () => {
+  const block = { text: "先学习，再实践。" };
+  const a1 = { blockIndex: 0, startOffset: 1, endOffset: 3, text: "学习" };
+  const h1 = { ...a1, id: "h1", anchor: captureAnchor("先学习，再实践。", a1) } as Highlight;
+  expect(locateHighlights([block], [h1]).found[0]).toMatchObject({
+    blockIndex: 0,
+    startOffset: 1,
+    endOffset: 3,
+  });
+
+  // 同一 block 对象原地更新 text，必须使缓存失效并重新定位
+  block.text = "前置内容，先学习，再实践。";
+  expect(locateHighlights([block], [h1]).found[0]).toMatchObject({
+    blockIndex: 0,
+    startOffset: 6,
+    endOffset: 8,
+  });
+});

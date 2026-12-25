@@ -7,3 +7,4 @@ export { Toast, ToastHost } from "./Toast";
 export { BrandMark } from "./BrandMark";
 export { Splitter, type SplitterProps } from "./Splitter";
 export { ImageContextMenu } from "./ImageContextMenu";
+export { VoiceDictateButton, type VoiceDictateButtonProps } from "./VoiceDictateButton";

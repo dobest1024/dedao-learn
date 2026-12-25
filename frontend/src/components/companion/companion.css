@@ -2072,3 +2072,57 @@
   color: var(--ink);
   background: var(--card);
 }
+
+/* S-1 / S-3 伴读增强：多选存笔记、追问建议、内联配图与错误引导 */
+.dd-chat-select-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.dd-chat-multiselect-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--list);
+}
+
+.dd-chat-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dd-chat-err-cta-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.dd-chat-inline-img-wrap {
+  margin-top: 4px;
+}
+
+.dd-chat-inline-img-err {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--list);
+  font-size: 11.5px;
+  color: var(--accent);
+}

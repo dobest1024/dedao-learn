@@ -39,6 +39,7 @@ import {
   apiUrl,
   fmtDuration,
   isMock,
+  type AiChatDoneMeta,
   type AiImageArtifact,
   type AiTargetKind,
   type AiThread,
@@ -56,10 +57,13 @@ import {
 } from "../../api/client";
 import { sipApi, type VideoReuseReq } from "../../api/sipApi";
 import { stripThinkingTags } from "../../utils/aiArtifacts";
+import { classifyAiError } from "../../utils/aiErrorAction";
+import { copyImageToClipboard } from "../../utils/imageActions";
 import { hasAnyAiAvailable, resolveScenarioEngine, useAiStore } from "../../stores/ai";
 import { useAppStore, type CompanionTab } from "../../stores/app";
 import { trackFromDetail, usePlayerStore } from "../../stores/player";
 import { Splitter } from "../common";
+import { VoiceDictateButton } from "../common/VoiceDictateButton";
 import { useReaderBridge } from "../reader/bridge";
 import { runeLength } from "../reader/offsets";
 import { HIGHLIGHT_COLORS } from "../reader/palette";
@@ -506,6 +510,17 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
   const [chatBusy, setChatBusy] = useState(false);
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
   const [savedTurnIds, setSavedTurnIds] = useState<Record<string, boolean>>({});
+  // S-1: 随文读图开关 & 单条回答一键配图
+  const [includeImages, setIncludeImages] = useState(true);
+  const [turnImages, setTurnImages] = useState<Record<string, AiImageArtifact>>({});
+  const [turnImageBusy, setTurnImageBusy] = useState<Record<string, boolean>>({});
+  const [turnImageError, setTurnImageError] = useState<Record<string, string>>({});
+  // S-3: 追问建议 & 多选存笔记
+  const [followUpSuggestions, setFollowUpSuggestions] = useState<string[]>([]);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [selectedTurnIds, setSelectedTurnIds] = useState<Record<string, boolean>>({});
+  const [mergingNotes, setMergingNotes] = useState(false);
+  const [turnErrors, setTurnErrors] = useState<Record<string, string>>({});
   const chatAbortRef = useRef<AbortController | null>(null);
   // 新对话、切历史和切讲都会使旧的流与保存响应失效，即使仍是同一讲。
   const leaveConversation = useCallback(() => {
@@ -578,6 +593,13 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     setRunningVideoJob(null);
     setImageGenBusy(false);
     setImageGenError(null);
+    setTurnImages({});
+    setTurnImageBusy({});
+    setTurnImageError({});
+    setFollowUpSuggestions([]);
+    setMultiSelectMode(false);
+    setSelectedTurnIds({});
+    setTurnErrors({});
     setMediaHistory([]);
     mediaEpoch.current++;
     setGuideBusy(false);
@@ -730,6 +752,11 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     return detail.blocks
       .map((b, index) => ({ block: b, index }))
       .filter((x) => x.block.type === "elite" && x.block.text.trim());
+  }, [isEbook, detail]);
+
+  const lessonImageCount = useMemo(() => {
+    if (isEbook || !detail) return 0;
+    return detail.blocks.filter((b) => b.type === "image").length;
   }, [isEbook, detail]);
 
   const sortedHighlights = useMemo(() => {
@@ -909,6 +936,10 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     setActiveThreadId(null);
     activeThreadIdRef.current = null;
     setHistoryOpen(false);
+    setFollowUpSuggestions([]);
+    setMultiSelectMode(false);
+    setSelectedTurnIds({});
+    setTurnErrors({});
     if (contextKey) {
       chatCache.delete(contextKey);
       threadIdCache.delete(contextKey);
@@ -1017,6 +1048,13 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     const ctrl = new AbortController();
     chatAbortRef.current = ctrl;
     setChatBusy(true);
+    setFollowUpSuggestions([]);
+    setTurnErrors((prev) => {
+      if (!prev[botId]) return prev;
+      const next = { ...prev };
+      delete next[botId];
+      return next;
+    });
 
     const scrollBottom = () => {
       window.requestAnimationFrame(() => {
@@ -1042,6 +1080,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
           question: q,
           selection: sel,
           history,
+          includeImages: lessonImageCount > 0 && includeImages,
         },
         (_delta, acc) => {
           if (chatAbortRef.current !== ctrl) return;
@@ -1061,6 +1100,14 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
           setTurns((cur) =>
             cur.map((t) => (t.id === botId ? { ...t, sources: srcList } : t)),
           );
+        },
+        (meta: AiChatDoneMeta) => {
+          if (chatAbortRef.current !== ctrl) return;
+          if (Array.isArray(meta.suggestions)) {
+            setFollowUpSuggestions(
+              meta.suggestions.filter((s) => typeof s === "string" && s.trim()).slice(0, 2),
+            );
+          }
         },
       );
       if (chatAbortRef.current !== ctrl) return;
@@ -1086,6 +1133,10 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
       if (chatAbortRef.current !== ctrl) return;
       if (!overrideQuestion && !drafts.has(draftKey)) changeDraft({ question: q, selection: sel || "" });
       const aborted = (e as Error).name === "AbortError";
+      const errText = (e as Error).message || "请检查 AI 模型或本机 Agent 状态";
+      if (!aborted) {
+        setTurnErrors((prev) => ({ ...prev, [botId]: errText }));
+      }
       setTurns((cur) => {
         const fin = cur.map((t) =>
           t.id === botId
@@ -1093,7 +1144,7 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                 ...t,
                 content: aborted
                   ? t.content || "（已停止生成）"
-                  : `请求失败：${(e as Error).message || "请检查 AI 模型或本机 Agent 状态"}`,
+                  : `请求失败：${errText}`,
                 streaming: false,
               }
             : t,
@@ -1127,6 +1178,192 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
     });
     if (saved) {
       setSavedTurnIds((prev) => ({ ...prev, [turn.id]: true }));
+    }
+  };
+
+  // S-1: 基于当前 AI 回答一键配图（不阻塞对话）
+  const handleDrawFromTurn = async (turn: ChatTurn) => {
+    if (turnImageBusy[turn.id] || !hasContext) return;
+    const clean = stripThinkingTags(turn.content).replace(/\s+/g, " ").trim();
+    if (!clean) return;
+    const prompt = `将以下 AI 回答的核心结构与要点绘成清晰易懂的知识图解：\n${clean.slice(0, 600)}`;
+    const capturedKey = contextKey;
+    setTurnImageBusy((prev) => ({ ...prev, [turn.id]: true }));
+    setTurnImageError((prev) => {
+      const next = { ...prev };
+      delete next[turn.id];
+      return next;
+    });
+    try {
+      const res = await api.generateAiImage({
+        prompt,
+        contextText: clean.slice(0, 2000),
+        title: turn.questionForReply ? `图解 · ${turn.questionForReply.slice(0, 20)}` : itemTitle,
+        targetKey: capturedKey,
+      });
+      if (contextKeyRef.current !== capturedKey) return;
+      const art: AiImageArtifact = {
+        ...res,
+        url: apiUrl(res.url),
+        aspectRatio: normalizeImageAspectRatio(res.aspectRatio || "1:1"),
+      };
+      setTurnImages((prev) => ({ ...prev, [turn.id]: art }));
+      setMediaHistory((prev) => [
+        {
+          id: `a-img-${art.id}`,
+          role: "assistant",
+          content: `已生成配图：${art.title || itemTitle}`,
+          imageArtifact: art,
+        },
+        ...prev.filter((t) => t.imageArtifact?.id !== art.id),
+      ]);
+      toast("配图已生成", "success");
+    } catch (e) {
+      if (contextKeyRef.current !== capturedKey) return;
+      setTurnImageError((prev) => ({
+        ...prev,
+        [turn.id]: (e as Error).message || "配图生成失败",
+      }));
+    } finally {
+      if (contextKeyRef.current === capturedKey) {
+        setTurnImageBusy((prev) => ({ ...prev, [turn.id]: false }));
+      }
+    }
+  };
+
+  // S-3: 捕获当前课程上下文快照（防止合并存笔记期间切换课程导致错归属）
+  const captureNoteTarget = () => {
+    if (!hasContext) return null;
+    return {
+      key: contextKey,
+      productEnid,
+      productTitle,
+      lessonEnid: isEbook ? ebookContext!.chapterId || ebookContext!.enid : detail!.lesson.enid,
+      lessonKind: (isEbook ? "ebook" : detail!.lesson.kind) as "course" | "odob" | "ebook",
+      lessonTitle: itemTitle,
+      author,
+    };
+  };
+
+  const selectedAssistantTurns = useMemo(
+    () =>
+      turns.filter(
+        (t) =>
+          t.role === "assistant" &&
+          !t.streaming &&
+          !t.imageArtifact &&
+          !t.videoArtifact &&
+          t.content.trim() &&
+          selectedTurnIds[t.id],
+      ),
+    [turns, selectedTurnIds],
+  );
+
+  const handleBatchSaveSeparately = async () => {
+    const snap = captureNoteTarget();
+    if (!snap || selectedAssistantTurns.length === 0 || mergingNotes) return;
+    setMergingNotes(true);
+    let okCount = 0;
+    try {
+      for (const turn of selectedAssistantTurns) {
+        const cleanBody = stripThinkingTags(turn.content);
+        if (!cleanBody) continue;
+        const anchorQuote = turn.selection
+          ? turn.selection
+          : turn.questionForReply
+            ? `AI 问答：${turn.questionForReply}`
+            : `AI 伴读笔记 · ${snap.lessonTitle}`;
+        const created = await api.createHighlight({
+          productEnid: snap.productEnid,
+          productTitle: snap.productTitle,
+          lessonEnid: snap.lessonEnid,
+          lessonKind: snap.lessonKind,
+          lessonTitle: snap.lessonTitle,
+          author: snap.author,
+          blockIndex: -1,
+          startOffset: 0,
+          endOffset: 0,
+          text: anchorQuote,
+          note: cleanBody,
+          audioTime: -1,
+          color: "indigo",
+          isQuote: false,
+        });
+        okCount += 1;
+        if (contextKeyRef.current === snap.key) {
+          upsertLocalHighlight(created);
+          setSavedTurnIds((prev) => ({ ...prev, [turn.id]: true }));
+        }
+      }
+      if (okCount > 0) {
+        bumpHighlights();
+        toast(`已逐条存入 ${okCount} 条笔记到《${snap.lessonTitle}》`, "success");
+      }
+      setMultiSelectMode(false);
+      setSelectedTurnIds({});
+    } catch (e) {
+      toast((e as Error).message || "批量保存笔记失败", "error");
+    } finally {
+      setMergingNotes(false);
+    }
+  };
+
+  const handleBatchMergeAndSave = async () => {
+    const snap = captureNoteTarget();
+    if (!snap || selectedAssistantTurns.length === 0 || mergingNotes) return;
+    const items = selectedAssistantTurns
+      .map((t) => ({
+        question: t.questionForReply || undefined,
+        answer: stripThinkingTags(t.content),
+      }))
+      .filter((it) => it.answer.trim());
+    if (items.length === 0) return;
+
+    setMergingNotes(true);
+    try {
+      const merged = await api.mergeNotes({
+        title: `精选伴读笔记 · ${snap.lessonTitle}`,
+        sourceTitle: snap.productTitle || snap.lessonTitle,
+        items,
+        providerId: activeGuideEngine.providerId || undefined,
+        model: activeGuideEngine.model || undefined,
+      });
+      const created = await api.createHighlight({
+        productEnid: snap.productEnid,
+        productTitle: snap.productTitle,
+        lessonEnid: snap.lessonEnid,
+        lessonKind: snap.lessonKind,
+        lessonTitle: snap.lessonTitle,
+        author: snap.author,
+        blockIndex: -1,
+        startOffset: 0,
+        endOffset: 0,
+        text: `AI 提炼合并笔记（${items.length} 条问答）· ${snap.lessonTitle}`,
+        note: merged.markdown,
+        audioTime: -1,
+        color: "celadon",
+        isQuote: false,
+      });
+      if (contextKeyRef.current === snap.key) {
+        upsertLocalHighlight(created);
+        const savedPatch: Record<string, boolean> = {};
+        for (const t of selectedAssistantTurns) savedPatch[t.id] = true;
+        setSavedTurnIds((prev) => ({ ...prev, ...savedPatch }));
+        setMultiSelectMode(false);
+        setSelectedTurnIds({});
+      } else {
+        bumpHighlights();
+      }
+      toast(
+        merged.isFallback
+          ? `已合并存入 ${items.length} 条笔记（本地拼接）到《${snap.lessonTitle}》`
+          : `已 AI 提炼合并存入《${snap.lessonTitle}》`,
+        "success",
+      );
+    } catch (e) {
+      toast((e as Error).message || "合并保存笔记失败", "error");
+    } finally {
+      setMergingNotes(false);
     }
   };
 
@@ -1706,6 +1943,21 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                 {threads.find((x) => x.id === activeThreadId)?.title || "新对话"}
               </span>
               <div className="dd-chat-thread-actions">
+                {turns.some((t) => t.role === "assistant" && !t.streaming && !t.imageArtifact && !t.videoArtifact && t.content.trim()) && (
+                  <button
+                    type="button"
+                    data-testid="ai-multi-select-toggle"
+                    className={`dd-chat-thread-btn ${multiSelectMode ? "is-open" : ""}`}
+                    title="多选多条 AI 回答逐条或合并存入笔记"
+                    onClick={() => {
+                      setMultiSelectMode((v) => !v);
+                      setSelectedTurnIds({});
+                    }}
+                  >
+                    <BookmarkPlus size={12} />
+                    <span>{multiSelectMode ? "退出多选" : "多选存笔记"}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="ai-thread-history-btn"
@@ -1867,6 +2119,21 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                     {t.role === "assistant" ? (
                       t.imageArtifact || t.videoArtifact ? renderMedia(t) : (
                       <>
+                        {multiSelectMode && !t.streaming && t.content.trim() ? (
+                          <label className="dd-chat-select-row">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedTurnIds[t.id])}
+                              onChange={(e) =>
+                                setSelectedTurnIds((prev) => ({
+                                  ...prev,
+                                  [t.id]: e.target.checked,
+                                }))
+                              }
+                            />
+                            <span>选中此条回答</span>
+                          </label>
+                        ) : null}
                         <MarkdownBody
                           content={t.content}
                           streaming={t.streaming}
@@ -1874,9 +2141,24 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                           onSourceClick={handleSourceClick}
                           onSeekAudio={handleSeekAudioFromArtifact}
                         />
+                        {turnErrors[t.id] ? (() => {
+                          const guidance = classifyAiError(turnErrors[t.id], "ai");
+                          return guidance ? (
+                            <div className="dd-chat-err-cta-row">
+                              <button
+                                type="button"
+                                className="sip-btn sip-btn--secondary sip-btn--sm"
+                                data-testid="ai-turn-error-cta"
+                                onClick={() => navigate({ view: "settings", tab: guidance.section })}
+                              >
+                                <SettingsIcon size={12} /> {guidance.ctaLabel}
+                              </button>
+                            </div>
+                          ) : null;
+                        })() : null}
                         {!t.streaming && t.content.trim() ? (
                           <div className="dd-chat-answer-actions">
-                            <div style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: 2, flexWrap: "wrap" }}>
                               <button
                                 type="button"
                                 data-testid="ai-answer-copy-btn"
@@ -1895,6 +2177,21 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                               >
                                 {savedTurnIds[t.id] ? <Check size={11.5} /> : <BookmarkPlus size={11.5} />}
                                 <span>{savedTurnIds[t.id] ? "已存笔记" : "存为笔记"}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                data-testid="ai-answer-draw-btn"
+                                className="dd-chat-action-btn"
+                                disabled={Boolean(turnImageBusy[t.id])}
+                                onClick={() => void handleDrawFromTurn(t)}
+                              >
+                                {turnImageBusy[t.id] ? (
+                                  <Loader2 size={11.5} className="sip-spin" />
+                                ) : (
+                                  <Sparkles size={11.5} />
+                                )}
+                                <span>{turnImageBusy[t.id] ? "配图中…" : "一键配图"}</span>
                               </button>
 
                               <button
@@ -1933,6 +2230,51 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                             ) : null}
                           </div>
                         ) : null}
+                        {turnImageError[t.id] ? (() => {
+                          const imgGuidance = classifyAiError(turnImageError[t.id], "image");
+                          return (
+                            <div className="dd-chat-inline-img-err">
+                              <span>{turnImageError[t.id]}</span>
+                              {imgGuidance ? (
+                                <button
+                                  type="button"
+                                  className="sip-btn sip-btn--secondary sip-btn--sm"
+                                  onClick={() => navigate({ view: "settings", tab: imgGuidance.section })}
+                                >
+                                  <SettingsIcon size={11.5} /> {imgGuidance.ctaLabel}
+                                </button>
+                              ) : null}
+                            </div>
+                          );
+                        })() : null}
+                        {turnImages[t.id] ? (
+                          <div className="dd-chat-inline-img-wrap" data-testid={`ai-turn-image-${t.id}`}>
+                            <AiImageArtifactCard
+                              image={turnImages[t.id]}
+                              onSaveAsNote={handleSaveImageAsNote}
+                              onRedrawWithRatio={(img, nextRatio) =>
+                                void handleGenerateVisualDiagram(img.prompt, nextRatio)
+                              }
+                            />
+                            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 4 }}>
+                              <button
+                                type="button"
+                                className="dd-chat-action-btn"
+                                onClick={async () => {
+                                  try {
+                                    await copyImageToClipboard(turnImages[t.id].url);
+                                    toast("配图已复制到剪贴板", "success");
+                                  } catch (err) {
+                                    toast((err as Error).message || "复制图片失败", "error");
+                                  }
+                                }}
+                              >
+                                <Copy size={11} />
+                                <span>复制图片</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : null}
                       </>
                       )
                     ) : (
@@ -1946,16 +2288,31 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                 <ImageGenProgressCard aspectRatio={imageGenRatio} />
               ) : null}
 
-              {imageGenError ? (
-                <ImageGenErrorCard
-                  message={imageGenError}
-                  onRetry={() => {
-                    const last = lastImageReqRef.current;
-                    if (last) void handleGenerateVisualDiagram(last.prompt, last.ratio);
-                  }}
-                  onDismiss={() => setImageGenError(null)}
-                />
-              ) : null}
+              {imageGenError ? (() => {
+                const imgGuidance = classifyAiError(imageGenError, "image");
+                return (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    <ImageGenErrorCard
+                      message={imageGenError}
+                      onRetry={() => {
+                        const last = lastImageReqRef.current;
+                        if (last) void handleGenerateVisualDiagram(last.prompt, last.ratio);
+                      }}
+                      onDismiss={() => setImageGenError(null)}
+                    />
+                    {imgGuidance ? (
+                      <button
+                        type="button"
+                        className="sip-btn sip-btn--secondary sip-btn--sm"
+                        style={{ alignSelf: "flex-start" }}
+                        onClick={() => navigate({ view: "settings", tab: imgGuidance.section })}
+                      >
+                        <SettingsIcon size={12} /> {imgGuidance.ctaLabel}
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })() : null}
 
               {runningVideoJob ? (
                 <AiVideoArtifactCard
@@ -1987,6 +2344,57 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
             ) : null}
 
             <div className="dd-chat-compose" style={{ position: "relative" }}>
+              {/* S-3 多选存笔记操作条 */}
+              {multiSelectMode ? (
+                <div className="dd-chat-multiselect-bar" data-testid="ai-multiselect-bar">
+                  <span style={{ fontSize: 12, color: "var(--muted)" }}>
+                    已选 {selectedAssistantTurns.length} 条
+                  </span>
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="sip-btn sip-btn--secondary sip-btn--sm"
+                      disabled={mergingNotes || selectedAssistantTurns.length === 0}
+                      onClick={() => void handleBatchSaveSeparately()}
+                      data-testid="ai-batch-save-sep"
+                    >
+                      逐条存笔记
+                    </button>
+                    <button
+                      type="button"
+                      className="sip-btn sip-btn--primary sip-btn--sm"
+                      disabled={mergingNotes || selectedAssistantTurns.length === 0}
+                      onClick={() => void handleBatchMergeAndSave()}
+                      data-testid="ai-batch-merge-save"
+                    >
+                      {mergingNotes ? "合并中…" : "AI 提炼合并存笔记"}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {/* S-3 追问建议胶囊（最多 2 条，点击或 Tab 填入） */}
+              {!chatBusy && followUpSuggestions.length > 0 ? (
+                <div className="dd-chat-suggestions" data-testid="ai-followup-suggestions">
+                  {followUpSuggestions.slice(0, 2).map((sg, idx) => (
+                    <button
+                      key={`${idx}-${sg}`}
+                      type="button"
+                      className="dd-prompt-chip"
+                      data-testid={`ai-suggestion-pill-${idx}`}
+                      title="点击或按 Tab 填入输入框"
+                      onClick={() => {
+                        userTouchedThreadRef.current = true;
+                        setQuestion(sg);
+                        chatInputRef.current?.focus();
+                      }}
+                    >
+                      {sg}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+
               {/* 关联旧知折叠卡 */}
               {connections.length > 0 && (
                 <div
@@ -2174,6 +2582,17 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                   onChange={(e) => { userTouchedThreadRef.current = true; setQuestion(e.target.value); }}
                   onKeyDown={(e) => {
                     if (
+                      e.key === "Tab" &&
+                      !e.shiftKey &&
+                      !question.trim() &&
+                      followUpSuggestions.length > 0
+                    ) {
+                      e.preventDefault();
+                      userTouchedThreadRef.current = true;
+                      setQuestion(followUpSuggestions[0]);
+                      return;
+                    }
+                    if (
                       e.key === "Enter" &&
                       !e.shiftKey &&
                       !e.nativeEvent.isComposing &&
@@ -2188,6 +2607,19 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                 <div className="dd-chat-composer-foot">
                   <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
                     <ChatModelPicker />
+                    {lessonImageCount > 0 ? (
+                      <button
+                        type="button"
+                        data-testid="ai-vision-toggle"
+                        className={`dd-chat-action-btn ${includeImages ? "is-done" : ""}`}
+                        aria-pressed={includeImages}
+                        title="开启后将本讲正文配图一并附带给支持视觉的 AI 模型"
+                        onClick={() => setIncludeImages((v) => !v)}
+                      >
+                        <ImageIcon size={12} style={{ color: includeImages ? "var(--accent)" : "var(--muted)" }} />
+                        <span>随文读图 · {lessonImageCount}</span>
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       data-testid="ai-slash-prompts-btn"
@@ -2222,6 +2654,15 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                   </div>
 
                   <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                    <VoiceDictateButton
+                      onTranscript={(t) => {
+                        userTouchedThreadRef.current = true;
+                        const cur = drafts.get(draftKey)?.question ?? "";
+                        setQuestion(cur.trim() ? `${cur.trimEnd()} ${t}` : t);
+                      }}
+                      disabled={chatBusy}
+                      size="sm"
+                    />
                     {turns.length > 0 && !chatBusy ? (
                       <button
                         type="button"
@@ -2357,9 +2798,24 @@ export function CompanionPanel({ ebookContext, onClose }: CompanionPanelProps = 
                 <MarkdownBody content={guideText} streaming={guideBusy} />
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
-                  {guideError ? (
-                    <div style={{ fontSize: 12, color: "var(--hl-crimson-line)" }}>{guideError}</div>
-                  ) : (
+                  {guideError ? (() => {
+                    const guideGuidance = classifyAiError(guideError, "ai");
+                    return (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                        <div style={{ fontSize: 12, color: "var(--hl-crimson-line)" }}>{guideError}</div>
+                        {guideGuidance ? (
+                          <button
+                            type="button"
+                            className="sip-btn sip-btn--secondary sip-btn--sm"
+                            style={{ alignSelf: "flex-start" }}
+                            onClick={() => navigate({ view: "settings", tab: guideGuidance.section })}
+                          >
+                            <SettingsIcon size={12} /> {guideGuidance.ctaLabel}
+                          </button>
+                        ) : null}
+                      </div>
+                    );
+                  })() : (
                     <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.58 }}>
                       一键提炼《{itemTitle}》的核心论点、结构脉络与行动建议（使用 {activeGuideEngine.label}）。
                     </div>

@@ -5,6 +5,7 @@
 import { create } from "zustand";
 import { usePlayerStore, resetPlayerAudioHealCache } from "./player";
 import { useCatalogStore } from "./catalog";
+import { useAIChannelStore } from "./aichannel";
 import { useReaderBridge } from "../components/reader/bridge";
 import {
   api,
@@ -25,6 +26,7 @@ import { isWailsRuntime } from "../utils/desktopBridge";
 
 export type RouteView =
   | "catalog"
+  | "aichannel"
   | "home"
   | "library"
   | "course"
@@ -66,6 +68,8 @@ export interface AppRoute {
   fromWalk?: boolean;
   /** 是否从官方全库进入（详情/单讲/阅读器提供「← 返回官方全库」并保留列表状态） */
   fromCatalog?: boolean;
+  /** 是否从 AI 学习圈进入 */
+  fromAIChannel?: boolean;
   /** 是否从电子书详情页进入电子书阅读器 */
   fromEbookDetail?: boolean;
   /** 子面板标签（如 settings / knowledge） */
@@ -473,6 +477,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         searchError: null,
         scrollTop: 0,
       });
+      useAIChannelStore.getState().reset();
     }
     if (loggedIn) {
       const [accounts, counts] = await Promise.all([

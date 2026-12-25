@@ -444,6 +444,25 @@ export function Sidebar() {
             >
               <LayoutGrid size={15} />
             </button>
+            <button
+              type="button"
+              title="AI 学习圈"
+              data-testid="nav-aichannel-rail"
+              onClick={() => navigate({ view: "aichannel" })}
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 9,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                background: isView("aichannel") ? "var(--paper)" : "transparent",
+                color: isView("aichannel") ? "var(--accent)" : "var(--muted)",
+                border: `1px solid ${isView("aichannel") ? "var(--border)" : "transparent"}`,
+              }}
+            >
+              <Sparkles size={15} />
+            </button>
 
             <div style={{ width: 28, height: 1, background: "var(--border)", margin: "2px 0" }} />
 
@@ -643,6 +662,13 @@ export function Sidebar() {
                 onClick={item.onClick}
               />
             ))}
+            <SidebarRow
+              testId="nav-aichannel"
+              icon={<Sparkles size={15} />}
+              label="AI 学习圈"
+              active={isView("aichannel") || Boolean(route.fromAIChannel)}
+              onClick={() => navigate({ view: "aichannel" })}
+            />
           </div>
         </div>
 

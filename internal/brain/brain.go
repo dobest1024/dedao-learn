@@ -44,6 +44,7 @@ type AskCitation struct {
 	LessonTitle  string  `json:"lessonTitle"`
 	Author       string  `json:"author"`
 	BlockIndex   int     `json:"blockIndex"`
+	AudioTime    float64 `json:"audioTime"`
 	Snippet      string  `json:"snippet"`
 	Score        float64 `json:"score"`
 }
@@ -680,6 +681,14 @@ func RetrieveForAsk(d *db.DB, question string, productEnids []string, limit int)
 		if r.doc.note != "" {
 			snip = snip + "\n个人笔记：" + trimRunes(r.doc.note, 120)
 		}
+		audioTime := -1.0
+		if r.doc.kind == "highlight" && r.doc.id != "" {
+			if h, hErr := d.GetHighlight(r.doc.id); hErr == nil {
+				if !math.IsNaN(h.AudioTime) && !math.IsInf(h.AudioTime, 0) && h.AudioTime >= 0 {
+					audioTime = h.AudioTime
+				}
+			}
+		}
 		out = append(out, AskCitation{
 			Index:        i + 1,
 			Kind:         r.doc.kind,
@@ -691,6 +700,7 @@ func RetrieveForAsk(d *db.DB, question string, productEnids []string, limit int)
 			LessonTitle:  r.doc.lessonTitle,
 			Author:       r.doc.author,
 			BlockIndex:   r.doc.blockIndex,
+			AudioTime:    audioTime,
 			Snippet:      snip,
 			Score:        r.displayScore,
 		})

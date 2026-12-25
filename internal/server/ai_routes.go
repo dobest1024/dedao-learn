@@ -1,12 +1,17 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"dedao-learn/internal/ai"
 	"dedao-learn/internal/db"
@@ -705,22 +710,187 @@ func extractDBBlockText(b db.Block) string {
 	return ""
 }
 
+const (
+	maxVisionImages           = 4
+	maxSingleVisionImageBytes = 1536 * 1024 // 1.5 MiB
+	maxTotalVisionImageBytes  = 4 * 1024 * 1024
+)
+
+func sniffSupportedVisionMIME(data []byte) string {
+	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+		return "image/jpeg"
+	}
+	if len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}) {
+		return "image/png"
+	}
+	if len(data) >= 6 && (string(data[:6]) == "GIF87a" || string(data[:6]) == "GIF89a") {
+		return "image/gif"
+	}
+	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+		return "image/webp"
+	}
+	return ""
+}
+
+func unwrapImageProxyURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "/api/img?") {
+		if u, err := url.Parse(s); err == nil {
+			return strings.TrimSpace(u.Query().Get("u"))
+		}
+		return ""
+	}
+	return s
+}
+
+func (s *Server) extractLessonVisionImages(ctx context.Context, kind, enid string) []ai.ImageInput {
+	kind = strings.TrimSpace(kind)
+	enid = strings.TrimSpace(enid)
+	if kind == "" || enid == "" || kind == "ebook" {
+		return nil
+	}
+	ar, err := s.lookupArticle(kind, enid)
+	if err != nil || strings.TrimSpace(ar.BlocksJSON) == "" {
+		return nil
+	}
+	var blocks []db.Block
+	if json.Unmarshal([]byte(ar.BlocksJSON), &blocks) != nil || len(blocks) == 0 {
+		return nil
+	}
+
+	var imgs []ai.ImageInput
+	totalBytes := 0
+	for _, blk := range blocks {
+		if len(imgs) >= maxVisionImages {
+			break
+		}
+		if strings.ToLower(strings.TrimSpace(blk.Type)) != "image" {
+			continue
+		}
+		rawURL := unwrapImageProxyURL(blk.URL)
+		if rawURL == "" || strings.HasPrefix(strings.ToLower(rawURL), "data:") {
+			continue
+		}
+		u, vErr := ValidateExternalURL(rawURL, s.cfg.AllowLoopbackUpstreamForTest)
+		if vErr != nil {
+			continue
+		}
+		targetURL := u.String()
+
+		var data []byte
+		fromCache := false
+		if s.imgCache != nil {
+			if cached, _, ok := s.imgCache.Get(targetURL); ok && len(cached) > 0 {
+				data = cached
+				fromCache = true
+			}
+		}
+		if !fromCache && s.proxyClient != nil {
+			fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			httpReq, reqErr := http.NewRequestWithContext(fetchCtx, http.MethodGet, targetURL, nil)
+			if reqErr == nil {
+				httpReq.Header.Set("Referer", dedaoReferer)
+				httpReq.Header.Set("User-Agent", dedaoUserAgent)
+				if resp, doErr := s.proxyClient.Do(httpReq); doErr == nil {
+					if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+						body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxSingleVisionImageBytes+1))
+						if readErr == nil && len(body) > 0 {
+							data = body
+						}
+					}
+					_ = resp.Body.Close()
+				}
+			}
+			cancel()
+		}
+		if len(data) == 0 || len(data) > maxSingleVisionImageBytes {
+			continue
+		}
+		mime := sniffSupportedVisionMIME(data)
+		if mime == "" {
+			continue
+		}
+		if totalBytes+len(data) > maxTotalVisionImageBytes {
+			continue
+		}
+		if !fromCache && s.imgCache != nil {
+			_ = s.imgCache.Put(targetURL, mime, data)
+		}
+		totalBytes += len(data)
+		imgs = append(imgs, ai.ImageInput{
+			MediaType: mime,
+			Base64:    base64.StdEncoding.EncodeToString(data),
+			Label:     fmt.Sprintf("第 %d 张正文配图", len(imgs)+1),
+		})
+	}
+	return imgs
+}
+
+func truncateSuggestionRunes(s string, maxRunes int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= maxRunes {
+		return string(r)
+	}
+	return string(r[:maxRunes])
+}
+
+func buildChatFollowUpSuggestions(question string, lc ai.LessonContext) []string {
+	q := strings.TrimSpace(question)
+	var heading string
+	for _, b := range lc.Blocks {
+		bt := strings.ToLower(strings.TrimSpace(b.Type))
+		if (bt == "heading" || bt == "title" || bt == "h1" || bt == "h2" || bt == "h3") && strings.TrimSpace(b.Text) != "" {
+			h := truncateSuggestionRunes(strings.Join(strings.Fields(b.Text), " "), 12)
+			if h != "" && !strings.Contains(q, h) {
+				heading = h
+				break
+			}
+		}
+	}
+	topic := heading
+	if topic == "" {
+		topic = truncateSuggestionRunes(strings.TrimSpace(lc.LessonTitle), 12)
+	}
+
+	var first, second string
+	switch {
+	case strings.Contains(q, "总结") || strings.Contains(q, "核心") || strings.Contains(q, "脉络"):
+		first = "这个观点最反直觉的地方是什么？"
+		second = "能给我一个日常工作的落地例子吗？"
+	case strings.Contains(q, "例子") || strings.Contains(q, "案例") || strings.Contains(q, "怎么用"):
+		first = "有哪些容易踩坑的反例或边界条件？"
+		second = "如果现在就开始实践，第一步做什么？"
+	case strings.Contains(q, "为什么") || strings.Contains(q, "原因") || strings.Contains(q, "逻辑"):
+		first = "它的前提假设在哪些场景会失效？"
+		second = "有没有与之互补或相反的视角？"
+	default:
+		if topic != "" {
+			first = fmt.Sprintf("「%s」可以迁移到哪些场景？", topic)
+		} else {
+			first = "这个结论最关键的前提假设是什么？"
+		}
+		second = "用一句话向新人解释这一讲怎么说？"
+	}
+	return []string{first, second}
+}
+
 func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		LessonKind  string       `json:"lessonKind"`
-		LessonEnid  string       `json:"lessonEnid"`
-		TargetKind  string       `json:"targetKind"`
-		TargetID    string       `json:"targetId"`
-		ChapterID   string       `json:"chapterId"`
-		Title       string       `json:"title"`
-		SourceTitle string       `json:"sourceTitle"`
-		Author      string       `json:"author"`
-		ContextText string       `json:"contextText"`
-		ProviderID  string       `json:"providerId"`
-		Model       string       `json:"model"`
-		Question    string       `json:"question"`
-		Selection   string       `json:"selection"`
-		History     []ai.Message `json:"history"`
+		LessonKind    string       `json:"lessonKind"`
+		LessonEnid    string       `json:"lessonEnid"`
+		TargetKind    string       `json:"targetKind"`
+		TargetID      string       `json:"targetId"`
+		ChapterID     string       `json:"chapterId"`
+		Title         string       `json:"title"`
+		SourceTitle   string       `json:"sourceTitle"`
+		Author        string       `json:"author"`
+		ContextText   string       `json:"contextText"`
+		ProviderID    string       `json:"providerId"`
+		Model         string       `json:"model"`
+		Question      string       `json:"question"`
+		Selection     string       `json:"selection"`
+		History       []ai.Message `json:"history"`
+		IncludeImages *bool        `json:"includeImages"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "bad_request", "无效的 AI 对话请求")
@@ -745,11 +915,26 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	if err := writeSSEEvent(w, fl, map[string]any{"sources": sources}); err != nil {
 		return
 	}
+
+	var visionImgs []ai.ImageInput
+	questionForLLM := req.Question
+	if req.IncludeImages != nil && *req.IncludeImages && target.Protocol != "cli" && lc.Kind != "ebook" {
+		visionImgs = s.extractLessonVisionImages(r.Context(), lc.Kind, lc.Enid)
+		if len(visionImgs) > 0 && strings.TrimSpace(questionForLLM) != "" {
+			if len(visionImgs) == 1 {
+				questionForLLM = strings.TrimSpace(questionForLLM) + "\n\n[附带本讲第 1 张正文配图]"
+			} else {
+				questionForLLM = strings.TrimSpace(questionForLLM) + fmt.Sprintf("\n\n[附带本讲第 1..%d 张正文配图]", len(visionImgs))
+			}
+		}
+	}
+
 	err := s.aiSvc.StreamChatTarget(r.Context(), target, ai.ChatRequest{
 		Lesson:    lc,
-		Question:  req.Question,
+		Question:  questionForLLM,
 		Selection: req.Selection,
 		History:   req.History,
+		Images:    visionImgs,
 	}, func(delta string) error {
 		return writeSSEEvent(w, fl, map[string]any{"delta": delta})
 	})
@@ -757,7 +942,40 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		_ = writeSSEEvent(w, fl, map[string]any{"error": err.Error()})
 		return
 	}
-	_ = writeSSEEvent(w, fl, map[string]any{"done": true})
+	_ = writeSSEEvent(w, fl, map[string]any{
+		"done":        true,
+		"suggestions": buildChatFollowUpSuggestions(req.Question, lc),
+		"imagesUsed":  len(visionImgs),
+	})
+}
+
+func (s *Server) handleMergeNotes(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Title       string             `json:"title"`
+		SourceTitle string             `json:"sourceTitle"`
+		Items       []ai.MergeNoteItem `json:"items"`
+		ProviderID  string             `json:"providerId"`
+		Model       string             `json:"model"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", "无效的笔记整合请求")
+		return
+	}
+	if len(req.Items) < ai.MinMergeNoteItems || len(req.Items) > ai.MaxMergeNoteItems {
+		writeErr(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("待整合条目数需在 %d~%d 条之间", ai.MinMergeNoteItems, ai.MaxMergeNoteItems))
+		return
+	}
+	target := s.resolveAITarget(r.Context(), ai.ScenarioGuide, req.ProviderID, req.Model)
+	res, err := s.aiSvc.MergeNotes(r.Context(), target, ai.MergeNotesInput{
+		Title:       req.Title,
+		SourceTitle: req.SourceTitle,
+		Items:       req.Items,
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	writeOK(w, res)
 }
 
 func (s *Server) handleAIGuide(w http.ResponseWriter, r *http.Request) {

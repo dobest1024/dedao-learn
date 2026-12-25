@@ -1,8 +1,44 @@
 // 使用系统字体绘制中文，生成离线可打印的 A4 页面。不解析来自笔记的 HTML。
+import { apiUrl, isMock } from "../../api/client";
 import {
   hasDesktopSaveStudyPdf,
   saveDesktopStudyPdf,
 } from "../../utils/desktopBridge";
+
+export interface StudyPdfMeta {
+  fontFamily?: string;
+  targetKey?: string;
+  productEnid?: string;
+  lessonKind?: string;
+  lessonEnid?: string;
+}
+
+function decodeBase64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function triggerBrowserPdfDownload(cleanTitle: string, bytes: Uint8Array): true {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const url = URL.createObjectURL(new Blob([copy], { type: "application/pdf" }));
+  const a = document.createElement("a");
+  a.href = url;
+  const safeName =
+    cleanTitle
+      .replace(/[\\/:*?"<>|]/g, "_")
+      .replace(/\.pdf$/i, "")
+      .trim()
+      .slice(0, 64) || "学习资料";
+  a.download = safeName + ".pdf";
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+  return true;
+}
 
 const NO_LINE_START = new Set(
   Array.from("，。！？、；：）》】”’」』〉〕〗〙〛.,!?;:)]}%‰…—"),
@@ -156,12 +192,57 @@ export function wrapTextLines(
   return lines;
 }
 
-export async function saveStudyPdf(title: string, text: string) {
+export async function saveStudyPdf(
+  title: string,
+  text: string,
+  meta?: StudyPdfMeta,
+) {
   const cleanTitle =
     cleanStudyMarkdown(stripThinkTags(title)).trim() || "学习资料";
   const paragraphs = prepareStudyParagraphs(text);
   if (paragraphs.length === 0) {
     throw new Error("没有可导出的正文内容");
+  }
+
+  // 优先尝试后端无头 Chrome 导出真矢量可搜索 A4 PDF；不可用或失败时无缝回退到 pdf-lib 画布渲染
+  if (!isMock && typeof fetch === "function") {
+    try {
+      const resp = await fetch(apiUrl("/api/export/pdf"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: cleanTitle,
+          text,
+          ...(meta || {}),
+        }),
+      });
+      if (resp.ok) {
+        const json = (await resp.json()) as {
+          ok?: boolean;
+          data?: { vector?: boolean; base64?: string };
+        } | null;
+        if (
+          json?.ok &&
+          json?.data?.vector === true &&
+          typeof json.data.base64 === "string" &&
+          json.data.base64.length > 0
+        ) {
+          if (hasDesktopSaveStudyPdf()) {
+            const saved = await saveDesktopStudyPdf(
+              cleanTitle,
+              json.data.base64,
+            );
+            if (saved !== null) return saved;
+          }
+          return triggerBrowserPdfDownload(
+            cleanTitle,
+            decodeBase64ToBytes(json.data.base64),
+          );
+        }
+      }
+    } catch {
+      // 网络异常或后端未就绪时静默回退到离线画布渲染
+    }
   }
 
   const { PDFDocument, PageSizes } = await import("pdf-lib");
@@ -241,19 +322,5 @@ export async function saveStudyPdf(title: string, text: string) {
     );
     if (saved !== null) return saved;
   }
-  const url = URL.createObjectURL(
-    new Blob([new Uint8Array(await pdf.save())], { type: "application/pdf" }),
-  );
-  const a = document.createElement("a");
-  a.href = url;
-  const safeName =
-    cleanTitle
-      .replace(/[\\/:*?"<>|]/g, "_")
-      .replace(/\.pdf$/i, "")
-      .trim()
-      .slice(0, 64) || "学习资料";
-  a.download = safeName + ".pdf";
-  a.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 30000);
-  return true;
+  return triggerBrowserPdfDownload(cleanTitle, new Uint8Array(await pdf.save()));
 }

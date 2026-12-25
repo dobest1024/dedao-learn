@@ -6,6 +6,7 @@ import { SIP_LAYOUT } from "../../theme/tokens";
 import { LoginPanel, LoginView } from "../auth/LoginView";
 import { Dialog, EmptyState, ImageContextMenu, Splitter } from "../common";
 import { ActivityCenterDialog, type ActivityJumpTarget } from "../hub/ActivityCenterDialog";
+import { AIChannelView } from "../aichannel/AIChannelView";
 import { AskLibraryView } from "../hub/AskLibraryView";
 import { CommandModal } from "../hub/CommandModal";
 import { KnowledgeView } from "../hub/KnowledgeView";
@@ -331,6 +332,8 @@ export function SipShell() {
             ) : (
               <PlaceholderStage title="官方全库加载中" desc="正在铺开全部课程、听书与电子书分类广场…" />
             ))}
+
+          {route.view === "aichannel" && <AIChannelView />}
 
           {route.view === "home" && <HomeView />}
 

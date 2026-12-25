@@ -17,6 +17,38 @@ export function captureAnchor(text: string, a: Anchor): HighlightAnchor {
 
 const fold = (s: string) => s.replace(/[\s\p{P}]/gu, "");
 
+interface FoldedText {
+  chars: string[];
+  offsets: number[];
+  plain: string;
+}
+
+const foldedBlockCache = new WeakMap<
+  object,
+  { raw: string; folded: FoldedText }
+>();
+
+function buildFoldedText(raw: string): FoldedText {
+  const chars = Array.from(raw);
+  const offsets: number[] = [];
+  let plain = "";
+  chars.forEach((c, i) => {
+    if (!fold(c)) return;
+    for (let j = 0; j < c.length; j++) offsets.push(i);
+    plain += c;
+  });
+  return { chars, offsets, plain };
+}
+
+function getFoldedBlock(block: { text?: string }): FoldedText {
+  const raw = block.text || "";
+  const cached = foldedBlockCache.get(block);
+  if (cached && cached.raw === raw) return cached.folded;
+  const folded = buildFoldedText(raw);
+  foldedBlockCache.set(block, { raw, folded });
+  return folded;
+}
+
 // 保留码点偏移，按空白/标点折叠后匹配文本（用于 SVG 多行选区定位等）。
 export function findFoldedRange(
   source: string,
@@ -91,17 +123,7 @@ export function locateHighlights(
   const found: Highlight[] = [],
     missing: Highlight[] = [];
   if (!items.length) return { found, missing };
-  const docs = blocks.map((b) => {
-    const chars = Array.from(b.text || "");
-    const offsets: number[] = [];
-    let plain = "";
-    chars.forEach((c, i) => {
-      if (!fold(c)) return;
-      for (let j = 0; j < c.length; j++) offsets.push(i);
-      plain += c;
-    });
-    return { chars, offsets, plain };
-  });
+  const docs = blocks.map(getFoldedBlock);
   for (const h of items) {
     if (h.blockIndex < 0 || (!h.anchor && h.endOffset <= h.startOffset))
       continue;

@@ -2,6 +2,7 @@ import {
   CheckSquare,
   Clock,
   Copy,
+  Highlighter,
   MessageSquarePlus,
   PenLine,
   Sparkles,
@@ -13,6 +14,25 @@ import { api, fmtDuration, type Highlight, type HighlightColor, type LessonDetai
 import { formatShortcut } from "../../utils/platform";
 import { HIGHLIGHT_COLORS } from "./palette";
 import { citation, type Anchor } from "./offsets";
+
+export const LAST_HL_COLOR_KEY = "dedao-last-hl-color";
+
+const VALID_HL_COLORS = new Set<HighlightColor>(["amber", "celadon", "indigo", "crimson"]);
+
+export function readLastHighlightColor(): HighlightColor {
+  try {
+    const raw = window.localStorage.getItem(LAST_HL_COLOR_KEY) as HighlightColor | null;
+    if (raw && VALID_HL_COLORS.has(raw)) return raw;
+  } catch {}
+  return "amber";
+}
+
+export function saveLastHighlightColor(color: HighlightColor): void {
+  if (!VALID_HL_COLORS.has(color)) return;
+  try {
+    window.localStorage.setItem(LAST_HL_COLOR_KEY, color);
+  } catch {}
+}
 
 export type ToolbarTarget =
   | {
@@ -94,8 +114,9 @@ export function SelectionToolbar({
 
   const [noteOpen, setNoteOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState("");
-  const [pickedColor, setPickedColor] = useState<HighlightColor>("amber");
+  const [pickedColor, setPickedColor] = useState<HighlightColor>(() => readLastHighlightColor());
   const [capturedAudioTime, setCapturedAudioTime] = useState<number>(-1);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number; below: boolean }>({
     left: -9999,
@@ -105,6 +126,7 @@ export function SelectionToolbar({
 
   // 切换目标时重置内联抽屉状态
   useEffect(() => {
+    setConfirmDelete(false);
     if (!target) {
       setNoteOpen(false);
       setNoteDraft("");
@@ -116,7 +138,7 @@ export function SelectionToolbar({
       setNoteOpen(Boolean(target.openNoteInitially));
       setCapturedAudioTime(target.highlight.audioTime);
     } else {
-      setPickedColor("amber");
+      setPickedColor(readLastHighlightColor());
       setNoteDraft("");
       setNoteOpen(false);
       setCapturedAudioTime(liveAudioTime >= 0 ? Math.floor(liveAudioTime) : -1);
@@ -177,9 +199,32 @@ export function SelectionToolbar({
 
   const selectedText = target.mode === "selection" ? target.anchor.text : target.highlight.text;
 
+  const handlePrimaryHighlight = async () => {
+    if (busy || target.mode !== "selection") return;
+    const color = readLastHighlightColor();
+    setPickedColor(color);
+    saveLastHighlightColor(color);
+    setBusy(true);
+    try {
+      const audioSec = liveAudioTime >= 0 ? Math.floor(liveAudioTime) : -1;
+      await onCreateHighlight({
+        anchor: target.anchor,
+        color,
+        note: noteDraft.trim(),
+        isQuote: Boolean(noteDraft.trim()),
+        audioTime: audioSec,
+      });
+      window.getSelection()?.removeAllRanges();
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSwatchClick = async (color: HighlightColor) => {
     if (busy) return;
     setPickedColor(color);
+    saveLastHighlightColor(color);
     if (noteOpen && target.mode === "selection") {
       // 正在写新笔记时点颜色仅切换预设色，等点保存一起提交
       return;
@@ -273,11 +318,21 @@ export function SelectionToolbar({
     onClose();
   };
 
+  const handleDeleteClick = () => {
+    if (target.mode !== "existing" || busy) return;
+    if (target.highlight.note && target.highlight.note.trim().length > 0 && !confirmDelete) {
+      setConfirmDelete(true);
+      return;
+    }
+    void handleDelete();
+  };
+
   const handleDelete = async () => {
     if (target.mode !== "existing" || busy) return;
     setBusy(true);
     try {
       await onDeleteHighlight(target.highlight.id);
+      setConfirmDelete(false);
       onClose();
     } finally {
       setBusy(false);
@@ -324,6 +379,29 @@ export function SelectionToolbar({
       }}
     >
       <div className="dd-sel-row">
+        {target.mode === "selection" ? (
+          <button
+            type="button"
+            className="dd-sel-action dd-sel-primary-hl"
+            data-testid="sel-highlight-btn"
+            title={`按上次颜色一键划线`}
+            disabled={busy}
+            onClick={() => void handlePrimaryHighlight()}
+          >
+            <Highlighter size={13} />
+            <span
+              aria-hidden="true"
+              className="dd-sel-primary-dot"
+              style={{
+                background:
+                  HIGHLIGHT_COLORS.find((c) => c.id === pickedColor)?.dotVar ||
+                  "var(--hl-amber-line)",
+              }}
+            />
+            <span>划线</span>
+          </button>
+        ) : null}
+
         <div className="dd-sel-swatches" role="group" aria-label="划线颜色">
           {HIGHLIGHT_COLORS.map((c) => (
             <button
@@ -400,16 +478,39 @@ export function SelectionToolbar({
         {target.mode === "existing" ? (
           <>
             <span className="dd-sel-sep" />
-            <button
-              type="button"
-              className="dd-sel-action is-danger"
-              title="删除划线"
-              aria-label="删除划线"
-              data-testid="sel-delete-btn"
-              onClick={() => void handleDelete()}
-            >
-              <Trash2 size={13} />
-            </button>
+            {confirmDelete ? (
+              <div className="dd-sel-confirm-group" data-testid="sel-delete-confirm-group">
+                <button
+                  type="button"
+                  className="dd-sel-action dd-sel-confirm-btn"
+                  data-testid="sel-delete-confirm"
+                  disabled={busy}
+                  onClick={() => void handleDelete()}
+                >
+                  确认删除
+                </button>
+                <button
+                  type="button"
+                  className="dd-sel-action dd-sel-cancel-btn"
+                  data-testid="sel-delete-cancel"
+                  disabled={busy}
+                  onClick={() => setConfirmDelete(false)}
+                >
+                  取消
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="dd-sel-action is-danger"
+                title="删除划线"
+                aria-label="删除划线"
+                data-testid="sel-delete-btn"
+                onClick={handleDeleteClick}
+              >
+                <Trash2 size={13} />
+              </button>
+            )}
           </>
         ) : null}
       </div>

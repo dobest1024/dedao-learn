@@ -331,6 +331,36 @@ func (f *fakeBackend) EbookNotes(_ string) ([]EbookNote, error) {
 	return []EbookNote{{Text: "系统1快而直觉", Note: "警惕启发法偏见", ChapterTitle: "第一章", CreateTime: 1700000200}}, nil
 }
 
+func (f *fakeBackend) AIChannelOverview(channelID int) (*AIChannelOverview, error) {
+	return &AIChannelOverview{
+		Info: AIChannelInfo{
+			ChannelID:        channelID,
+			Title:            "AI 学习圈",
+			Description:      "系统学习 AI",
+			Logo:             "https://pic.example.com/ai-logo.png",
+			IsVip:            true,
+			TotalSubscribers: 12000,
+			SellingPoints:    []AIChannelSellingPoint{{CountDesc: "100+", Name: "实战课"}},
+			Tips:             []string{"会员有效期至 2027-01-09"},
+		},
+		Vip: AIChannelVip{
+			IsVip: true,
+			Tip:   "会员有效期至 2027-01-09",
+		},
+		Categories: []AIChannelCategory{},
+	}, nil
+}
+
+func (f *fakeBackend) AIChannelTopicDetail(topicID int) (*AIChannelTopic, error) {
+	return &AIChannelTopic{
+		ID:          topicID,
+		Title:       "Agent 实战",
+		ContentType: "lesson",
+		Length:      1,
+		Items:       []AIChannelItem{},
+	}, nil
+}
+
 // ───────────────────────── 测试辅助 ─────────────────────────
 
 func apiCall(t *testing.T, baseURL, method, path string, body any) (int, map[string]any, http.Header) {

@@ -14,6 +14,7 @@ import {
   Plus,
   Search,
   Send,
+  Settings as SettingsIcon,
   Sparkles,
   Square,
   Trash2,
@@ -35,8 +36,10 @@ import {
   type TopicSynthesizeResp,
 } from "../../api/learnApi";
 import { useAppStore } from "../../stores/app";
+import { classifyAiError } from "../../utils/aiErrorAction";
 import { formatShortcut } from "../../utils/platform";
 import { Button, Dialog, EmptyState, Spinner } from "../common";
+import { VoiceDictateButton } from "../common/VoiceDictateButton";
 import { MarkdownBody } from "../companion/markdown";
 import "./topics.css";
 
@@ -379,6 +382,7 @@ export function TopicsView({ api: apiOverride, onOpenSource, initialTopicId }: T
   const [streaming, setStreaming] = useState(false);
   const [streamText, setStreamText] = useState("");
   const [streamCites, setStreamCites] = useState<LearnCitation[]>([]);
+  const [chatError, setChatError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -587,6 +591,7 @@ export function TopicsView({ api: apiOverride, onOpenSource, initialTopicId }: T
     const userMsg: AiThreadMessage = { role: "user", content: q, createdAt: Math.floor(Date.now() / 1000) };
     setMessages((m) => [...m, userMsg]);
     setInput("");
+    setChatError(null);
     setStreaming(true);
     setStreamText("");
     setStreamCites([]);
@@ -613,7 +618,9 @@ export function TopicsView({ api: apiOverride, onOpenSource, initialTopicId }: T
       );
     } catch (e) {
       if ((e as Error).name !== "AbortError") {
-        toast((e as Error).message || "对话失败", "error");
+        const msg = (e as Error).message || "对话失败";
+        setChatError(msg);
+        toast(msg, "error");
       }
     } finally {
       if (abortRef.current === ctrl) abortRef.current = null;
@@ -633,6 +640,8 @@ export function TopicsView({ api: apiOverride, onOpenSource, initialTopicId }: T
     stop();
     applyThread(undefined);
   };
+
+  const chatErrorGuidance = useMemo(() => classifyAiError(chatError, "ai"), [chatError]);
 
   const onInputKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== "Enter") return;
@@ -994,6 +1003,36 @@ export function TopicsView({ api: apiOverride, onOpenSource, initialTopicId }: T
               </div>
 
               <div className="dd-tp-composer">
+                {chatError && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      padding: "6px 8px",
+                      marginBottom: 6,
+                      borderRadius: 7,
+                      border: "1px solid var(--border)",
+                      background: "var(--list)",
+                      fontSize: 12,
+                      color: "var(--accent)",
+                    }}
+                    role="alert"
+                  >
+                    <span>{chatError}</span>
+                    {chatErrorGuidance && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={<SettingsIcon size={12} />}
+                        onClick={() => navigate({ view: "settings", tab: chatErrorGuidance.section })}
+                      >
+                        {chatErrorGuidance.ctaLabel}
+                      </Button>
+                    )}
+                  </div>
+                )}
                 <textarea
                   rows={3}
                   value={input}
@@ -1004,7 +1043,16 @@ export function TopicsView({ api: apiOverride, onOpenSource, initialTopicId }: T
                   data-testid="topic-chat-input"
                 />
                 <div className="dd-tp-composer-foot">
-                  <span className="dd-tp-muted">{formatShortcut("Enter")} 发送</span>
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <VoiceDictateButton
+                      onTranscript={(t) =>
+                        setInput((prev) => (prev.trim() ? `${prev.trimEnd()} ${t}` : t))
+                      }
+                      disabled={streaming || (sources.length === 0 && messages.length === 0)}
+                      size="sm"
+                    />
+                    <span className="dd-tp-muted">{formatShortcut("Enter")} 发送</span>
+                  </div>
                   {streaming ? (
                     <Button size="sm" variant="secondary" icon={<Square size={11} />} onClick={stop}>
                       停止

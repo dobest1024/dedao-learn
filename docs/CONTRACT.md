@@ -293,6 +293,18 @@ func (c *Client) Recent(uidHazy string, maxID int64, size int) (*RecentPage, err
 - `POST /api/library/batch-prefetch` `{productEnids:string[]}`（空 400；未登录 401；去重追加入队，已结束条目可重新入队）→ `BatchPrefetchStatus`；`GET /api/library/batch-prefetch` → `BatchPrefetchStatus = {status:"idle"|"running"|"done"|"paused", currentEnid, doneProducts, totalProducts, cachedLessons, totalLessons, items:[{enid, title, kind, status:"queued"|"running"|"done"|"skipped"|"paused", cachedLessons, totalLessons, error?}], error?}`；`DELETE /api/library/batch-prefetch` → `{stopped:bool, status}`
   - 单实例串行后台队列：电子书与 `in_library=0`（未购）条目直接 `skipped` 零请求；已缓存讲跳过；每次上游请求前礼让前台并与单课预取共享节流，间隔 ≥ 1.8s；单讲 forbidden 跳过（该课记 done 并在 `error` 注明「N 讲无权限已跳过」），同课连续 2 讲 forbidden 跳过整门课；遇 401/429/496/captcha 立即熔断 `status:"paused"`（当前课 paused，后续保持 queued，再次 POST 继续）；`Server.Close()` 干净取消。
 
+**得到 AI 学习圈 & 深度学习体验升级（2026-12）**
+- **AI 学习圈（纯只读，6h TTL 缓存）**：
+  - `GET /api/aichannel/overview?refresh=0|1` → `{info:{channelId, title, description, logo, isVip, totalSubscribers, sellingPoints:[{countDesc, name}], tips:[]}, vip:{isVip, surplusDays, isEverSubscribed, expireTime, tip}, categories:[{categoryId, categoryName, list:[AIChannelTopic]}]}`。`logo` / `cover` 经 `/api/img` 代理；`/sphere/v1/app/vip/info` 失败时优雅降级为 `vip.isVip = info.isVip` 及 `info.tips[0]`；缓存于 `entity_cache("aichannel_overview", "1000:uid:"+uid)`，过期且上游离线时回退旧缓存。
+  - `GET /api/aichannel/topic/{id}?refresh=0|1` → `{topic:{id, title, intro, description, length, contentType, items:[AIChannelItem]}}`，`AIChannelItem = {productType, productId, enId, classId, classEnId, title, cover, summary, difficultyLevel, hasVideo, hasLive, duration, progress, publishTime, learnCount, isRead, sourceName}`；缓存于 `entity_cache("aichannel_topic", "<id>:uid:"+uid)`（6h TTL，离线回退旧缓存）。
+- **多模态随文读图（Vision）**：`POST /api/ai/chat` 支持可选 `includeImages?:bool`（仅随本次内存请求附带最多 4 张本讲正文配图，不将 base64 持久化到 `ai_threads`）；SSE 末帧 `done` 附带 `{suggestions?:string[], imagesUsed?:int}`。
+- **合并存笔记 & 音频时间戳引用**：
+  - `POST /api/ai/merge-notes` `{title, sourceTitle?, items:[{question?, answer}](1..20), providerId?, model?}` → `{markdown, isFallback}`（无可用模型时本地结构化拼接降级）。
+  - `POST /api/brain/ask` 的 SSE `citations[]` 新增 `audioTime?:number`（`-1` 表示无音频时间点），`done` 帧附带 `{threadId?, suggestions?:string[]}`。
+- **矢量可检索 A4 PDF 导出**：
+  - `POST /api/export/pdf` `{title, text, fontFamily?, targetKey?, productEnid?, lessonKind?, lessonEnid?}` → 无可用 Chrome/Chromium 时返回 `{vector:false}`（前端回退 `pdf-lib`）；可用时渲染至 `<dataDir>/exports/` 并记录 `activity_history(kind="pdf_export")`，返回 `{vector:true, id, filename, url:"/api/exports/pdf/<name>", path, sizeBytes, base64}`。
+  - `GET /api/exports/pdf/{name}`：严格校验纯 `.pdf` 文件名并返回 `application/pdf`。
+
 
 ## 5. 前端约定（shell 与 reader 共用）
 

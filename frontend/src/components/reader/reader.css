@@ -681,6 +681,43 @@
   color: var(--hl-crimson-line);
 }
 
+.dd-sel-primary-hl {
+  font-weight: 600;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--accent-dot) 10%, var(--list));
+  border: 1px solid color-mix(in srgb, var(--accent-dot) 30%, var(--border));
+  padding: 0 9px;
+}
+
+.dd-sel-primary-hl:hover {
+  background: color-mix(in srgb, var(--accent-dot) 18%, var(--list));
+}
+
+.dd-sel-primary-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.dd-sel-confirm-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.dd-sel-confirm-btn {
+  color: var(--hl-crimson-line);
+  background: var(--hl-crimson-bg);
+  font-weight: 600;
+  padding: 0 8px;
+}
+
+.dd-sel-cancel-btn {
+  color: var(--muted);
+  padding: 0 7px;
+}
+
 /* 浮条内联笔记编辑抽屉（不叠第二层菜单） */
 .dd-sel-note-box {
   margin-top: 6px;

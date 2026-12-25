@@ -2338,6 +2338,40 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
       mockState.actions = mockState.actions.filter((a: any) => a.id !== seg[1]);
       return { deleted: true };
     }
+    case seg[0] === "ai" && seg[1] === "merge-notes" && method === "POST": {
+      const items = Array.isArray(body?.items) ? body.items : [];
+      const lines = [
+        `## ${String(body?.title || "精选学习笔记")}`,
+        "",
+        "### 核心结论",
+        ...items.map((it: any, idx: number) => `${idx + 1}. ${String(it?.answer || "").slice(0, 120)}`),
+        "",
+        "### 行动启发",
+        "- 结合当前工作场景挑选 1 条要点在 48 小时内试行。",
+      ];
+      return { markdown: lines.join("\n"), isFallback: true };
+    }
+    case seg[0] === "aichannel" && seg[1] === "overview" && method === "GET":
+      return getMockAIChannelOverview();
+    case seg[0] === "aichannel" && seg[1] === "topic" && Boolean(seg[2]) && method === "GET": {
+      const tid = Number(seg[2]);
+      const ov = getMockAIChannelOverview();
+      for (const cat of ov.categories) {
+        const found = cat.list.find((t) => t.id === tid);
+        if (found) return { topic: found };
+      }
+      return {
+        topic: {
+          id: tid,
+          title: `专题 #${tid}`,
+          intro: "精选实战内容",
+          description: "",
+          length: 1,
+          contentType: 1,
+          items: [ov.categories[0].list[0].items[0]],
+        },
+      };
+    }
     case seg[0] === "ai" && seg[1] === "feynman" && seg[2] === "quiz":
       return {
         questions: [
@@ -2491,6 +2525,7 @@ export async function mockBrainAsk(
     onCitations: (citations: any[]) => void;
     onDone: () => void;
     onError: (msg: string) => void;
+    onSuggestions?: (suggestions: string[]) => void;
   },
   signal?: AbortSignal,
 ): Promise<string> {
@@ -2506,6 +2541,7 @@ export async function mockBrainAsk(
       lessonTitle: "第 1 讲 · 稀缺与选择",
       author: products[0]?.author || "薛兆丰",
       blockIndex: 1,
+      audioTime: 125,
       snippet: PARAS[0],
       score: 0.94,
     },
@@ -2532,6 +2568,10 @@ export async function mockBrainAsk(
     });
     (handlers as any).onThreadId?.(t.id);
   }
+  handlers.onSuggestions?.([
+    "各位老师的观点有哪些关键分歧？",
+    "把这些共识整理成 3 条可执行清单",
+  ]);
   handlers.onDone();
   return full;
 }
@@ -2541,6 +2581,7 @@ export async function mockStream(
   body: any,
   onDelta: (d: string, full: string) => void,
   signal?: AbortSignal,
+  onDoneMeta?: (meta: { suggestions?: string[]; imagesUsed?: number }) => void,
 ): Promise<string> {
   const ctxTitle = body?.title ? `《${String(body.title)}》` : "当前内容";
   const engineTag = body?.providerId
@@ -2556,7 +2597,124 @@ export async function mockStream(
     full += ch;
     onDelta(ch, full);
   }
+  onDoneMeta?.({
+    suggestions: body?.question
+      ? ["能结合实际工作再举一个反例吗？", "这一观点最容易被误解的前提是什么？"]
+      : undefined,
+    imagesUsed: body?.includeImages ? 1 : 0,
+  });
   return full;
+}
+
+function getMockAIChannelOverview() {
+  const mkItem = (
+    productId: number,
+    enId: string,
+    title: string,
+    difficultyLevel: number,
+    productType = 65,
+    duration = 720,
+    progress = 0,
+  ) => ({
+    productType,
+    productId,
+    enId,
+    classId: 100 + productId,
+    classEnId: `ai_cls_${productId}`,
+    title,
+    cover: cover(title, productId),
+    summary: `围绕「${title}」的实战拆解与可复用工作流。`,
+    difficultyLevel,
+    hasVideo: productType === 65,
+    hasLive: false,
+    duration,
+    progress,
+    publishTime: now() - productId * DAY,
+    learnCount: 1200 + productId * 317,
+    isRead: progress >= 100,
+    sourceName: "得到 AI 学习圈",
+  });
+  return {
+    info: {
+      channelId: 1000,
+      title: "得到 AI 学习圈",
+      description: "精选 AI 实战课、工具教程与岗位工作流。",
+      logo: cover("AI", 2),
+      isVip: true,
+      totalSubscribers: 86420,
+      sellingPoints: [
+        { countDesc: "120+", name: "实战课程" },
+        { countDesc: "40+", name: "工具专题" },
+      ],
+      tips: ["会员有效期至 2027-01-09"],
+    },
+    vip: {
+      isVip: true,
+      surplusDays: 180,
+      isEverSubscribed: true,
+      expireTime: now() + 180 * DAY,
+      tip: "会员有效期至 2027-01-09",
+    },
+    categories: [
+      {
+        categoryId: 1,
+        categoryName: "主题找课",
+        list: [
+          {
+            id: 101,
+            title: "提示词工程与思维链",
+            intro: "掌握结构化提问与推理拆解。",
+            description: "",
+            length: 2,
+            contentType: 1,
+            items: [
+              mkItem(1, "ai_l_1", "结构化提示词的五要素", 1, 65, 640, 100),
+              mkItem(2, "ai_l_2", "多步推理与自我校验工作流", 2, 65, 920, 45),
+            ],
+          },
+          {
+            id: 102,
+            title: "AI Agent 实战",
+            intro: "从工具调用到自动化流水线。",
+            description: "",
+            length: 1,
+            contentType: 1,
+            items: [mkItem(3, "ai_l_3", "构建你的个人研究 Agent", 3, 66, 1800, 0)],
+          },
+        ],
+      },
+      {
+        categoryId: 2,
+        categoryName: "工具找课",
+        list: [
+          {
+            id: 201,
+            title: "写作与知识管理",
+            intro: "用 AI 搭建第二大脑。",
+            description: "",
+            length: 1,
+            contentType: 1,
+            items: [mkItem(4, "ai_l_4", "长文档精读与卡片化归档", 1, 65, 580, 20)],
+          },
+        ],
+      },
+      {
+        categoryId: 3,
+        categoryName: "岗位找课",
+        list: [
+          {
+            id: 301,
+            title: "产品与运营",
+            intro: "提效需求分析与数据复盘。",
+            description: "",
+            length: 1,
+            contentType: 1,
+            items: [mkItem(5, "ai_l_5", "用 AI 加速用户访谈洞察", 2, 65, 810, 0)],
+          },
+        ],
+      },
+    ],
+  };
 }
 
 

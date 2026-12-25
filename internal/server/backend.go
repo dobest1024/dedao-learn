@@ -381,6 +381,79 @@ type CatalogSearchResult struct {
 	List []CatalogItem `json:"list"`
 }
 
+// AIChannelSellingPoint 学习圈卖点统计项。
+type AIChannelSellingPoint struct {
+	CountDesc string `json:"countDesc"`
+	Name      string `json:"name"`
+}
+
+// AIChannelInfo 学习圈频道基础信息。
+type AIChannelInfo struct {
+	ChannelID        int                     `json:"channelId"`
+	Title            string                  `json:"title"`
+	Description      string                  `json:"description"`
+	Logo             string                  `json:"logo"`
+	IsVip            bool                    `json:"isVip"`
+	TotalSubscribers int                     `json:"totalSubscribers"`
+	SellingPoints    []AIChannelSellingPoint `json:"sellingPoints"`
+	Tips             []string                `json:"tips"`
+}
+
+// AIChannelVip 学习圈 VIP 与有效期信息。
+type AIChannelVip struct {
+	IsVip            bool   `json:"isVip"`
+	SurplusDays      int    `json:"surplusDays"`
+	IsEverSubscribed bool   `json:"isEverSubscribed"`
+	ExpireTime       int64  `json:"expireTime"`
+	Tip              string `json:"tip"`
+}
+
+// AIChannelItem 学习圈主题内的单条课程/单讲/视频/直播条目。
+type AIChannelItem struct {
+	ProductType     int     `json:"productType"`
+	ProductID       int     `json:"productId"`
+	EnID            string  `json:"enId"`
+	ClassID         int     `json:"classId"`
+	ClassEnID       string  `json:"classEnId"`
+	Title           string  `json:"title"`
+	Cover           string  `json:"cover"`
+	Summary         string  `json:"summary"`
+	DifficultyLevel int     `json:"difficultyLevel"`
+	HasVideo        bool    `json:"hasVideo"`
+	HasLive         bool    `json:"hasLive"`
+	Duration        int     `json:"duration"`
+	Progress        float64 `json:"progress"`
+	PublishTime     int64   `json:"publishTime"`
+	LearnCount      int     `json:"learnCount"`
+	IsRead          bool    `json:"isRead"`
+	SourceName      string  `json:"sourceName"`
+}
+
+// AIChannelTopic 学习圈二级主题。
+type AIChannelTopic struct {
+	ID          int             `json:"id"`
+	Title       string          `json:"title"`
+	Intro       string          `json:"intro"`
+	Description string          `json:"description"`
+	Length      int             `json:"length"`
+	ContentType string          `json:"contentType"`
+	Items       []AIChannelItem `json:"items"`
+}
+
+// AIChannelCategory 学习圈一级分类。
+type AIChannelCategory struct {
+	CategoryID   int              `json:"categoryId"`
+	CategoryName string           `json:"categoryName"`
+	List         []AIChannelTopic `json:"list"`
+}
+
+// AIChannelOverview 学习圈总览响应。
+type AIChannelOverview struct {
+	Info       AIChannelInfo       `json:"info"`
+	Vip        AIChannelVip        `json:"vip"`
+	Categories []AIChannelCategory `json:"categories"`
+}
+
 // Backend 抽象得到远端能力与账号会话管理（生产由 dedao+config 实现，测试由 FakeBackend 实现）。
 type Backend interface {
 	LoggedIn() bool
@@ -418,6 +491,9 @@ type Backend interface {
 	EbookInfo(enid string) (*EbookInfo, error)
 	EbookPages(enid, chapterID string, index int, layout EbookLayout) (*EbookChunk, error)
 	EbookNotes(enid string) ([]EbookNote, error)
+
+	AIChannelOverview(channelID int) (*AIChannelOverview, error)
+	AIChannelTopicDetail(topicID int) (*AIChannelTopic, error)
 }
 
 // ErrNotLoggedIn 未登录哨兵错误。

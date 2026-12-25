@@ -110,8 +110,11 @@ import type {
   TopicSynthesizeResp,
 } from "./learnTypes";
 
-/** 问书房流式回调：在原 handlers 基础上可选接收持久化后的 threadId */
-export type BrainAskHandlers = AskLibraryStreamHandlers & { onThreadId?: (threadId: string) => void };
+/** 问书房流式回调：在原 handlers 基础上可选接收持久化后的 threadId 与追问建议 */
+export type BrainAskHandlers = AskLibraryStreamHandlers & {
+  onThreadId?: (threadId: string) => void;
+  onSuggestions?: (suggestions: string[]) => void;
+};
 
 /** 问书房请求体（threadId/saveThread 开启 SQLite 持久化） */
 export interface BrainAskReq {
@@ -1035,6 +1038,98 @@ export interface AiChatReq {
   question: string;
   selection?: string;
   history: ChatMessage[];
+  includeImages?: boolean;
+}
+
+export interface AiChatDoneMeta {
+  suggestions?: string[];
+  imagesUsed?: number;
+}
+
+export interface MergeNotesItem {
+  question?: string;
+  answer: string;
+}
+
+export interface MergeNotesReq {
+  title: string;
+  sourceTitle?: string;
+  items: MergeNotesItem[];
+  providerId?: string;
+  model?: string;
+}
+
+export interface MergeNotesResp {
+  markdown: string;
+  isFallback: boolean;
+}
+
+// ───────────────────────── 得到 AI 学习圈 ─────────────────────────
+
+export interface AIChannelSellingPoint {
+  countDesc: string;
+  name: string;
+}
+
+export interface AIChannelInfo {
+  channelId: number;
+  title: string;
+  description: string;
+  logo: string;
+  isVip: boolean;
+  totalSubscribers: number;
+  sellingPoints: AIChannelSellingPoint[];
+  tips: string[];
+}
+
+export interface AIChannelVip {
+  isVip: boolean;
+  surplusDays: number;
+  isEverSubscribed: boolean;
+  expireTime: number;
+  tip: string;
+}
+
+export interface AIChannelItem {
+  productType: number;
+  productId: number;
+  enId: string;
+  classId: number;
+  classEnId: string;
+  title: string;
+  cover: string;
+  summary: string;
+  difficultyLevel: number;
+  hasVideo: boolean;
+  hasLive: boolean;
+  duration: number;
+  progress: number;
+  publishTime: number;
+  learnCount: number;
+  isRead: boolean;
+  sourceName: string;
+}
+
+export interface AIChannelTopic {
+  id: number;
+  title: string;
+  intro: string;
+  description: string;
+  length: number;
+  contentType: number;
+  items: AIChannelItem[];
+}
+
+export interface AIChannelCategory {
+  categoryId: number;
+  categoryName: string;
+  list: AIChannelTopic[];
+}
+
+export interface AIChannelOverview {
+  info: AIChannelInfo;
+  vip: AIChannelVip;
+  categories: AIChannelCategory[];
 }
 
 export interface AiGuideReq {
@@ -1210,10 +1305,11 @@ export async function streamSSE(
   onDelta: (delta: string, full: string) => void,
   signal?: AbortSignal,
   onSources?: (sources: ChatSourceRef[]) => void,
+  onDoneMeta?: (meta: AiChatDoneMeta) => void,
 ): Promise<string> {
   if (isMock) {
     const m = await loadMock();
-    return m.mockStream(path, body, onDelta, signal);
+    return m.mockStream(path, body, onDelta, signal, onDoneMeta);
   }
   await resolveBase();
   let res: Response;
@@ -1267,7 +1363,16 @@ export async function streamSSE(
       full += ev.delta;
       onDelta(ev.delta, full);
     }
-    return Boolean(ev.done);
+    if (ev.done) {
+      if (onDoneMeta) {
+        const meta: AiChatDoneMeta = {};
+        if (Array.isArray(ev.suggestions)) meta.suggestions = ev.suggestions as string[];
+        if (typeof ev.imagesUsed === "number") meta.imagesUsed = ev.imagesUsed;
+        onDoneMeta(meta);
+      }
+      return true;
+    }
+    return false;
   };
   for (;;) {
     const { done, value } = await reader.read();
@@ -1369,6 +1474,7 @@ export async function streamBrainAsk(
       handlers.onDelta(ev.delta);
     }
     if (typeof ev.threadId === "string" && ev.threadId) handlers.onThreadId?.(ev.threadId);
+    if (Array.isArray(ev.suggestions)) handlers.onSuggestions?.(ev.suggestions as string[]);
     if (ev.done) {
       handlers.onDone();
       return true;
@@ -1699,7 +1805,15 @@ export const api = {
     onDelta: (d: string, full: string) => void,
     signal?: AbortSignal,
     onSources?: (sources: ChatSourceRef[]) => void,
-  ) => streamSSE("/api/ai/chat", body, onDelta, signal, onSources),
+    onDoneMeta?: (meta: AiChatDoneMeta) => void,
+  ) => streamSSE("/api/ai/chat", body, onDelta, signal, onSources, onDoneMeta),
+  mergeNotes: (body: MergeNotesReq) => post<MergeNotesResp>("/api/ai/merge-notes", body),
+
+  // 得到 AI 学习圈
+  aiChannelOverview: (refresh = false) =>
+    get<AIChannelOverview>(`/api/aichannel/overview${qs({ refresh: refresh ? 1 : 0 })}`),
+  aiChannelTopic: (id: number, refresh = false) =>
+    get<{ topic: AIChannelTopic }>(`/api/aichannel/topic/${enc(String(id))}${qs({ refresh: refresh ? 1 : 0 })}`),
   aiGuide: (
     body: AiGuideReq,
     onDelta: (d: string, full: string) => void,

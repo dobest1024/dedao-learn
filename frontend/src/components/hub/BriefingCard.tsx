@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, type DailyBriefing } from "../../api/client";
 import { useAppStore } from "../../stores/app";
+import { classifyAiError } from "../../utils/aiErrorAction";
 import { ReadingTools } from "../common/ReadingTools";
-import { Newspaper, RefreshCw } from "lucide-react";
+import { Newspaper, RefreshCw, Settings as SettingsIcon } from "lucide-react";
 
 export function BriefingCard() {
   const [list, setList] = useState<DailyBriefing[]>([]);
@@ -132,7 +133,35 @@ export function BriefingCard() {
           </>
         )}
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && (() => {
+        const guidance = classifyAiError(error, "ai");
+        return (
+          <div
+            role="alert"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 8,
+              marginTop: 8,
+              fontSize: 12.5,
+              color: "var(--accent)",
+            }}
+          >
+            <span>{error}</span>
+            {guidance && (
+              <button
+                type="button"
+                className="sip-btn sip-btn--secondary sip-btn--sm"
+                onClick={() => navigate({ view: "settings", tab: guidance.section })}
+              >
+                <SettingsIcon size={12} /> {guidance.ctaLabel}
+              </button>
+            )}
+          </div>
+        );
+      })()}
       {item && (
         <>
           <div
