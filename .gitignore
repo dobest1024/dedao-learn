@@ -24,6 +24,7 @@ build/windows/nsis/MicrosoftEdgeWebview2Setup.exe
 /frontend/test-results/
 /bin/
 # 本地数据与凭据（绝不提交）
+/website/downloads/
 *.db
 *.db-wal
 *.db-shm

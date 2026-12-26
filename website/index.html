@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="frost-amber" data-mode="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>细品得到 DedaoSip — 得到课程深度学习与 AI 知识内化桌面工作台</title>
+    <meta
+      name="description"
+      content="细品得到（DedaoSip）是一款本地优先的得到课程、每天听本书、电子书与 AI 学习圈深度学习桌面软件。支持精准划线、本机模型伴读、问书房、专题活文档、思维模型诊断、FSRS 复习与只读 MCP 接口，支持 macOS 与 Windows。"
+    />
+    <meta property="og:title" content="细品得到 DedaoSip — 把听过的课，酿成自己的知识体系" />
+    <meta
+      property="og:description"
+      content="支持得到课程、听书、电子书与 AI 学习圈的本地精读与 AI 伴读工作台，数据仅存于你的硬盘。"
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://dedao.gundy.cn/" />
+    <meta property="og:image" content="https://dedao.gundy.cn/assets/screens/reader.jpg" />
+    <link rel="icon" type="image/png" href="./assets/favicon.png" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a href="#top" class="brand" aria-label="细品得到首页">
+          <img src="./assets/logo.png" alt="细品得到图标" class="brand-logo" width="30" height="30" />
+          <span class="brand-name">细品得到</span>
+          <span class="brand-sub">DedaoSip</span>
+        </a>
+
+        <nav class="nav-links" aria-label="主导航">
+          <a href="#desk">精读工作台</a>
+          <a href="#brain">AI 知识大脑</a>
+          <a href="#privacy">本地与隐私</a>
+          <a href="#download">下载安装</a>
+          <a href="#faq">常见问题</a>
+        </nav>
+
+        <div class="header-actions">
+          <div class="theme-bar" role="group" aria-label="切换阅读纸色">
+            <button type="button" class="theme-dot-btn" data-theme-id="frost-amber" aria-pressed="true" title="霜银琥珀">
+              <span style="background: #d96814"></span>
+            </button>
+            <button type="button" class="theme-dot-btn" data-theme-id="pure-ink" aria-pressed="false" title="素纸纯墨">
+              <span style="background: #111111"></span>
+            </button>
+            <button type="button" class="theme-dot-btn" data-theme-id="cloud-indigo" aria-pressed="false" title="云石深靛">
+              <span style="background: #1d58c9"></span>
+            </button>
+            <button type="button" class="theme-dot-btn" data-theme-id="bone-seal" aria-pressed="false" title="骨瓷朱印">
+              <span style="background: #be123c"></span>
+            </button>
+            <button type="button" class="theme-dot-btn" data-theme-id="celadon-rain" aria-pressed="false" title="雨霁天青">
+              <span style="background: #1c6b5f"></span>
+            </button>
+            <button type="button" class="mode-toggle-btn" id="mode-toggle" title="切换浅色或深色外观">
+              夜间
+            </button>
+          </div>
+
+          <a href="#download" class="btn btn-primary btn-sm">下载桌面版</a>
+        </div>
+      </div>
+    </header>
+
+    <main id="top">
+      <!-- Hero -->
+      <section class="hero">
+        <div class="wrap">
+          <div class="hero-top">
+            <h1 class="hero-title">把听过的课，酿成自己的知识体系。</h1>
+            <p class="hero-lead">
+              细品得到（DedaoSip）是一款本地优先的得到桌面精读工作台。把你的已购课程、每天听本书、电子书与
+              AI 学习圈统一收进安静的三栏书房，配合精准划线、本机 AI 伴读、跨课问书房与 FSRS
+              间隔复习，让每一讲都不再听完即忘。
+            </p>
+
+            <div class="hero-actions">
+              <a id="hero-primary-dl" href="#download" class="btn btn-primary">下载桌面客户端</a>
+              <a id="hero-secondary-dl" href="#download" class="btn btn-secondary">查看全部版本与校验值</a>
+            </div>
+
+            <div class="hero-meta">
+              <span id="hero-version-text">当前版本 v0.1.0</span>
+              <span>支持 macOS 13+ (Apple Silicon) 与 Windows 10/11 (64 位)</span>
+              <span>本地 SQLite 存储，零云端中转</span>
+            </div>
+          </div>
+
+          <div class="showcase" aria-label="界面功能预览">
+            <div class="showcase-tabs" role="tablist" aria-label="切换软件界面">
+              <button type="button" role="tab" class="showcase-tab is-active" aria-selected="true" data-screen="reader">
+                三栏精读与原声摘录
+              </button>
+              <button type="button" role="tab" class="showcase-tab" aria-selected="false" data-screen="course">
+                长文沉浸与精选留言
+              </button>
+              <button type="button" role="tab" class="showcase-tab" aria-selected="false" data-screen="ask">
+                问书房跨课检索
+              </button>
+              <button type="button" role="tab" class="showcase-tab" aria-selected="false" data-screen="topics">
+                专题研究活文档
+              </button>
+              <button type="button" role="tab" class="showcase-tab" aria-selected="false" data-screen="models">
+                思维模型决策台
+              </button>
+              <button type="button" role="tab" class="showcase-tab" aria-selected="false" data-screen="review">
+                FSRS 间隔复习
+              </button>
+              <button type="button" role="tab" class="showcase-tab" aria-selected="false" data-screen="mcp">
+                本机只读 MCP
+              </button>
+            </div>
+
+            <div class="window-frame">
+              <div class="window-bar">
+                <span class="window-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="window-caption" id="showcase-bar-title">细品得到 · 三栏精读、听读锚点与右侧伴读</span>
+                <button type="button" class="window-zoom-hint" id="showcase-zoom-btn">查看大图</button>
+              </div>
+              <div class="window-viewport" id="showcase-viewport">
+                <img
+                  id="showcase-img"
+                  src="./assets/screens/reader.jpg"
+                  alt="细品得到三栏精读、划线原声摘录与右侧 AI 伴读界面"
+                />
+              </div>
+            </div>
+
+            <p class="showcase-summary" id="showcase-summary">
+              左栏课程目录、中间高定排版正文、右侧 AI 伴读与关联旧知同屏协作；听课时按下快捷键即可连同当前原声时间点一并记下想法。
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 精读工作台 -->
+      <section class="band band--tinted" id="desk">
+        <div class="wrap">
+          <div class="section-head">
+            <h2 class="section-title">一张真正适合长文精读的桌面书桌</h2>
+            <p class="section-desc">
+              不是网页套壳，而是围绕长时间专注阅读重新打磨的原生桌面体验。你买过的每一门课、每一本听书与电子书，都会随着翻阅沉淀到本地数据库。
+            </p>
+          </div>
+
+          <div class="desk-grid">
+            <ul class="feature-list">
+              <li>
+                <h3>得到全品类一站收齐</h3>
+                <p>
+                  完整覆盖已购课程、每天听本书（直达万字完整文稿与听书会员评论）、电子书架、官方全库探索，以及得到 AI 学习圈专题与加密视频课的流畅 HLS 播放。
+                </p>
+              </li>
+              <li>
+                <h3>离线持久化与智能增量刷新</h3>
+                <p>
+                  读过的课程目录、单讲文稿与电子书章节自动写入本地 SQLite；电子书打开后后台静默缓存整本章节，翻页零等待；连载中的课程会在过期后自动更新目录，也可以一键离线转存 MP3。
+                </p>
+              </li>
+              <li>
+                <h3>像纸书一样的排版与键鼠翻页</h3>
+                <p>
+                  内置五套四字护眼纸色与深色模式，支持宋体、楷体、黑体、行高与「全面撑开」版心切换；电子书支持上下滚动与左右分页双模式，方向键、空格、点击侧边均可流畅翻页。
+                </p>
+              </li>
+              <li>
+                <h3>精准锚点划线与 20 步撤销</h3>
+                <p>
+                  四色划线记忆上次配色，自带原声时间锚点回跳、20 步 Command/Ctrl+Z 撤销与有笔记删除确认；文内配图支持右键复制或保存原图。
+                </p>
+              </li>
+            </ul>
+
+            <aside class="paper-sample" aria-label="软件纸色与划线交互体验">
+              <div class="paper-sample-bar">
+                <span>试试切换软件原装划线颜色</span>
+                <div class="hl-swatches" role="group" aria-label="选择划线配色">
+                  <button type="button" class="hl-swatch is-active" data-hl-pick="amber">
+                    <i style="background: #d97706"></i>琥珀
+                  </button>
+                  <button type="button" class="hl-swatch" data-hl-pick="celadon">
+                    <i style="background: #1c7c6e"></i>天青
+                  </button>
+                  <button type="button" class="hl-swatch" data-hl-pick="indigo">
+                    <i style="background: #2563eb"></i>深靛
+                  </button>
+                  <button type="button" class="hl-swatch" data-hl-pick="crimson">
+                    <i style="background: #be123c"></i>朱印
+                  </button>
+                </div>
+              </div>
+
+              <div class="paper-sample-body">
+                <div class="paper-sample-kicker">示例排版 · 五套桌面纸色实时同步</div>
+                <h3 class="paper-sample-title">第 1 讲 · 机会成本与沉没成本</h3>
+                <p>
+                  经济学里最核心的概念之一是机会成本：
+                  <span class="sample-hl" id="sample-hl-span" data-hl="amber"
+                    >当我们做出任何一个选择时，真实成本不是已经付出的沉没成本，而是因此放弃的最高价值备选方案。</span
+                  >
+                </p>
+                <p>
+                  做长期决策时，永远看下一步边际投入带来的新增回报，而不是死守过去的承诺。
+                </p>
+                <div class="sample-note-box">
+                  <strong>我的批注 · 04:18 原声锚点：</strong>
+                  每次季度排期或项目取舍前，强制把「放弃的次优项」写进决策清单，再进入 FSRS 间隔复习队列。
+                </div>
+              </div>
+
+              <div class="theme-pills" role="group" aria-label="体验五套四字纸色主题">
+                <button type="button" class="theme-pill" data-theme-id="frost-amber" aria-pressed="true">
+                  <i style="background: #d96814"></i>霜银琥珀
+                </button>
+                <button type="button" class="theme-pill" data-theme-id="pure-ink" aria-pressed="false">
+                  <i style="background: #111111"></i>素纸纯墨
+                </button>
+                <button type="button" class="theme-pill" data-theme-id="cloud-indigo" aria-pressed="false">
+                  <i style="background: #1d58c9"></i>云石深靛
+                </button>
+                <button type="button" class="theme-pill" data-theme-id="bone-seal" aria-pressed="false">
+                  <i style="background: #be123c"></i>骨瓷朱印
+                </button>
+                <button type="button" class="theme-pill" data-theme-id="celadon-rain" aria-pressed="false">
+                  <i style="background: #1c6b5f"></i>雨霁天青
+                </button>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- AI 知识大脑 -->
+      <section class="band" id="brain">
+        <div class="wrap">
+          <div class="section-head">
+            <h2 class="section-title">在 AI 时代，把「听完一门课」变成「能调动整个书房」</h2>
+            <p class="section-desc">
+              兼容本机免费模型与主流云端接口，不需要把课程搬到外部软件，所有追问、提炼、对照与复习都在原文旁边完成。
+            </p>
+          </div>
+
+          <div class="brain-rows">
+            <article class="brain-row">
+              <h3>本机模型与多模态伴读</h3>
+              <p>
+                自由接入本机 Ollama / LM Studio、OpenAI 兼容接口、Anthropic 或本地 CLI。对话时可附带正文配图多模态读图、语音口述提问，一键生成概念视觉图解、短视频讲解或导出矢量可检索 A4 学习笔记 PDF。
+              </p>
+              <div class="brain-tags">
+                <span class="brain-tag">本机模型</span>
+                <span class="brain-tag">多模态读图</span>
+                <span class="brain-tag">矢量 A4 PDF</span>
+                <span class="brain-tag">语音口述</span>
+              </div>
+            </article>
+
+            <article class="brain-row">
+              <h3>问书房与记忆闪电</h3>
+              <p>
+                针对一个真实问题同时检索你已缓存的全部课程、听书、电子书与历史划线，给出带出处和音频时间点回跳的多视角对照报告；阅读新讲时自动弹出「记忆闪电」，把今天读到的观点与过去学过的旧知连成网络。
+              </p>
+              <div class="brain-tags">
+                <span class="brain-tag">本地 RAG</span>
+                <span class="brain-tag">时间锚点回跳</span>
+                <span class="brain-tag">跨讲旧知关联</span>
+              </div>
+            </article>
+
+            <article class="brain-row">
+              <h3>专题活文档与思维模型</h3>
+              <p>
+                把分散在不同课程和书里的资料装进同一个专题研究本，边追问边演进持续生长的「活文档」；从日常划线里抽取出可复用的思维模型，遇到工作或生活难题时直接在决策诊断台调用多个模型联合剖析。
+              </p>
+              <div class="brain-tags">
+                <span class="brain-tag">专题研究本</span>
+                <span class="brain-tag">思维模型库</span>
+                <span class="brain-tag">多模型诊断</span>
+              </div>
+            </article>
+
+            <article class="brain-row">
+              <h3>费曼自测与 FSRS 复习</h3>
+              <p>
+                读完一讲不想走过场，打开「考考我」接受苏格拉底式多轮追问；重要划线和笔记自动进入 FSRS 科学间隔复习队列，结合每日行动清单与学习统计周报，让输入真正落地成改变。
+              </p>
+              <div class="brain-tags">
+                <span class="brain-tag">费曼苏格拉底</span>
+                <span class="brain-tag">FSRS 复习</span>
+                <span class="brain-tag">行动清单</span>
+              </div>
+            </article>
+
+            <article class="brain-row">
+              <h3>本机只读 MCP 接口</h3>
+              <p>
+                内置仅绑定 127.0.0.1 且带 Bearer Token 鉴权的本地只读 MCP 服务。一键复制配置即可让 Claude Code、Codex 或 Cursor 直接搜索你的书房、阅读划线笔记与学习画像 MEMORY.md，外部 Agent 无法修改你的任何得到账号数据。
+              </p>
+              <div class="brain-tags">
+                <span class="brain-tag">Claude Code</span>
+                <span class="brain-tag">Codex</span>
+                <span class="brain-tag">Cursor</span>
+                <span class="brain-tag">仅本机只读</span>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- 本地与隐私 -->
+      <section class="band band--tinted" id="privacy">
+        <div class="wrap">
+          <div class="section-head">
+            <h2 class="section-title">本地优先架构，账号与笔记只留在你的硬盘</h2>
+            <p class="section-desc">
+              细品得到没有任何自建云端业务服务器，不收集学习行为，也不上传你的登录凭证。
+            </p>
+          </div>
+
+          <div class="spec-grid">
+            <div class="spec-item">
+              <div class="spec-label">认证与网络路径</div>
+              <h3 class="spec-title">扫码直连官方接口，零中转代理</h3>
+              <p class="spec-body">
+                登录凭证仅以 0600 权限保存在本机数据目录中，除你本人主动点击发表课程留言外，对得到上游全部只读，绝不经过第三方服务器。
+              </p>
+            </div>
+
+            <div class="spec-item">
+              <div class="spec-label">数据所有权</div>
+              <h3 class="spec-title">标准 SQLite 落盘，随时可导出带走</h3>
+              <p class="spec-body">
+                所有文稿缓存、划线、笔记、AI 历史对话、思维模型与复习卡片均保存在本地单一 SQLite 数据库中，支持一键导出 Markdown 笔记与可检索矢量 PDF。
+              </p>
+            </div>
+
+            <div class="spec-item">
+              <div class="spec-label">多账号边界</div>
+              <h3 class="spec-title">账号级物理视图隔离</h3>
+              <p class="spec-body">
+                支持在同一台电脑上切换多个得到账号，划线、笔记、AI 对话草稿、学习记录与同步分片均按账号严格隔离，互不串号。
+              </p>
+            </div>
+
+            <div class="spec-item">
+              <div class="spec-label">多端同步</div>
+              <h3 class="spec-title">自托管 WebDAV 与 GitHub Gist 同步</h3>
+              <p class="spec-body">
+                如果你想在公司 Mac 与家里 Windows 之间同步笔记、专题与复习进度，只需填入你自己的 WebDAV（如坚果云/NAS）或私有 GitHub Gist，数据完全由你掌控。
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 下载与安装 -->
+      <section class="band" id="download">
+        <div class="wrap">
+          <div class="section-head">
+            <h2 class="section-title">下载细品得到桌面版</h2>
+            <p class="section-desc">
+              基于 Wails v3 构建的原生轻量桌面客户端，不捆绑臃肿的 Electron 内核，启动即用。
+            </p>
+          </div>
+
+          <div class="download-grid">
+            <div class="download-panel" id="panel-mac">
+              <div>
+                <div class="download-os">
+                  <h3>macOS 版</h3>
+                  <span class="os-badge" id="badge-mac">Apple Silicon (M 系列)</span>
+                </div>
+                <p class="download-reqs">
+                  支持 macOS 13.0 及以上系统（M1 / M2 / M3 / M4 芯片）。包含标准 `.dmg` 安装镜像，拖入「应用程序」即可使用。
+                </p>
+              </div>
+
+              <div>
+                <div class="download-btns">
+                  <a
+                    id="dl-mac-dmg"
+                    href="./downloads/DedaoSip-0.1.0-arm64.dmg"
+                    class="btn btn-primary"
+                    download
+                  >
+                    下载 macOS 安装镜像 (.dmg)
+                  </a>
+                </div>
+                <div class="checksum-row">
+                  <span class="checksum-val" id="sha-mac-dmg">SHA-256 加载中…</span>
+                  <button type="button" class="copy-mini" data-copy-target="sha-mac-dmg">复制校验值</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="download-panel" id="panel-win">
+              <div>
+                <div class="download-os">
+                  <h3>Windows 版</h3>
+                  <span class="os-badge" id="badge-win">64 位 (x64)</span>
+                </div>
+                <p class="download-reqs">
+                  支持 Windows 10 / 11（64 位），基于系统自带 Edge WebView2 运行。提供标准安装程序与绿色单文件版两种形态。
+                </p>
+              </div>
+
+              <div>
+                <div class="download-btns">
+                  <a
+                    id="dl-win-installer"
+                    href="./downloads/DedaoSip-0.1.0-windows-amd64-installer.exe"
+                    class="btn btn-primary"
+                    download
+                  >
+                    下载安装版 (.exe)
+                  </a>
+                  <a
+                    id="dl-win-portable"
+                    href="./downloads/DedaoSip-0.1.0-windows-amd64-portable.exe"
+                    class="btn btn-secondary"
+                    download
+                  >
+                    绿色单文件版
+                  </a>
+                </div>
+                <div class="checksum-row">
+                  <span class="checksum-val" id="sha-win-installer">SHA-256 加载中…</span>
+                  <button type="button" class="copy-mini" data-copy-target="sha-win-installer">复制校验值</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="steps-block">
+            <h3 class="steps-heading">首次安装与启动说明</h3>
+            <div class="steps-grid">
+              <div class="step-item">
+                <div class="step-num">01</div>
+                <h4>下载并安装应用</h4>
+                <p>
+                  macOS 打开 `.dmg` 将 `DedaoSip.app` 拖进「应用程序」；Windows 双击安装程序按提示完成（如 SmartScreen 提示未知发布者，点击「更多信息」再选「仍要运行」）。
+                </p>
+              </div>
+
+              <div class="step-item">
+                <div class="step-num">02</div>
+                <h4>macOS 首次解除未公证拦截</h4>
+                <p>
+                  当前独立分发版本采用本地自签名，若 macOS 提示「无法验证开发者」或「已损坏」，在终端运行一次以下命令即可正常打开：
+                </p>
+                <div class="cmd-box">
+                  <code id="mac-xattr-cmd">xattr -cr /Applications/DedaoSip.app</code>
+                  <button type="button" class="copy-mini" data-copy-text="xattr -cr /Applications/DedaoSip.app">复制</button>
+                </div>
+              </div>
+
+              <div class="step-item">
+                <div class="step-num">03</div>
+                <h4>扫码登录，可选配本机 AI</h4>
+                <p>
+                  打开软件后可先免登录浏览官方全库与免费试读；扫码登录得到账号即可同步个人书房。在「设置」中填入 Ollama 或任意兼容 API Key 即可解锁全套 AI 伴读。
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- FAQ -->
+      <section class="band band--tinted" id="faq">
+        <div class="wrap">
+          <div class="section-head">
+            <h2 class="section-title">常见问题</h2>
+          </div>
+
+          <div class="faq-list">
+            <details class="faq-item" open>
+              <summary>没有配置 AI API Key 能正常使用吗？</summary>
+              <p>
+                完全可以。课程/听书/电子书/AI 学习圈阅读、音视频播放、离线缓存、精准划线、笔记、FSRS 复习、全局搜索与 Markdown 导出均不依赖 AI；需要伴读对话或思维模型诊断时，既可连接本机免费的 Ollama / LM Studio，也可填写你自己的云端模型 Key。
+              </p>
+            </details>
+
+            <details class="faq-item">
+              <summary>我没买过的付费课程可以在这里解锁吗？</summary>
+              <p>
+                不可以。细品得到严格遵守得到官方权限体系，仅展示你本人账号已购课程、会员权益覆盖内容以及官方公开免费试读内容，不提供任何绕过付费或破解功能。
+              </p>
+            </details>
+
+            <details class="faq-item">
+              <summary>为什么单讲音频离线缓存或矢量 PDF 导出有时会提示缺少组件？</summary>
+              <p>
+                离线 MP3 转存依赖本机 `ffmpeg`，矢量可检索 A4 PDF 导出优先调用本机 Chrome/Edge 内核（未检测到时会自动降级为内置打印排版），其余全部核心阅读与 AI 功能开箱即用。
+              </p>
+            </details>
+
+            <details class="faq-item">
+              <summary>我的所有学习数据存在电脑的哪里？重装会丢吗？</summary>
+              <p>
+                数据默认保存在当前用户目录的 `~/.dedao-learn/` 文件夹中（包含 SQLite 数据库、缓存图片与离线音频），覆盖更新应用不会影响你的个人数据；也可以在「设置」里开启 WebDAV 或 GitHub Gist 备份。
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap footer-inner">
+        <div>
+          <div class="brand">
+            <img src="./assets/logo.png" alt="细品得到图标" class="brand-logo" width="24" height="24" />
+            <span class="brand-name" style="font-size: 15px">细品得到 DedaoSip</span>
+          </div>
+          <p class="footer-disclaimer">
+            免责声明：细品得到为个人独立开发的桌面学习效率客户端，与「得到（DeDao）」官方无任何隶属或合作关系。软件所有内容均通过用户本人合法账号直连官方接口获取并仅缓存在本地，仅供个人学习与知识整理使用，请尊重原创版权。
+          </p>
+        </div>
+
+        <div class="footer-right">
+          <div>dedao.gundy.cn</div>
+          <div id="footer-version">版本 v0.1.0 · macOS &amp; Windows</div>
+        </div>
+      </div>
+    </footer>
+
+    <!-- 大图灯箱 -->
+    <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="界面大图预览">
+      <div class="lightbox-inner">
+        <div class="lightbox-top">
+          <span id="lightbox-title">细品得到界面预览</span>
+          <button type="button" class="lightbox-close" id="lightbox-close">关闭 (Esc)</button>
+        </div>
+        <img id="lightbox-img" class="lightbox-img" src="" alt="界面大图预览" />
+      </div>
+    </div>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>

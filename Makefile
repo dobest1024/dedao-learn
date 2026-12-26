@@ -3,13 +3,15 @@ PLATFORM ?= $(shell go env GOOS)/$(shell go env GOARCH)
 TARGET_OS := $(firstword $(subst /, ,$(PLATFORM)))
 TARGET_ARCH := $(lastword $(subst /, ,$(PLATFORM)))
 APP_NAME := DedaoSip
+APP_VERSION ?= 0.1.0
 EXEC_NAME := 细品得到
 APP_BUNDLE := build/bin/$(APP_NAME).app
+DMG_OUT := build/bin/$(APP_NAME)-$(APP_VERSION)-arm64.dmg
 WIN_ARCH ?= amd64
 INSTALL_SCOPE ?= user
 UPPER_WIN_ARCH := $(shell echo $(WIN_ARCH) | tr '[:lower:]' '[:upper:]')
 
-.PHONY: desktop windows-installer frontend-install frontend-build
+.PHONY: desktop mac-dmg windows-installer website-bundle frontend-install frontend-build
 desktop: frontend-build
 ifeq ($(TARGET_OS),darwin)
 	rm -rf "$(APP_BUNDLE)"
@@ -64,3 +66,13 @@ frontend-install:
 frontend-build:
 	@if [ ! -d frontend/node_modules ]; then $(MAKE) frontend-install; fi
 	cd frontend && npm run build
+
+mac-dmg: desktop
+	STAGE="$$(mktemp -d)" && trap 'rm -rf "$$STAGE"' EXIT && \
+	cp -R "$(APP_BUNDLE)" "$$STAGE/$(APP_NAME).app" && \
+	ln -s /Applications "$$STAGE/Applications" && \
+	rm -f "$(DMG_OUT)" && \
+	hdiutil create -volname "细品得到 DedaoSip" -srcfolder "$$STAGE" -ov -format UDZO "$(DMG_OUT)"
+
+website-bundle:
+	VERSION="$(APP_VERSION)" ./scripts/package-website.sh
