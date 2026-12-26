@@ -200,7 +200,7 @@
 
   function applyReleaseData(rel) {
     const os = detectOS();
-    const version = rel.version || "0.1.0";
+    const version = rel.version || "1.0.0";
     const mac = rel.assets?.macos_arm64_dmg;
     const winInst = rel.assets?.windows_amd64_installer;
     const winPort = rel.assets?.windows_amd64_portable;

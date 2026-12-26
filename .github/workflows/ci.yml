@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      - name: Run unit tests, typecheck, and build
+        working-directory: frontend
+        run: npm test && npx tsc --noEmit && npm run build
+
+  backend:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build frontend embed assets
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund && npm run build
+      - name: Run Go race test suite (isolated temp dir)
+        run: |
+          TMPD="$(mktemp -d)"
+          trap 'rm -rf "$TMPD"' EXIT
+          CC=/usr/bin/clang CXX=/usr/bin/clang++ SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" \
+            CGO_ENABLED=1 DEDAO_LEARN_DATA_DIR="$TMPD" go test -count=1 -race ./...
+      - name: Cross-platform Windows vet
+        run: GOOS=windows GOARCH=amd64 go vet ./...

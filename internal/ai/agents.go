@@ -1161,7 +1161,7 @@ func (m *AgentManager) fetchCodexModels(ctx context.Context, binPath string) ([]
 		"clientInfo": map[string]any{
 			"name":    "dedao-sip",
 			"title":   "DedaoSip",
-			"version": "0.1.0",
+			"version": "1.0.0",
 		},
 	}, 20*time.Second)
 	if err != nil {
@@ -1399,7 +1399,7 @@ func initializeACP(ctx context.Context, rpc *stdioRPC) error {
 		},
 		"clientInfo": map[string]any{
 			"name":    "dedao-sip",
-			"version": "0.1.0",
+			"version": "1.0.0",
 		},
 	}, 30*time.Second)
 	return err
@@ -1770,7 +1770,7 @@ func (m *AgentManager) streamCodexAppServer(
 		"clientInfo": map[string]any{
 			"name":    "dedao-sip",
 			"title":   "DedaoSip",
-			"version": "0.1.0",
+			"version": "1.0.0",
 		},
 	}, 20*time.Second)
 	if err != nil {

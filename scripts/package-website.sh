@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-1.0.0}"
 OUT_TAR="${ROOT_DIR}/build/bin/dedao-website-1panel.tar.gz"
 DEPLOY_SSH=""
 

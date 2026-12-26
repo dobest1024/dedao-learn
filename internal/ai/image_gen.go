@@ -805,7 +805,7 @@ func generateCodexCLIImage(
 	if err := sendRPC(map[string]any{
 		"id":     1,
 		"method": "initialize",
-		"params": map[string]any{"clientInfo": map[string]any{"name": "dedao-learn", "version": "0.1.0"}},
+		"params": map[string]any{"clientInfo": map[string]any{"name": "dedao-learn", "version": "1.0.0"}},
 	}); err != nil {
 		return nil, "", "", "", err
 	}

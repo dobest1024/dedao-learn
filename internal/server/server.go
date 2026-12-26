@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	appVersion = "0.1.0"
+	appVersion = "1.0.0"
 
 	// 连载/未完结课程目录自动刷新周期
 	courseOngoingCatalogTTL = 2 * time.Hour
@@ -78,6 +78,10 @@ type Server struct {
 	prefetch       *ebookPrefetchManager
 	coursePrefetch *coursePrefetchManager
 	batchPrefetch  *batchPrefetchManager
+
+	updateMu        sync.Mutex
+	updateCache     *UpdateCheckResult
+	updateCheckedAt time.Time
 	learnBG        *learnBackground
 	aiSvc          *ai.Service
 	videoMgr       *ai.VideoManager
@@ -317,6 +321,7 @@ func (s *Server) buildMux() http.Handler {
 
 	// 应用与认证
 	mux.HandleFunc("GET /api/app/info", s.handleAppInfo)
+	mux.HandleFunc("GET /api/update/check", s.handleCheckUpdate)
 	mux.HandleFunc("GET /api/auth/me", s.accountHandler(s.handleAuthMe, false))
 	mux.HandleFunc("GET /api/auth/accounts", s.accountHandler(s.handleAuthAccounts, false))
 	mux.HandleFunc("POST /api/auth/qrcode", s.handleCreateQR)

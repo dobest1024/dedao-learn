@@ -143,7 +143,12 @@ export function HomeView() {
           )}
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <Button variant="ghost" size="sm" icon={<Shuffle size={13} />} onClick={() => navigate({ view: "walk" })}>
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<Shuffle size={13} />}
+            onClick={() => navigate({ view: "walk", tab: "random" })}
+          >
             随机漫步
           </Button>
           <Button

@@ -433,7 +433,7 @@ func (s *Server) HandleJSONRPC(req rpcRequest) map[string]any {
 			"result": map[string]any{
 				"protocolVersion": ProtocolVersion,
 				"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
-				"serverInfo":      map[string]any{"name": "dedaosip-mcp", "version": "0.1.0"},
+				"serverInfo":      map[string]any{"name": "dedaosip-mcp", "version": "1.0.0"},
 			},
 		}
 	case "notifications/initialized", "ping":

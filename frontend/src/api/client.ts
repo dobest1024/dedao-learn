@@ -245,6 +245,17 @@ export interface AppInfo {
   aiConfigured: boolean;
 }
 
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releasedAt?: string;
+  downloadUrl?: string;
+  releasePageUrl: string;
+  checkedAt: number;
+  error?: string;
+}
+
 export interface User {
   uidHazy: string;
   nickname: string;
@@ -1612,6 +1623,8 @@ export async function streamLearnSSE(
 export const api = {
   // 应用与认证
   appInfo: () => get<AppInfo>("/api/app/info"),
+  checkUpdate: (force = false) =>
+    get<UpdateCheckResult>(`/api/update/check${qs({ force: force ? 1 : undefined })}`),
   me: () => get<Me>("/api/auth/me"),
   accounts: () => get<Account[]>("/api/auth/accounts"),
   createQr: () => post<QrSession>("/api/auth/qrcode"),

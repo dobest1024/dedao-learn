@@ -16,7 +16,7 @@ import {
   Sun,
   Type,
 } from "lucide-react";
-import { api, type ColorMode, type Download as DownloadTask } from "../../api/client";
+import { api, type ColorMode, type Download as DownloadTask, type UpdateCheckResult } from "../../api/client";
 import { DEFAULT_SETTINGS, useAppStore } from "../../stores/app";
 import { READER_FONTS, resolveEffectiveMode, resolveReaderFontFamily, SIP_THEMES } from "../../theme/tokens";
 import { AccountSwitcher } from "../auth/AccountSwitcher";
@@ -50,6 +50,29 @@ export function SettingsView() {
   // 离线下载任务
   const [downloads, setDownloads] = useState<DownloadTask[]>([]);
   const [loadingDownloads, setLoadingDownloads] = useState(true);
+  // 版本检查状态
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  const handleCheckUpdate = useCallback(async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const res = await api.checkUpdate(true);
+      setUpdateInfo(res);
+      if (res.error) {
+        toast(res.error, "error");
+      } else if (res.hasUpdate) {
+        toast(`发现新版本 v${res.latestVersion}，可前往官网下载更新`, "success");
+      } else {
+        toast(`当前已是最新版本 v${res.currentVersion}`, "success");
+      }
+    } catch (e) {
+      toast((e as Error).message || "检查更新失败", "error");
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [checkingUpdate, toast]);
 
   // 给嵌套在 SettingsAiPanel 内的 image / video / embedding 卡片同步补标 data-settings-section 属性
   useEffect(() => {
@@ -629,6 +652,66 @@ export function SettingsView() {
                       <span>{appInfo?.ffmpeg ? "已就绪（支持 HLS 离线转 MP3）" : "未检测到本机 ffmpeg"}</span>
                     </div>
                   </div>
+                </div>
+              </div>
+
+              {/* 版本与更新检查 */}
+              <div
+                data-testid="settings-update-row"
+                style={{
+                  padding: "11px 13px",
+                  borderRadius: 8,
+                  background: "var(--paper)",
+                  border: "1px solid var(--border)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: 10,
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 11.5, color: "var(--muted)" }}>软件版本与更新</div>
+                  <div style={{ fontSize: 12.5, color: "var(--ink)", marginTop: 3, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <span style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+                      v{appInfo?.version || "1.0.0"}
+                    </span>
+                    {updateInfo ? (
+                      updateInfo.error ? (
+                        <span style={{ color: "var(--danger)", fontSize: 12 }}>{updateInfo.error}</span>
+                      ) : updateInfo.hasUpdate ? (
+                        <span style={{ color: "var(--accent)", fontSize: 12, fontWeight: 500 }}>
+                          发现新版本 v{updateInfo.latestVersion}
+                        </span>
+                      ) : (
+                        <span style={{ color: "var(--muted)", fontSize: 12 }}>已是最新版本</span>
+                      )
+                    ) : (
+                      <span style={{ color: "var(--muted)", fontSize: 12 }}>官网 dedao.gundy.cn</span>
+                    )}
+                  </div>
+                </div>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  {updateInfo?.hasUpdate ? (
+                    <a
+                      href={updateInfo.downloadUrl || updateInfo.releasePageUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="sip-btn sip-btn--primary sip-btn--sm"
+                    >
+                      下载 v{updateInfo.latestVersion}
+                    </a>
+                  ) : null}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={<RefreshCw size={12.5} />}
+                    loading={checkingUpdate}
+                    data-testid="check-update-btn"
+                    onClick={() => void handleCheckUpdate()}
+                  >
+                    检查更新
+                  </Button>
                 </div>
               </div>
 

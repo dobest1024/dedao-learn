@@ -1,24 +1,24 @@
 {
-  "version": "0.1.0",
+  "version": "1.0.0",
   "releasedAt": "2026-12-26",
   "assets": {
     "macos_arm64_dmg": {
-      "filename": "DedaoSip-0.1.0-arm64.dmg",
-      "url": "./downloads/DedaoSip-0.1.0-arm64.dmg",
-      "size": 9437660,
-      "sha256": "0ee32d6c212e72f8bda9a403e24d01fd94aae3862387df28de4c480c52c48ee8"
+      "filename": "DedaoSip-1.0.0-arm64.dmg",
+      "url": "./downloads/DedaoSip-1.0.0-arm64.dmg",
+      "size": 9446141,
+      "sha256": "26ae2984de6fd42e942d6beac5b6ef3bc22fa816b4585631ca6834a425b419fd"
     },
     "windows_amd64_installer": {
-      "filename": "DedaoSip-0.1.0-windows-amd64-installer.exe",
-      "url": "./downloads/DedaoSip-0.1.0-windows-amd64-installer.exe",
-      "size": 10994867,
-      "sha256": "325305a036d8ba0b9965f6359b1a272ee013c01103c8fdc7e15aa1a195865a0e"
+      "filename": "DedaoSip-1.0.0-windows-amd64-installer.exe",
+      "url": "./downloads/DedaoSip-1.0.0-windows-amd64-installer.exe",
+      "size": 11002609,
+      "sha256": "11c728d1f51c449ba5f30f35ac769269eeae81f072006895e959b3f4b00106ce"
     },
     "windows_amd64_portable": {
-      "filename": "DedaoSip-0.1.0-windows-amd64-portable.exe",
-      "url": "./downloads/DedaoSip-0.1.0-windows-amd64-portable.exe",
-      "size": 23198208,
-      "sha256": "9f01c7270c8b0f88c328bde7d533cd682abded24ec7f53e8d06731bf6cfe7703"
+      "filename": "DedaoSip-1.0.0-windows-amd64-portable.exe",
+      "url": "./downloads/DedaoSip-1.0.0-windows-amd64-portable.exe",
+      "size": 23217664,
+      "sha256": "5aa90889aebd79f3c19891f8f2445abfa30f54b4d20c6b76e77dc81c012ba608"
     }
   }
 }

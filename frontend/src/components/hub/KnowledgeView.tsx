@@ -93,6 +93,8 @@ export function KnowledgeView() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [savingNote, setSavingNote] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const loadActions = useCallback(async () => {
     setActionsLoading(true);
@@ -251,13 +253,22 @@ export function KnowledgeView() {
   };
 
   const handleDelete = async (h: Highlight) => {
+    if (deletingId === h.id) return;
+    if (h.note?.trim() && confirmDeleteId !== h.id) {
+      setConfirmDeleteId(h.id);
+      return;
+    }
+    setDeletingId(h.id);
     try {
       await api.deleteHighlight(h.id);
+      setConfirmDeleteId(null);
       setAllHighlights((prev) => prev.filter((it) => it.id !== h.id));
       bumpHighlights();
       toast("已删除划线");
     } catch (e) {
       toast((e as Error).message || "删除失败", "error");
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -848,14 +859,37 @@ export function KnowledgeView() {
                       >
                         {h.lessonKind === "ebook" || h.lessonEnid.startsWith("ebook:") ? "原书" : "原讲"}
                       </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        icon={<Trash2 size={12.5} />}
-                        onClick={() => void handleDelete(h)}
-                      >
-                        删除
-                      </Button>
+                      {confirmDeleteId === h.id ? (
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            autoFocus
+                            onClick={() => setConfirmDeleteId(null)}
+                          >
+                            取消
+                          </Button>
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            loading={deletingId === h.id}
+                            data-testid={`hl-delete-confirm-${h.id}`}
+                            onClick={() => void handleDelete(h)}
+                          >
+                            确认删除含笔记划线
+                          </Button>
+                        </span>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon={<Trash2 size={12.5} />}
+                          data-testid={`hl-delete-btn-${h.id}`}
+                          onClick={() => void handleDelete(h)}
+                        >
+                          删除
+                        </Button>
+                      )}
                     </div>
                   </div>
                 </article>

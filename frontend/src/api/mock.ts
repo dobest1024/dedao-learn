@@ -1306,7 +1306,7 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
     }
     case key === "GET /app/info":
       return {
-        version: "0.1.0-mock",
+        version: "1.0.0-mock",
         dataDir: "~/.dedao-learn",
         loggedIn,
         ffmpeg: true,
@@ -1314,6 +1314,15 @@ export async function mockHandle(method: string, fullPath: string, body: any): P
           settings.ai.hasKey ||
           mockAgents.some((a) => a.loginStatus === "ready") ||
           mockAiConfig.providers.some((p) => p.ready || p.hasKey),
+      };
+    case key === "GET /update/check":
+      return {
+        currentVersion: "1.0.0",
+        latestVersion: "1.0.0",
+        hasUpdate: false,
+        releasedAt: "2026-12-26",
+        releasePageUrl: "https://dedao.gundy.cn/#download",
+        checkedAt: now(),
       };
     case key === "GET /auth/me":
       return me();

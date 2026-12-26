@@ -187,7 +187,7 @@ export function BatchPrefetchDrawer({
       const r = await (fns.current.stopBatch ?? learnApi.stopBatchPrefetch)();
       if (r?.status) setStatus(r.status);
       else void refreshStatus();
-      toast("已暂停后台缓存队列", "info");
+      toast("已停止并清空队列（已存文稿保留）", "info");
     } catch (e) {
       toast((e as Error).message || "暂停失败", "error");
     } finally {
@@ -319,7 +319,7 @@ export function BatchPrefetchDrawer({
           <div className="dd-bp-foot-actions">
             {running && (
               <Button size="sm" variant="secondary" icon={<Pause size={12} />} loading={busy} onClick={() => void pause()}>
-                暂停队列
+                停止并清空队列
               </Button>
             )}
             <Button

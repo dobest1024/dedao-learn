@@ -12,7 +12,7 @@ make website-bundle
 
 执行后会产出：`build/bin/dedao-website-1panel.tar.gz`，内含：
 - 官网静态页面：`index.html`、`styles.css`、`app.js`、`releases.json`、`assets/`
-- 安装包目录：`downloads/`（`DedaoSip-0.1.0-arm64.dmg`、`DedaoSip-0.1.0-windows-amd64-installer.exe`、`DedaoSip-0.1.0-windows-amd64-portable.exe`）
+- 安装包目录：`downloads/`（`DedaoSip-1.0.0-arm64.dmg`、`DedaoSip-1.0.0-windows-amd64-installer.exe`、`DedaoSip-1.0.0-windows-amd64-portable.exe`）
 
 ## 2. 在 1Panel 创建静态网站
 
